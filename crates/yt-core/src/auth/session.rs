@@ -33,7 +33,7 @@ impl GoogleSession {
             }
         }
 
-        // Google uses SAPISID (and/or __Secure-3PAPISID) for SAPISIDHASH request signing.
+        // Google uses SAPISID (and/or __Secure-3PAPISID / __Secure-1PAPISID) for SAPISIDHASH signing.
         let sapisid = cookies
             .get("SAPISID")
             .or_else(|| cookies.get("__Secure-3PAPISID"))
@@ -43,6 +43,9 @@ impl GoogleSession {
         let has_sid = cookies.contains_key("SID")
             || cookies.contains_key("__Secure-1PSID")
             || cookies.contains_key("__Secure-3PSID")
+            || cookies.contains_key("SSID")
+            || cookies.contains_key("HSID")
+            || cookies.contains_key("APISID")
             || cookies.contains_key("LOGIN_INFO");
 
         if !has_sid {

@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24 — Fix macOS Google Sign-In Cookie Capture
+
+### Fixed
+- Run auth WebView URL and cookie reads on the OS main thread (`app.run_on_main_thread`) for reliable `WKWebView` access on macOS.
+- Use `win.cookies()` across `google.com` and `youtube.com` domains (in addition to `cookies_for_url`) to avoid leading-dot domain mismatches after Google login redirects to YouTube.
+- Broadened `GoogleSession::from_cookie_pairs` to accept `SSID` / `HSID` / `APISID` alongside `SAPISID` / `__Secure-3PAPISID`.
+- Emit `auth:state-changed` with any Keychain error (or reset on manual window close) so the onboarding button never gets stuck on "Waiting for Google Sign-In...".
+- Added diagnostic logging for cookie names (never values) and sign-in lifecycle milestones in the rolling log file.
+
 ## [0.3.0] - 2026-12-24 — Rust InnerTube Data Engine & Blazing-Fast Caching
 
 ### Added

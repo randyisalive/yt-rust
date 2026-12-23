@@ -1,13 +1,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use url::Url;
 use yt_core::auth::YOUTUBE_ORIGIN;
-use yt_core::{Account, GoogleSession, SessionStore};
+use yt_core::{Account, GoogleSession};
 
 use crate::AppState;
 
@@ -24,6 +23,8 @@ pub struct AuthState {
     pub is_authenticated: bool,
     pub account: Option<Account>,
     pub has_keychain_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[tauri::command]
@@ -39,7 +40,93 @@ pub fn get_auth_state(state: State<'_, AppState>) -> Result<AuthState, String> {
         is_authenticated: has_keychain_session && account.is_some(),
         account,
         has_keychain_session,
+        error: None,
     })
+}
+
+/// Snapshot of the auth WebView's current URL and relevant Google/YouTube cookies,
+/// fetched safely on the OS main thread (required for reliable WKWebView cookie reads on macOS).
+struct WebViewSnapshot {
+    host: Option<String>,
+    cookies: Vec<(String, String)>,
+    cookie_names: Vec<String>,
+    errors: Vec<String>,
+}
+
+async fn read_auth_snapshot(app: &AppHandle) -> Option<WebViewSnapshot> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_clone = app.clone();
+
+    let scheduled = app.run_on_main_thread(move || {
+        let Some(win) = app_clone.get_webview_window(AUTH_WINDOW_LABEL) else {
+            let _ = tx.send(None);
+            return;
+        };
+
+        let host = win.url().ok().and_then(|u| u.host_str().map(|s| s.to_string()));
+        let mut cookies_map = std::collections::BTreeMap::<String, String>::new();
+        let mut errors = Vec::new();
+
+        // 1. Read ALL cookies in the WebView cookie store (avoids leading-dot domain mismatches in WKWebView).
+        match win.cookies() {
+            Ok(all) => {
+                // First pass: google.com cookies
+                for c in &all {
+                    let domain = c.domain().unwrap_or("");
+                    if domain.ends_with("google.com") {
+                        cookies_map.insert(c.name().to_string(), c.value().to_string());
+                    }
+                }
+                // Second pass: youtube.com cookies take precedence
+                for c in &all {
+                    let domain = c.domain().unwrap_or("");
+                    if domain.ends_with("youtube.com") {
+                        cookies_map.insert(c.name().to_string(), c.value().to_string());
+                    }
+                }
+            }
+            Err(err) => {
+                errors.push(format!("cookies(): {err}"));
+            }
+        }
+
+        // 2. Also query explicit URL-scoped cookies as backup (e.g. Windows WebView2 / Linux WebKitGTK).
+        for raw_url in [
+            "https://accounts.google.com",
+            "https://youtube.com",
+            "https://m.youtube.com",
+            YOUTUBE_ORIGIN,
+        ] {
+            if let Ok(parsed) = Url::parse(raw_url) {
+                match win.cookies_for_url(parsed) {
+                    Ok(list) => {
+                        for c in list {
+                            cookies_map.insert(c.name().to_string(), c.value().to_string());
+                        }
+                    }
+                    Err(err) => {
+                        errors.push(format!("cookies_for_url({raw_url}): {err}"));
+                    }
+                }
+            }
+        }
+
+        let cookie_names: Vec<String> = cookies_map.keys().cloned().collect();
+        let cookies: Vec<(String, String)> = cookies_map.into_iter().collect();
+
+        let _ = tx.send(Some(WebViewSnapshot {
+            host,
+            cookies,
+            cookie_names,
+            errors,
+        }));
+    });
+
+    if scheduled.is_err() {
+        return None;
+    }
+
+    rx.await.ok().flatten()
 }
 
 #[tauri::command]
@@ -72,11 +159,13 @@ pub async fn start_google_sign_in(app: AppHandle) -> Result<(), String> {
     }
 
     let app_handle = app.clone();
-    let window_for_task = auth_window.clone();
+    let _ = auth_window;
 
     tauri::async_runtime::spawn(async move {
-        let yt_url = Url::parse(YOUTUBE_ORIGIN).expect("valid youtube origin");
-        let google_url = Url::parse("https://accounts.google.com").expect("valid google origin");
+        let mut logged_missing_cookies = false;
+        let mut completed = false;
+
+        info!("Started Google sign-in polling loop");
 
         loop {
             tokio::time::sleep(Duration::from_millis(650)).await;
@@ -87,39 +176,58 @@ pub async fn start_google_sign_in(app: AppHandle) -> Result<(), String> {
                 break;
             }
 
-            let current_host = window_for_task
-                .url()
-                .ok()
-                .and_then(|u| u.host_str().map(|s| s.to_string()));
+            let Some(snapshot) = read_auth_snapshot(&app_handle).await else {
+                info!("Google sign-in window disappeared while reading snapshot");
+                break;
+            };
 
-            // Wait until Google redirects back to YouTube.
-            let on_youtube = current_host
+            let on_youtube = snapshot
+                .host
                 .as_deref()
                 .map(|h| h == "www.youtube.com" || h == "m.youtube.com" || h == "youtube.com")
                 .unwrap_or(false);
 
             if !on_youtube {
+                debug!(host = ?snapshot.host, "Auth window not on YouTube yet");
                 continue;
             }
 
-            let mut pairs: Vec<(String, String)> = Vec::new();
-            if let Ok(cookies) = window_for_task.cookies_for_url(yt_url.clone()) {
-                for c in cookies {
-                    pairs.push((c.name().to_string(), c.value().to_string()));
+            if let Some(session) = GoogleSession::from_cookie_pairs(snapshot.cookies) {
+                info!(
+                    cookie_count = session.cookies.len(),
+                    host = ?snapshot.host,
+                    "Captured authenticated YouTube session cookies"
+                );
+                if let Some(win) = app_handle.get_webview_window(AUTH_WINDOW_LABEL) {
+                    let _ = win.close();
                 }
-            }
-            if let Ok(cookies) = window_for_task.cookies_for_url(google_url.clone()) {
-                for c in cookies {
-                    pairs.push((c.name().to_string(), c.value().to_string()));
-                }
-            }
-
-            if let Some(session) = GoogleSession::from_cookie_pairs(pairs) {
-                info!("Captured authenticated YouTube session cookies");
-                let _ = window_for_task.close();
+                completed = true;
                 finalize_sign_in(&app_handle, session).await;
                 break;
             }
+
+            if !logged_missing_cookies {
+                logged_missing_cookies = true;
+                warn!(
+                    host = ?snapshot.host,
+                    cookie_count = snapshot.cookie_names.len(),
+                    cookie_names = ?snapshot.cookie_names,
+                    errors = ?snapshot.errors,
+                    "On YouTube host but required SAPISID/SID cookies not found yet"
+                );
+            }
+        }
+
+        if !completed {
+            let _ = app_handle.emit(
+                AUTH_EVENT_NAME,
+                AuthState {
+                    is_authenticated: false,
+                    account: None,
+                    has_keychain_session: false,
+                    error: None,
+                },
+            );
         }
 
         AUTH_FLOW_RUNNING.store(false, Ordering::SeqCst);
@@ -139,6 +247,7 @@ async fn finalize_sign_in(app: &AppHandle, session: GoogleSession) {
                 is_authenticated: false,
                 account: None,
                 has_keychain_session: false,
+                error: Some(format!("Failed saving session to Keychain: {err}")),
             },
         );
         return;
@@ -154,7 +263,7 @@ async fn finalize_sign_in(app: &AppHandle, session: GoogleSession) {
                 handle: None,
                 avatar_url: None,
                 is_premium: false,
-                updated_at: 0,
+                updated_at: chrono::Utc::now().timestamp(),
             }
         }
     };
@@ -163,12 +272,19 @@ async fn finalize_sign_in(app: &AppHandle, session: GoogleSession) {
         warn!(error = %err, "Failed saving account profile to SQLite");
     }
 
+    info!(
+        account_id = %account.id,
+        is_premium = account.is_premium,
+        "Emitting authenticated state to main window"
+    );
+
     let _ = app.emit(
         AUTH_EVENT_NAME,
         AuthState {
             is_authenticated: true,
             account: Some(account),
             has_keychain_session: true,
+            error: None,
         },
     );
 }
@@ -193,6 +309,7 @@ pub async fn refresh_account(state: State<'_, AppState>) -> Result<AuthState, St
         is_authenticated: true,
         account: Some(account),
         has_keychain_session: true,
+        error: None,
     })
 }
 
@@ -206,12 +323,10 @@ pub async fn sign_out(app: AppHandle, state: State<'_, AppState>) -> Result<Auth
         is_authenticated: false,
         account: None,
         has_keychain_session: false,
+        error: None,
     };
 
     let _ = app.emit(AUTH_EVENT_NAME, next_state.clone());
     info!("Signed out: cleared OS Keychain session, SQLite user tables, and L1 memory cache");
     Ok(next_state)
 }
-
-#[allow(dead_code)]
-fn _assert_store_send_sync(_: &Arc<dyn SessionStore>) {}

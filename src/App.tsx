@@ -122,7 +122,7 @@ export function App() {
     void onAuthStateChanged((next) => {
       setAuthState(next);
       setSigningIn(false);
-      setAuthError(null);
+      setAuthError(next.error ?? null);
       if (next.isAuthenticated) {
         setSkipOnboarding(false);
         void fetchHome(true);

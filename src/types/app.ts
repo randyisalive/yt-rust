@@ -51,6 +51,7 @@ export interface AuthState {
   isAuthenticated: boolean;
   account: Account | null;
   hasKeychainSession: boolean;
+  error?: string | null;
 }
 
 export interface VideoSummary {
