@@ -1,4 +1,5 @@
 import {
+  Activity,
   History,
   Home,
   Library,
@@ -23,6 +24,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home; tag?:
   { id: "subscriptions", label: "Subscriptions", icon: TvMinimalPlay, tag: "v0.5" },
   { id: "history", label: "History", icon: History, tag: "v0.6" },
   { id: "library", label: "Library", icon: Library, tag: "v0.7" },
+  { id: "system", label: "Roadmap & Status", icon: Activity },
 ];
 
 export function Sidebar({
@@ -87,10 +89,10 @@ export function Sidebar({
           <span className="status-dot" />
           {!collapsed ? (
             <span className="version-text">
-              {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.2.0"}
+              {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.3.0"}
             </span>
           ) : (
-            <span className="version-text-short">v0.2</span>
+            <span className="version-text-short">v0.3</span>
           )}
         </button>
       </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { HomeFeedView } from "./components/feed/HomeFeedView";
 import { Sidebar } from "./components/layout/Sidebar";
 import { TopBar } from "./components/layout/TopBar";
 import { AboutModal } from "./components/modals/AboutModal";
@@ -9,12 +10,23 @@ import {
   getAuthState,
   getCacheStats,
   getDbHealth,
+  getHomeFeed,
+  loadMoreHomeFeed,
   onAuthStateChanged,
+  onHomeFeedUpdated,
   refreshAccount,
   signOut,
   startGoogleSignIn,
 } from "./lib/ipc";
-import type { AppInfo, AuthState, CacheStats, DbHealth, NavSection } from "./types/app";
+import type {
+  AppInfo,
+  AuthState,
+  CacheStats,
+  DbHealth,
+  FeedResponse,
+  NavSection,
+  VideoSummary,
+} from "./types/app";
 
 export function App() {
   const [activeSection, setActiveSection] = useState<NavSection>("home");
@@ -36,6 +48,12 @@ export function App() {
   const [skipOnboarding, setSkipOnboarding] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const [homeFeed, setHomeFeed] = useState<FeedResponse | null>(null);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const [playerNotice, setPlayerNotice] = useState<VideoSummary | null>(null);
 
   const refreshDiagnostics = useCallback(async () => {
     setRefreshing(true);
@@ -59,26 +77,74 @@ export function App() {
     }
   }, []);
 
+  const fetchHome = useCallback(async (forceRefresh = false) => {
+    setFeedLoading(true);
+    setFeedError(null);
+    try {
+      const resp = await getHomeFeed(forceRefresh);
+      setHomeFeed(resp);
+    } catch (err) {
+      setFeedError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFeedLoading(false);
+    }
+  }, []);
+
+  const handleLoadMore = useCallback(async () => {
+    if (!homeFeed?.continuation || loadingMore) return;
+    setLoadingMore(true);
+    setFeedError(null);
+    try {
+      const next = await loadMoreHomeFeed(homeFeed.continuation);
+      setHomeFeed((prev) => {
+        if (!prev) return next;
+        const existing = new Set(prev.videos.map((v) => v.id));
+        const merged = [...prev.videos, ...next.videos.filter((v) => !existing.has(v.id))];
+        return {
+          ...next,
+          videos: merged,
+        };
+      });
+    } catch (err) {
+      setFeedError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [homeFeed?.continuation, loadingMore]);
+
   useEffect(() => {
     void refreshDiagnostics();
+    void fetchHome(false);
 
-    let unlisten: (() => void) | undefined;
+    let unlistenAuth: (() => void) | undefined;
+    let unlistenFeed: (() => void) | undefined;
+
     void onAuthStateChanged((next) => {
       setAuthState(next);
       setSigningIn(false);
       setAuthError(null);
       if (next.isAuthenticated) {
         setSkipOnboarding(false);
+        void fetchHome(true);
+      } else {
+        setHomeFeed(null);
       }
       void refreshDiagnostics();
     }).then((fn) => {
-      unlisten = fn;
+      unlistenAuth = fn;
+    });
+
+    void onHomeFeedUpdated((updated) => {
+      setHomeFeed(updated);
+    }).then((fn) => {
+      unlistenFeed = fn;
     });
 
     return () => {
-      unlisten?.();
+      unlistenAuth?.();
+      unlistenFeed?.();
     };
-  }, [refreshDiagnostics]);
+  }, [refreshDiagnostics, fetchHome]);
 
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
@@ -94,6 +160,7 @@ export function App() {
   const handleSignOut = useCallback(async () => {
     const next = await signOut();
     setAuthState(next);
+    setHomeFeed(null);
     setSkipOnboarding(false);
     void refreshDiagnostics();
   }, [refreshDiagnostics]);
@@ -107,7 +174,6 @@ export function App() {
     }
   }, []);
 
-  // Show minimal 1-click onboarding screen on first run until authenticated (or user clicks preview).
   if (authReady && !authState.isAuthenticated && !skipOnboarding) {
     return (
       <>
@@ -155,15 +221,45 @@ export function App() {
         />
 
         <main className="main-scroll">
-          <FoundationHome
-            activeSection={activeSection}
-            appInfo={appInfo}
-            dbHealth={dbHealth}
-            cacheStats={cacheStats}
-            ipcLatencyMs={ipcLatencyMs}
-            refreshing={refreshing}
-            onRefresh={() => void refreshDiagnostics()}
-          />
+          {playerNotice && (
+            <div className="player-toast">
+              <span>
+                <strong>{playerNotice.title}</strong> — Fast Rust Premium MSE player ships in{" "}
+                <code>v0.4.0</code>.
+              </span>
+              <button className="ghost-toolbar-btn" onClick={() => setPlayerNotice(null)}>
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {activeSection === "home" ? (
+            <HomeFeedView
+              feed={homeFeed}
+              loading={feedLoading}
+              loadingMore={loadingMore}
+              error={feedError}
+              isAuthenticated={authState.isAuthenticated}
+              onRefresh={() => void fetchHome(true)}
+              onLoadMore={() => void handleLoadMore()}
+              onSignIn={() => {
+                setSkipOnboarding(false);
+                void handleSignIn();
+              }}
+              onOpenSystem={() => setActiveSection("system")}
+              onSelectVideo={(video) => setPlayerNotice(video)}
+            />
+          ) : (
+            <FoundationHome
+              activeSection={activeSection}
+              appInfo={appInfo}
+              dbHealth={dbHealth}
+              cacheStats={cacheStats}
+              ipcLatencyMs={ipcLatencyMs}
+              refreshing={refreshing}
+              onRefresh={() => void refreshDiagnostics()}
+            />
+          )}
         </main>
       </div>
 

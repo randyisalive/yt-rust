@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24 — Rust InnerTube Data Engine & Blazing-Fast Caching
+
+### Added
+- `crates/yt-core/src/innertube/`:
+  - `InnerTubeClient` sharing the pooled HTTP/2 `reqwest` (`rustls` + gzip + brotli) client with `prewarm()` (`generate_204`) on app startup and authenticated `/youtubei/v1/browse` requests.
+  - Resilient InnerTube JSON parser (`parse_browse_feed`, `parse_video_renderer`) extracting videos from `richGridRenderer`, `videoRenderer`, `gridVideoRenderer`, `compactVideoRenderer`, watched-percent overlays (`thumbnailOverlayResumePlaybackRenderer`), live badges, and continuation tokens.
+- SQLite SWR feed persistence (`save_feed_page`, `load_feed_page`) merging local `watch_progress` percentages directly on query and tracking continuation tokens + fetch timestamps.
+- Tauri v2 feed commands (`get_home_feed`, `load_more_home_feed`) serving L1 `moka` -> L2 SQLite WAL -> Live InnerTube with background Tokio SWR refresh emitting `feed:home-updated`.
+- React `HomeFeedView` and `VideoCard` grid with thumbnails, duration/LIVE badges, red watched-progress bars, cache-source/latency pill, skeletons, and load-more pagination.
+- Added dedicated `Roadmap & Status` sidebar tab so telemetry and progress stay one click away.
+
 ## [0.2.0] - 2026-12-24 — 1-Click Google Onboarding
 
 ### Added

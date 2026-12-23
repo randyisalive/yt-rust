@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use crate::error::Result;
-use crate::models::{Account, WatchProgress};
+use crate::models::{Account, FeedKind, VideoSummary, WatchProgress};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
@@ -178,9 +178,180 @@ impl Database {
             DELETE FROM channels;
             DELETE FROM watch_progress;
             DELETE FROM accounts;
+            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';
             ",
         )?;
         Ok(())
+    }
+
+    /// Saves a feed page transactionally into `videos` + `feed_items`, storing continuation token & fetch timestamp.
+    pub fn save_feed_page(
+        &self,
+        kind: FeedKind,
+        scope_key: &str,
+        videos: &[VideoSummary],
+        continuation: Option<&str>,
+        fetched_at: i64,
+        append: bool,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction()?;
+
+        let mut start_pos: i64 = if append {
+            tx.query_row(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM feed_items WHERE feed_kind = ?1 AND scope_key = ?2;",
+                params![kind.as_str(), scope_key],
+                |row| row.get(0),
+            )?
+        } else {
+            tx.execute(
+                "DELETE FROM feed_items WHERE feed_kind = ?1 AND scope_key = ?2;",
+                params![kind.as_str(), scope_key],
+            )?;
+            0
+        };
+
+        {
+            let mut upsert_video = tx.prepare_cached(
+                "INSERT INTO videos (
+                    id, channel_id, channel_title, channel_avatar_url, title,
+                    thumbnail_url, duration_seconds, duration_text, view_count_text,
+                    published_text, is_live, is_short, percent_watched, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                ON CONFLICT(id) DO UPDATE SET
+                    channel_id = COALESCE(excluded.channel_id, videos.channel_id),
+                    channel_title = COALESCE(excluded.channel_title, videos.channel_title),
+                    channel_avatar_url = COALESCE(excluded.channel_avatar_url, videos.channel_avatar_url),
+                    title = excluded.title,
+                    thumbnail_url = COALESCE(excluded.thumbnail_url, videos.thumbnail_url),
+                    duration_seconds = COALESCE(excluded.duration_seconds, videos.duration_seconds),
+                    duration_text = COALESCE(excluded.duration_text, videos.duration_text),
+                    view_count_text = COALESCE(excluded.view_count_text, videos.view_count_text),
+                    published_text = COALESCE(excluded.published_text, videos.published_text),
+                    is_live = excluded.is_live,
+                    is_short = excluded.is_short,
+                    percent_watched = MAX(videos.percent_watched, excluded.percent_watched),
+                    updated_at = excluded.updated_at;",
+            )?;
+
+            let mut insert_item = tx.prepare_cached(
+                "INSERT INTO feed_items (feed_kind, scope_key, position, video_id, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5);",
+            )?;
+
+            for video in videos {
+                upsert_video.execute(params![
+                    video.id,
+                    video.channel_id,
+                    video.channel_title,
+                    video.channel_avatar_url,
+                    video.title,
+                    video.thumbnail_url,
+                    video.duration_seconds.map(|d| d as i64),
+                    video.duration_text,
+                    video.view_count_text,
+                    video.published_text,
+                    video.is_live as i64,
+                    video.is_short as i64,
+                    video.percent_watched as i64,
+                    video.updated_at,
+                ])?;
+
+                insert_item.execute(params![
+                    kind.as_str(),
+                    scope_key,
+                    start_pos,
+                    video.id,
+                    fetched_at,
+                ])?;
+                start_pos += 1;
+            }
+        }
+
+        let cont_key = format!("cont:{}:{scope_key}", kind.as_str());
+        if let Some(token) = continuation {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                params![cont_key, token],
+            )?;
+        } else {
+            tx.execute("DELETE FROM meta WHERE key = ?1;", params![cont_key])?;
+        }
+
+        let fetched_key = format!("fetched:{}:{scope_key}", kind.as_str());
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+            params![fetched_key, fetched_at.to_string()],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Loads cached feed items merged with local `watch_progress` percentages.
+    pub fn load_feed_page(
+        &self,
+        kind: FeedKind,
+        scope_key: &str,
+        limit: usize,
+    ) -> Result<(Vec<VideoSummary>, Option<String>, Option<i64>)> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
+                v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
+                v.published_text, v.is_live, v.is_short,
+                COALESCE(wp.percent, v.percent_watched) AS merged_percent,
+                v.updated_at
+             FROM feed_items fi
+             INNER JOIN videos v ON v.id = fi.video_id
+             LEFT JOIN watch_progress wp ON wp.video_id = v.id
+             WHERE fi.feed_kind = ?1 AND fi.scope_key = ?2
+             ORDER BY fi.position ASC
+             LIMIT ?3;",
+        )?;
+
+        let rows = stmt.query_map(params![kind.as_str(), scope_key, limit as i64], |row| {
+            Ok(VideoSummary {
+                id: row.get(0)?,
+                channel_id: row.get(1)?,
+                channel_title: row.get(2)?,
+                channel_avatar_url: row.get(3)?,
+                title: row.get(4)?,
+                thumbnail_url: row.get(5)?,
+                duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                duration_text: row.get(7)?,
+                view_count_text: row.get(8)?,
+                published_text: row.get(9)?,
+                is_live: row.get::<_, i64>(10)? != 0,
+                is_short: row.get::<_, i64>(11)? != 0,
+                percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                updated_at: row.get(13)?,
+            })
+        })?;
+
+        let mut videos = Vec::new();
+        for row in rows {
+            videos.push(row?);
+        }
+
+        let cont_key = format!("cont:{}:{scope_key}", kind.as_str());
+        let continuation: Option<String> = conn
+            .query_row("SELECT value FROM meta WHERE key = ?1;", params![cont_key], |r| r.get(0))
+            .optional()?;
+
+        let fetched_key = format!("fetched:{}:{scope_key}", kind.as_str());
+        let fetched_at: Option<i64> = conn
+            .query_row("SELECT value FROM meta WHERE key = ?1;", params![fetched_key], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|s| s.parse::<i64>().ok());
+
+        Ok((videos, continuation, fetched_at))
     }
 
     pub fn upsert_watch_progress(&self, progress: &WatchProgress) -> Result<()> {
@@ -376,5 +547,60 @@ mod tests {
         assert_eq!(loaded.percent, 50);
         assert_eq!(loaded.watched_seconds, 106);
         assert!(loaded.synced_to_google);
+    }
+
+    #[test]
+    fn saves_loads_and_merges_watch_progress_in_feed() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let v1 = VideoSummary {
+            id: "vid1".into(),
+            channel_id: Some("UC1".into()),
+            channel_title: Some("Chan 1".into()),
+            channel_avatar_url: None,
+            title: "First Video".into(),
+            thumbnail_url: Some("https://i.ytimg.com/1.jpg".into()),
+            duration_seconds: Some(300),
+            duration_text: Some("5:00".into()),
+            view_count_text: Some("10K views".into()),
+            published_text: Some("1 day ago".into()),
+            is_live: false,
+            is_short: false,
+            percent_watched: 10,
+            updated_at: 100,
+        };
+        let v2 = VideoSummary {
+            id: "vid2".into(),
+            title: "Second Video".into(),
+            percent_watched: 0,
+            ..v1.clone()
+        };
+
+        db.save_feed_page(FeedKind::Home, "", &[v1], Some("CONT1"), 100, false)
+            .expect("save page 1");
+        db.save_feed_page(FeedKind::Home, "", &[v2], None, 101, true)
+            .expect("append page 2");
+
+        // Local watch_progress overrides older percent_watched from feed.
+        db.upsert_watch_progress(&WatchProgress {
+            video_id: "vid1".into(),
+            channel_id: Some("UC1".into()),
+            watched_seconds: 240,
+            duration_seconds: 300,
+            percent: 80,
+            is_watched: false,
+            last_watched_at: 200,
+            synced_to_google: false,
+        })
+        .expect("save local progress");
+
+        let (loaded, cont, fetched_at) = db
+            .load_feed_page(FeedKind::Home, "", 50)
+            .expect("load feed");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].id, "vid1");
+        assert_eq!(loaded[0].percent_watched, 80);
+        assert_eq!(loaded[1].id, "vid2");
+        assert!(cont.is_none());
+        assert_eq!(fetched_at, Some(101));
     }
 }

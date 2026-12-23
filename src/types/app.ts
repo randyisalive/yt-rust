@@ -53,7 +53,35 @@ export interface AuthState {
   hasKeychainSession: boolean;
 }
 
-export type NavSection = "home" | "subscriptions" | "history" | "library";
+export interface VideoSummary {
+  id: string;
+  channelId: string | null;
+  channelTitle: string | null;
+  channelAvatarUrl: string | null;
+  title: string;
+  thumbnailUrl: string | null;
+  durationSeconds: number | null;
+  durationText: string | null;
+  viewCountText: string | null;
+  publishedText: string | null;
+  isLive: boolean;
+  isShort: boolean;
+  percentWatched: number;
+  updatedAt: number;
+}
+
+export type FeedSource = "memory" | "sqlite" | "network" | "empty";
+
+export interface FeedResponse {
+  videos: VideoSummary[];
+  continuation: string | null;
+  source: FeedSource;
+  isStale: boolean;
+  fetchedAt: number | null;
+  latencyMs: number;
+}
+
+export type NavSection = "home" | "subscriptions" | "history" | "library" | "system";
 
 export type MilestoneStatus = "done" | "in_progress" | "planned";
 

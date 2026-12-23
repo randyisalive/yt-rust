@@ -14,10 +14,16 @@ interface FoundationHomeProps {
 
 const SECTION_DESCRIPTIONS: Record<NavSection, { title: string; subtitle: string; eta: string }> = {
   home: {
-    title: "yt-rust Core Ready — v0.2.0",
+    title: "Rust InnerTube & SWR Cache — v0.3.0",
     subtitle:
-      "Rust core engine, L1 moka + L2 SQLite WAL cache, 1-click Google Sign-In, OS Keychain storage, and Premium detection are wired up.",
+      "HTTP/2 InnerTube client, startup TLS pre-warm, L1 moka + L2 SQLite WAL Stale-While-Revalidate cache, and personalized Home feed.",
     eta: "Active Milestone",
+  },
+  system: {
+    title: "System Telemetry & Roadmap",
+    subtitle:
+      "Live IPC round-trip latency, L1 moka / L2 SQLite WAL cache health, and SemVer milestone progress.",
+    eta: "v0.3.0 Active",
   },
   subscriptions: {
     title: "Subscriptions Feed",

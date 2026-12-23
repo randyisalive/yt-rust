@@ -24,7 +24,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | :--- | :--- | :--- | :---: | :--- |
 | **v0.1.0** | Foundation & Versioning | Tauri v2 + Rust workspace + React TS + in-app version badge | `[x]` | `v0.1.0` |
 | **v0.2.0** | 1-Click Google Onboarding | Simple Google Sign-In, OS Keychain storage, Premium detection | `[x]` | `v0.2.0` |
-| **v0.3.0** | Rust InnerTube & Cache | HTTP/2 InnerTube client + SQLite Stale-While-Revalidate cache | `[ ]` | `v0.3.0` |
+| **v0.3.0** | Rust InnerTube & Cache | HTTP/2 InnerTube client + SQLite Stale-While-Revalidate cache | `[x]` | `v0.3.0` |
 | **v0.4.0** | Fast Player & Premium | Local Rust stream proxy, MSE player, `1080p Premium` & 4K streams | `[ ]` | `v0.4.0` |
 | **v0.5.0** | Subscriptions & Channels | Account subscriptions feed, sidebar channels, channel tabs | `[ ]` | `v0.5.0` |
 | **v0.6.0** | Watch History & Channel Progress | Account history, per-channel watched filters, two-way watch sync | `[ ]` | `v0.6.0` |
@@ -131,13 +131,13 @@ To ensure progress and app versions are always visible in code, Git, and the run
 ### `v0.3.0` — Rust InnerTube Data Engine & Blazing-Fast Caching
 > **Goal**: Build the high-throughput Rust data layer so screens render instantaneously from local cache while updating in the background.
 
-- [ ] Build typed InnerTube client in `crates/yt-core` using `reqwest` + `rustls` with HTTP/2 multiplexing, persistent connection pooling, and Brotli/Gzip compression.
-- [ ] Pre-warm TLS connection to `www.youtube.com` on process startup before the WebView even finishes mounting.
-- [ ] Implement normalized SQLite cache tables (`videos`, `channels`, `feed_items`, `watch_progress`) for **Stale-While-Revalidate (SWR)**:
+- [x] Build typed InnerTube client in `crates/yt-core` using `reqwest` + `rustls` with HTTP/2 multiplexing, persistent connection pooling, and Brotli/Gzip compression.
+- [x] Pre-warm TLS connection to `www.youtube.com` on process startup before the WebView even finishes mounting.
+- [x] Implement normalized SQLite cache tables (`videos`, `channels`, `feed_items`, `watch_progress`) for **Stale-While-Revalidate (SWR)**:
   - Return cached feed to React in `<10ms`.
   - Refresh from YouTube in a background Tokio task and push delta updates via Tauri events.
-- [ ] Build resilient JSON extractors (`serde_json` / pointer-based parsers) for InnerTube `richGridRenderer`, `videoRenderer`, and continuation tokens.
-- [ ] Render personalized logged-in **Home Feed** in React using cached + live data.
+- [x] Build resilient JSON extractors (`serde_json` / pointer-based parsers) for InnerTube `richGridRenderer`, `videoRenderer`, and continuation tokens.
+- [x] Render personalized logged-in **Home Feed** in React using cached + live data.
 - **Exit Criteria**: Second app launch renders the logged-in user's Home feed in under 100ms before network round-trip completes.
 
 ---

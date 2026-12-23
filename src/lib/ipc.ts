@@ -1,6 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AppInfo, AuthState, CacheStats, DbHealth, RoadmapMilestone } from "../types/app";
+import type {
+  AppInfo,
+  AuthState,
+  CacheStats,
+  DbHealth,
+  FeedResponse,
+  RoadmapMilestone,
+} from "../types/app";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -8,8 +15,8 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "0.2.0",
-  displayVersion: "v0.2.0-preview",
+  version: "0.3.0",
+  displayVersion: "v0.3.0-preview",
   gitSha: "browser",
   buildProfile: "preview",
   buildDate: "Web preview mode",
@@ -96,6 +103,34 @@ export async function onAuthStateChanged(
   });
 }
 
+const PREVIEW_FEED_RESPONSE: FeedResponse = {
+  videos: [],
+  continuation: null,
+  source: "empty",
+  isStale: false,
+  fetchedAt: null,
+  latencyMs: 0.2,
+};
+
+export async function getHomeFeed(forceRefresh = false): Promise<FeedResponse> {
+  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
+  return invoke<FeedResponse>("get_home_feed", { forceRefresh });
+}
+
+export async function loadMoreHomeFeed(continuation: string): Promise<FeedResponse> {
+  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
+  return invoke<FeedResponse>("load_more_home_feed", { continuation });
+}
+
+export async function onHomeFeedUpdated(
+  handler: (feed: FeedResponse) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<FeedResponse>("feed:home-updated", (event) => {
+    handler(event.payload);
+  });
+}
+
 export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   {
     version: "v0.1.0",
@@ -113,7 +148,7 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
     version: "v0.3.0",
     title: "Rust InnerTube & Cache",
     focus: "HTTP/2 InnerTube client + Stale-While-Revalidate cache (<100ms feeds)",
-    status: "planned",
+    status: "done",
   },
   {
     version: "v0.4.0",
