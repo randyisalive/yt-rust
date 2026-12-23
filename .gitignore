@@ -1,0 +1,25 @@
+# Rust / Cargo
+/target
+**/*.rs.bk
+Cargo.lock
+
+# Node / Frontend
+node_modules
+dist
+dist-ssr
+*.local
+
+# Tauri
+src-tauri/target
+src-tauri/gen/schemas
+
+# Local runtime data & logs
+*.db
+*.db-wal
+*.db-shm
+logs/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
