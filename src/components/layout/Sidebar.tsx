@@ -87,10 +87,10 @@ export function Sidebar({
           <span className="status-dot" />
           {!collapsed ? (
             <span className="version-text">
-              {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.1.0"}
+              {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.2.0"}
             </span>
           ) : (
-            <span className="version-text-short">v0.1</span>
+            <span className="version-text-short">v0.2</span>
           )}
         </button>
       </div>

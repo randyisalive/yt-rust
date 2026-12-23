@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppInfo, CacheStats, DbHealth, RoadmapMilestone } from "../types/app";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { AppInfo, AuthState, CacheStats, DbHealth, RoadmapMilestone } from "../types/app";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -7,8 +8,8 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "0.1.0",
-  displayVersion: "v0.1.0-preview",
+  version: "0.2.0",
+  displayVersion: "v0.2.0-preview",
   gitSha: "browser",
   buildProfile: "preview",
   buildDate: "Web preview mode",
@@ -16,6 +17,12 @@ const PREVIEW_APP_INFO: AppInfo = {
   dataDir: "(launch Tauri shell for native app data dir)",
   logDir: "(launch Tauri shell for rolling log files)",
   schemaVersion: 1,
+};
+
+const PREVIEW_AUTH_STATE: AuthState = {
+  isAuthenticated: false,
+  account: null,
+  hasKeychainSession: false,
 };
 
 const PREVIEW_DB_HEALTH: DbHealth = {
@@ -58,18 +65,49 @@ export async function getCacheStats(): Promise<CacheStats> {
   return invoke<CacheStats>("get_cache_stats");
 }
 
+export async function getAuthState(): Promise<AuthState> {
+  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
+  return invoke<AuthState>("get_auth_state");
+}
+
+export async function startGoogleSignIn(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("Google sign-in opens a native window in the Tauri desktop app.");
+  }
+  return invoke<void>("start_google_sign_in");
+}
+
+export async function refreshAccount(): Promise<AuthState> {
+  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
+  return invoke<AuthState>("refresh_account");
+}
+
+export async function signOut(): Promise<AuthState> {
+  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
+  return invoke<AuthState>("sign_out");
+}
+
+export async function onAuthStateChanged(
+  handler: (state: AuthState) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<AuthState>("auth:state-changed", (event) => {
+    handler(event.payload);
+  });
+}
+
 export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   {
     version: "v0.1.0",
     title: "Foundation & Versioning",
     focus: "Tauri v2 + Rust workspace + React TS + L1 moka / L2 SQLite WAL + live version badge",
-    status: "in_progress",
+    status: "done",
   },
   {
     version: "v0.2.0",
     title: "1-Click Google Onboarding",
     focus: "Isolated Google Sign-In, OS Keychain storage, Premium entitlement detection",
-    status: "planned",
+    status: "done",
   },
   {
     version: "v0.3.0",

@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24 — 1-Click Google Onboarding
+
+### Added
+- `crates/yt-core/src/auth/`:
+  - `GoogleSession` cookie parser and `SessionStore` trait backed by native OS Keychain (`keyring`: macOS Keychain, Windows Credential Manager, Linux Secret Service).
+  - `SAPISIDHASH` request signer and authenticated HTTP/2 header builder (`reqwest` + `rustls`, gzip + brotli).
+  - `AuthClient` calling `/youtubei/v1/account/account_menu` and `/youtubei/v1/browse` to fetch display name, channel handle, avatar, and YouTube Premium entitlement status.
+- SQLite account persistence (`upsert_account`, `get_active_account`, `clear_user_data`) for instant relaunch and clean Sign Out.
+- Tauri v2 auth commands (`get_auth_state`, `start_google_sign_in`, `refresh_account`, `sign_out`) opening an isolated `google-auth` WebView window that captures session cookies natively and never exposes raw tokens to React.
+- Minimal 1-screen `OnboardingView` ("Continue with Google"), privacy notes, live version footer, and TopBar account pill with **Premium** badge and Sign Out action.
+
 ## [0.1.0] - 2026-12-24 — Foundation & Versioning Core
 
 ### Added

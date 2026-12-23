@@ -23,7 +23,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | Version | Milestone | Core Focus | Status | Target Tag |
 | :--- | :--- | :--- | :---: | :--- |
 | **v0.1.0** | Foundation & Versioning | Tauri v2 + Rust workspace + React TS + in-app version badge | `[x]` | `v0.1.0` |
-| **v0.2.0** | 1-Click Google Onboarding | Simple Google Sign-In, OS Keychain storage, Premium detection | `[~]` | `v0.2.0` |
+| **v0.2.0** | 1-Click Google Onboarding | Simple Google Sign-In, OS Keychain storage, Premium detection | `[x]` | `v0.2.0` |
 | **v0.3.0** | Rust InnerTube & Cache | HTTP/2 InnerTube client + SQLite Stale-While-Revalidate cache | `[ ]` | `v0.3.0` |
 | **v0.4.0** | Fast Player & Premium | Local Rust stream proxy, MSE player, `1080p Premium` & 4K streams | `[ ]` | `v0.4.0` |
 | **v0.5.0** | Subscriptions & Channels | Account subscriptions feed, sidebar channels, channel tabs | `[ ]` | `v0.5.0` |
@@ -112,17 +112,18 @@ To ensure progress and app versions are always visible in code, Git, and the run
 ### `v0.2.0` — Frictionless 1-Click Google Auth & Onboarding
 > **Goal**: Simplest possible onboarding—sign in with Google once and immediately load account identity & Premium status.
 
-- [ ] Design minimal 1-screen onboarding UI: App logo, single **"Continue with Google"** button, privacy note ("Credentials stay encrypted on your device"), and app version footer.
-- [ ] Implement isolated Tauri Google Sign-In window in Rust:
+- [x] Design minimal 1-screen onboarding UI: App logo, single **"Continue with Google"** button, privacy note ("Credentials stay encrypted on your device"), and app version footer.
+- [x] Implement isolated Tauri Google Sign-In window in Rust:
   - Opens `accounts.google.com` sign-in flow in a dedicated, sandboxed auth WebView.
   - Automatically detects sign-in completion, extracts required Google/YouTube session credentials (`SAPISID`, `SSID`, `HSID`, `SID`, `LOGIN_INFO`), and immediately closes the auth window.
   - Never exposes raw cookies/tokens to the React frontend.
-- [ ] Store session credentials encrypted in the native OS Keychain (`keyring` crate: macOS Keychain, Windows Credential Manager, Linux Secret Service).
-- [ ] Implement `SAPISIDHASH` request signer and session health check in `crates/yt-core`.
-- [ ] Fetch authenticated `/youtubei/v1/account/account_menu` & guide data on login to extract:
+- [x] Store session credentials encrypted in the native OS Keychain (`keyring` crate: macOS Keychain, Windows Credential Manager, Linux Secret Service).
+- [x] Implement `SAPISIDHASH` request signer and session health check in `crates/yt-core`.
+- [x] Fetch authenticated `/youtubei/v1/account/account_menu` & guide data on login to extract:
   - Account display name, channel handle, and avatar.
   - **YouTube Premium membership status** (`is_premium` boolean + Premium branding badge in top bar).
-- [ ] Support 1-click **Sign Out** (wipes OS Keychain + clears user tables in SQLite) and account switching (Brand Accounts).
+- [x] Support 1-click **Sign Out** (wipes OS Keychain + clears user tables in SQLite).
+- [ ] Account switching (Brand Accounts picker).
 - **Exit Criteria**: Cold-launching the app as a new user requires only clicking "Continue with Google" and completing Google login; relaunching skips onboarding instantaneously with Premium badge detected.
 
 ---

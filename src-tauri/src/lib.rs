@@ -1,16 +1,19 @@
 pub mod commands;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tauri::Manager;
 use tracing::{info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
-use yt_core::{Database, MemoryCache};
+use yt_core::{AuthClient, Database, KeyringSessionStore, MemoryCache, SessionStore};
 
 pub struct AppState {
     pub db: Database,
     pub cache: MemoryCache,
+    pub auth_client: AuthClient,
+    pub session_store: Arc<dyn SessionStore>,
     pub data_dir: PathBuf,
     pub log_dir: PathBuf,
 }
@@ -53,6 +56,8 @@ pub fn run() {
             let db_path = data_dir.join("yt-rust.db");
             let db = Database::open(&db_path).expect("failed to initialize SQLite WAL database");
             let cache = MemoryCache::new();
+            let auth_client = AuthClient::new();
+            let session_store: Arc<dyn SessionStore> = Arc::new(KeyringSessionStore::default());
 
             info!(
                 version = env!("CARGO_PKG_VERSION"),
@@ -69,6 +74,8 @@ pub fn run() {
             app.manage(AppState {
                 db,
                 cache,
+                auth_client,
+                session_store,
                 data_dir,
                 log_dir,
             });
@@ -79,6 +86,10 @@ pub fn run() {
             commands::app::get_app_info,
             commands::app::get_db_health,
             commands::app::get_cache_stats,
+            commands::auth::get_auth_state,
+            commands::auth::start_google_sign_in,
+            commands::auth::refresh_account,
+            commands::auth::sign_out,
         ])
         .run(tauri::generate_context!())
         .expect("error while running yt-rust");

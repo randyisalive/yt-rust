@@ -14,9 +14,9 @@ interface FoundationHomeProps {
 
 const SECTION_DESCRIPTIONS: Record<NavSection, { title: string; subtitle: string; eta: string }> = {
   home: {
-    title: "Foundation Ready — v0.1.0",
+    title: "yt-rust Core Ready — v0.2.0",
     subtitle:
-      "Rust core engine, L1 moka in-memory cache, L2 SQLite WAL database, and compile-time version tracking are wired up.",
+      "Rust core engine, L1 moka + L2 SQLite WAL cache, 1-click Google Sign-In, OS Keychain storage, and Premium detection are wired up.",
     eta: "Active Milestone",
   },
   subscriptions: {

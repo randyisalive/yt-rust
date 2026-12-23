@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use crate::error::Result;
-use crate::models::WatchProgress;
+use crate::models::{Account, WatchProgress};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
@@ -120,6 +120,67 @@ impl Database {
             counts,
             is_healthy: schema_version == CURRENT_SCHEMA_VERSION,
         })
+    }
+
+    pub fn upsert_account(&self, account: &Account) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO accounts (id, display_name, handle, avatar_url, is_premium, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                display_name = excluded.display_name,
+                handle = excluded.handle,
+                avatar_url = excluded.avatar_url,
+                is_premium = excluded.is_premium,
+                updated_at = excluded.updated_at;",
+            params![
+                account.id,
+                account.display_name,
+                account.handle,
+                account.avatar_url,
+                account.is_premium as i64,
+                account.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_active_account(&self) -> Result<Option<Account>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.query_row(
+            "SELECT id, display_name, handle, avatar_url, is_premium, updated_at
+             FROM accounts
+             ORDER BY updated_at DESC
+             LIMIT 1;",
+            [],
+            |row| {
+                Ok(Account {
+                    id: row.get(0)?,
+                    display_name: row.get(1)?,
+                    handle: row.get(2)?,
+                    avatar_url: row.get(3)?,
+                    is_premium: row.get::<_, i64>(4)? != 0,
+                    updated_at: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Wipes all user-specific tables on Sign Out while preserving database schema.
+    pub fn clear_user_data(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute_batch(
+            "
+            DELETE FROM feed_items;
+            DELETE FROM videos;
+            DELETE FROM channels;
+            DELETE FROM watch_progress;
+            DELETE FROM accounts;
+            ",
+        )?;
+        Ok(())
     }
 
     pub fn upsert_watch_progress(&self, progress: &WatchProgress) -> Result<()> {
