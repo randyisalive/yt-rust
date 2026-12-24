@@ -74,7 +74,7 @@ pub fn run() {
             let innertube = InnerTubeClient::from_client(shared_http.clone());
             let player_resolver = PlayerResolver::from_client(shared_http.clone());
             let watchtime_sync = WatchtimeSyncClient::from_client(shared_http.clone());
-            let stream_proxy = tauri::async_runtime::block_on(StreamProxy::start(shared_http))
+            let stream_proxy = tauri::async_runtime::block_on(StreamProxy::start_optimized())
                 .expect("failed to start localhost stream proxy");
             let session_path = data_dir.join("session.json");
             let session_store: Arc<dyn SessionStore> =
@@ -154,6 +154,7 @@ pub fn run() {
             commands::player::resolve_video_player,
             commands::player::prefetch_video,
             commands::player::get_proxy_base_url,
+            commands::player::get_proxy_stats,
             commands::subscriptions::get_subscriptions_feed,
             commands::subscriptions::load_more_subscriptions_feed,
             commands::subscriptions::get_guide_channels,

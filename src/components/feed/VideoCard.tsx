@@ -1,6 +1,11 @@
-import { useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Bookmark, Check, Eye, EyeOff, Radio, ShieldAlert, Trash2 } from "lucide-react";
-import { prefetchVideo } from "../../lib/ipc";
+import {
+  canHoverPreview,
+  setActiveHoverPreview,
+  subscribeHoverPreview,
+} from "../../lib/hoverPreview";
+import { getProxyBaseUrl, isTauriRuntime, prefetchVideo } from "../../lib/ipc";
 import type { VideoSummary } from "../../types/app";
 
 interface VideoCardProps {
@@ -12,6 +17,7 @@ interface VideoCardProps {
   isWantToWatch?: boolean;
   onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
   onRemove?: (video: VideoSummary) => void;
+  hoverPreviewEnabled?: boolean;
   layout?: "grid" | "list";
 }
 
@@ -24,30 +30,94 @@ export function VideoCard({
   isWantToWatch = false,
   onToggleWantToWatch,
   onRemove,
+  hoverPreviewEnabled = true,
   layout = "grid",
 }: VideoCardProps) {
-  const hoverTimerRef = useRef<number | null>(null);
+  const prefetchTimerRef = useRef<number | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
+  const [previewActive, setPreviewActive] = useState(false);
+  const [previewLoaded, setPreviewLoaded] = useState(false);
+  const [proxyBaseUrl, setProxyBaseUrl] = useState<string | null>(null);
+
   const metaParts = [video.viewCountText, video.publishedText].filter(Boolean);
   const isWatched = video.percentWatched >= 85;
 
+  // Subscribe to the global single-preview slot so only one preview ever plays at once,
+  // and scrolling immediately tears down active previews for buttery 120fps scrolling.
+  useEffect(() => {
+    return subscribeHoverPreview((activeId) => {
+      if (activeId !== video.id) {
+        setPreviewActive(false);
+        setPreviewLoaded(false);
+      }
+    });
+  }, [video.id]);
+
+  // Clean up pending timers on unmount.
+  useEffect(() => {
+    return () => {
+      if (prefetchTimerRef.current !== null) window.clearTimeout(prefetchTimerRef.current);
+      if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+    };
+  }, []);
+
+  const previewUrl = useMemo(() => {
+    if (!previewActive) return null;
+    if (isTauriRuntime()) {
+      if (!proxyBaseUrl) return null;
+      return `${proxyBaseUrl}/embed/${encodeURIComponent(video.id)}?preview=1`;
+    }
+    return `https://www.youtube.com/embed/${encodeURIComponent(video.id)}?autoplay=1&mute=1&controls=0&rel=0&playsinline=1&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&loop=1&playlist=${encodeURIComponent(video.id)}`;
+  }, [previewActive, proxyBaseUrl, video.id]);
+
   const handleMouseEnter = () => {
-    // v0.8.0 Hover-to-Prefetch: pre-resolve player metadata after 180ms hover.
-    hoverTimerRef.current = window.setTimeout(() => {
+    // 1. Hover-to-Prefetch: pre-resolve player metadata after 180ms hover.
+    prefetchTimerRef.current = window.setTimeout(() => {
       void prefetchVideo(video.id);
     }, 180);
+
+    // 2. Hover Video Preview: start muted inline preview after 550ms deliberate hover.
+    if (hoverPreviewEnabled && canHoverPreview()) {
+      previewTimerRef.current = window.setTimeout(() => {
+        if (isTauriRuntime()) {
+          void getProxyBaseUrl().then((url) => {
+            if (url) {
+              setProxyBaseUrl(url);
+              setActiveHoverPreview(video.id);
+              setPreviewActive(true);
+            }
+          });
+        } else {
+          setActiveHoverPreview(video.id);
+          setPreviewActive(true);
+        }
+      }, 550);
+    }
   };
 
   const handleMouseLeave = () => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    if (previewActive) {
+      setPreviewActive(false);
+      setPreviewLoaded(false);
+      setActiveHoverPreview(null);
     }
   };
 
   return (
     <article
       className={`video-card ${layout === "list" ? "video-card-list" : ""}`}
-      onClick={() => onSelect?.(video)}
+      onClick={() => {
+        handleMouseLeave();
+        onSelect?.(video);
+      }}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       role="button"
@@ -55,6 +125,7 @@ export function VideoCard({
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          handleMouseLeave();
           onSelect?.(video);
         }
       }}
@@ -70,6 +141,29 @@ export function VideoCard({
           />
         ) : (
           <div className="video-thumb video-thumb-placeholder" />
+        )}
+
+        {previewUrl && (
+          <iframe
+            className={`video-hover-preview ${previewLoaded ? "video-hover-preview-ready" : ""}`}
+            src={previewUrl}
+            title={`Preview: ${video.title}`}
+            allow="autoplay; encrypted-media"
+            referrerPolicy="strict-origin-when-cross-origin"
+            tabIndex={-1}
+            aria-hidden="true"
+            onLoad={() => {
+              // Give the YouTube player a brief beat to paint the first video frame before fading in.
+              window.setTimeout(() => setPreviewLoaded(true), 260);
+            }}
+          />
+        )}
+
+        {previewActive && (
+          <span className="video-preview-pill">
+            <span className="preview-pulse-dot" />
+            Preview
+          </span>
         )}
 
         {isWatched && (
@@ -122,6 +216,7 @@ export function VideoCard({
               src={video.channelAvatarUrl}
               alt={video.channelTitle ?? "Channel"}
               loading="lazy"
+              decoding="async"
               onClick={(e) => {
                 if (video.channelId && onOpenChannel) {
                   e.stopPropagation();

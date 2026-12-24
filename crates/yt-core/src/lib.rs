@@ -24,5 +24,7 @@ pub use innertube::{ChannelPage, CommentItem, FeedPage, HistoryGroup, HistoryPag
 pub use models::{
     Account, AppInfo, Channel, FeedItem, FeedKind, VideoSummary, WatchProgress, WatchedFilter,
 };
-pub use player::{PlaybackStreamSet, PlayerResolver, StreamFormat, StreamProxy, VideoDetails};
+pub use player::{
+    PlaybackStreamSet, PlayerResolver, ProxyStats, StreamFormat, StreamProxy, VideoDetails,
+};
 pub use sync::WatchtimeSyncClient;

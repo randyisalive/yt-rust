@@ -10,6 +10,8 @@ interface HistoryViewProps {
   onSelectVideo: (video: VideoSummary) => void;
   onOpenChannel: (channelId: string) => void;
   onRemoveItem: (video: VideoSummary) => void;
+  onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  hoverPreviewEnabled: boolean;
 }
 
 export function HistoryView({
@@ -19,6 +21,8 @@ export function HistoryView({
   onSelectVideo,
   onOpenChannel,
   onRemoveItem,
+  onReportAi,
+  hoverPreviewEnabled,
 }: HistoryViewProps) {
   const [search, setSearch] = useState("");
 
@@ -77,6 +81,8 @@ export function HistoryView({
                   onSelect={onSelectVideo}
                   onOpenChannel={onOpenChannel}
                   onRemove={onRemoveItem}
+                  onReportAi={onReportAi}
+                  hoverPreviewEnabled={hoverPreviewEnabled}
                 />
               ))}
             </div>

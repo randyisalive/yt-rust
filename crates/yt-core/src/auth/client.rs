@@ -25,8 +25,13 @@ impl Default for AuthClient {
 impl AuthClient {
     pub fn new() -> Self {
         let http = Client::builder()
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(32)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(30))
+            .http2_adaptive_window(true)
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .http2_keep_alive_while_idle(true)
             .timeout(Duration::from_secs(15))
             .gzip(true)
             .brotli(true)

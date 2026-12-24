@@ -122,6 +122,24 @@ export function SettingsView({
 
         <div className="settings-row">
           <div>
+            <div className="settings-label">Video preview on mouse hover</div>
+            <div className="settings-desc">
+              Plays a muted inline preview after hovering over a video card briefly (pauses
+              automatically while scrolling for smooth performance).
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.hoverVideoPreview}
+              onChange={(e) => onUpdate({ hoverVideoPreview: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
             <div className="settings-label">Default Homepage mode</div>
             <div className="settings-desc">
               Choose which feed loads when you open yt-rust.

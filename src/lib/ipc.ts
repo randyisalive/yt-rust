@@ -15,6 +15,7 @@ import type {
   FlaggedAiChannel,
   HistoryGroup,
   PlaybackStreamSet,
+  ProxyStats,
   RoadmapMilestone,
   ThumbnailCacheStats,
   UpdateCheckResult,
@@ -29,15 +30,15 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "1.1.0",
-  displayVersion: "v1.1.0-preview",
+  version: "1.6.0",
+  displayVersion: "v1.6.0-preview",
   gitSha: "browser",
   buildProfile: "preview",
   buildDate: "Web preview mode",
   target: "web-preview",
   dataDir: "(launch Tauri shell for native app data dir)",
   logDir: "(launch Tauri shell for rolling log files)",
-  schemaVersion: 1,
+  schemaVersion: 5,
 };
 
 const PREVIEW_DB_HEALTH: DbHealth = {
@@ -260,9 +261,29 @@ export async function prefetchVideo(videoId: string): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   return invoke<boolean>("prefetch_video", { videoId }).catch(() => false);
 }
+let cachedProxyBaseUrl: string | null = null;
+let proxyBaseUrlPromise: Promise<string | null> | null = null;
+
 export async function getProxyBaseUrl(): Promise<string | null> {
   if (!isTauriRuntime()) return null;
-  return invoke<string>("get_proxy_base_url").catch(() => null);
+  if (cachedProxyBaseUrl) return cachedProxyBaseUrl;
+  if (!proxyBaseUrlPromise) {
+    proxyBaseUrlPromise = invoke<string>("get_proxy_base_url")
+      .then((url) => {
+        cachedProxyBaseUrl = url;
+        return url;
+      })
+      .catch(() => {
+        proxyBaseUrlPromise = null;
+        return null;
+      });
+  }
+  return proxyBaseUrlPromise;
+}
+
+export async function getProxyStats(): Promise<ProxyStats | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<ProxyStats>("get_proxy_stats").catch(() => null);
 }
 
 // Subscriptions & Channels (v0.5.0)
@@ -397,4 +418,5 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v1.3.0", title: "Settings, User Stats & AI Filter", focus: "Window drag fix, Settings page, YouTube & app usage stats, and AI-generated video filter", status: "done" },
   { version: "v1.4.0", title: "Watch Sync, AI Engine & Switch Guard", focus: "IFrame watch history sync, multi-signal AI engine + self-report, and Switch Video popup", status: "done" },
   { version: "v1.5.0", title: "Want to Watch Tagging", focus: "1-click bookmark tagging across feeds & player with dedicated Library tab", status: "done" },
+  { version: "v1.6.0", title: "Hover Preview, AI Modal & Turbo Proxy", focus: "AI flag confirmation popup, muted hover video preview, silky smooth scrolling, Keep-Alive RAM-cached lookahead Rust proxy", status: "done" },
 ];

@@ -30,6 +30,7 @@ interface HomeFeedViewProps {
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
   hideShortsDefault: boolean;
+  hoverPreviewEnabled: boolean;
   showLatencyPill: boolean;
   onToggleHideAi: () => void;
   onRefresh: () => void;
@@ -69,6 +70,7 @@ export function HomeFeedView({
   hideAiVideos,
   strictAiKeywords,
   hideShortsDefault,
+  hoverPreviewEnabled,
   showLatencyPill,
   onToggleHideAi,
   onRefresh,
@@ -385,6 +387,7 @@ export function HomeFeedView({
                 onReportAi={onReportAi}
                 isWantToWatch={wantToWatchIds.has(video.id)}
                 onToggleWantToWatch={onToggleWantToWatch}
+                hoverPreviewEnabled={hoverPreviewEnabled}
               />
             ))}
           </div>

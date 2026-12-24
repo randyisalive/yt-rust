@@ -16,6 +16,7 @@ interface LibraryViewProps {
   onOpenChannel: (channelId: string) => void;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  hoverPreviewEnabled: boolean;
 }
 
 export function LibraryView({
@@ -30,6 +31,7 @@ export function LibraryView({
   onOpenChannel,
   onToggleWantToWatch,
   onReportAi,
+  hoverPreviewEnabled,
 }: LibraryViewProps) {
   const videos = activePlaylist === "WTW" ? wantToWatchVideos : (feed?.videos ?? []);
 
@@ -95,6 +97,7 @@ export function LibraryView({
               onSelect={onSelectVideo}
               onOpenChannel={onOpenChannel}
               onReportAi={onReportAi}
+              hoverPreviewEnabled={hoverPreviewEnabled}
             />
           ))}
         </div>

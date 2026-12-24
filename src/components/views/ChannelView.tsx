@@ -22,6 +22,7 @@ interface ChannelViewProps {
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
   wantToWatchIds: Set<string>;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
+  hoverPreviewEnabled: boolean;
 }
 
 const CHANNEL_TABS = [
@@ -47,6 +48,7 @@ export function ChannelView({
   onReportAi,
   wantToWatchIds,
   onToggleWantToWatch,
+  hoverPreviewEnabled,
 }: ChannelViewProps) {
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
   const [search, setSearch] = useState("");
@@ -190,6 +192,7 @@ export function ChannelView({
                 onReportAi={onReportAi}
                 isWantToWatch={wantToWatchIds.has(video.id)}
                 onToggleWantToWatch={onToggleWantToWatch}
+                hoverPreviewEnabled={hoverPreviewEnabled}
               />
             ))}
           </div>

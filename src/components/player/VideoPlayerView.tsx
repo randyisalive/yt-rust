@@ -4,6 +4,7 @@ import {
   Bookmark,
   ChevronDown,
   Crown,
+  Keyboard,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -16,11 +17,13 @@ import {
   ThumbsDown,
   ThumbsUp,
   X,
+  Zap,
 } from "lucide-react";
-import type { PlaybackStreamSet, StreamFormat, VideoSummary } from "../../types/app";
+import type { PlaybackStreamSet, ProxyStats, StreamFormat, VideoSummary } from "../../types/app";
 import {
   clearNowPlaying,
   getProxyBaseUrl,
+  getProxyStats,
   isTauriRuntime,
   onMediaControl,
   onMenuAction,
@@ -126,9 +129,17 @@ export function VideoPlayerView({
   const [selectedItag, setSelectedItag] = useState<number | null>(null);
   const [playbackRate, setPlaybackRate] = useState(defaultSpeed);
   const [showSettings, setShowSettings] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");
   const [proxyBaseUrl, setProxyBaseUrl] = useState<string | null>(null);
+  const [proxyStats, setProxyStats] = useState<ProxyStats | null>(null);
+  const [bufferAheadSec, setBufferAheadSec] = useState(0);
+
+  // Keep latest callback ref so progress/timer effects never tear down on parent re-renders!
+  const onReportProgressRef = useRef(onReportProgress);
+  onReportProgressRef.current = onReportProgress;
+  const hasReportProgress = Boolean(onReportProgress);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -203,12 +214,57 @@ export function VideoPlayerView({
     if (audioRef.current) audioRef.current.playbackRate = playbackRate;
   }, [playbackRate, activeFormat]);
 
-  const syncAudioTime = useCallback(() => {
-    if (!companionAudio || !videoRef.current || !audioRef.current) return;
-    if (Math.abs(audioRef.current.currentTime - videoRef.current.currentTime) > 0.25) {
-      audioRef.current.currentTime = videoRef.current.currentTime;
-    }
-  }, [companionAudio]);
+  // Smooth drift-free A/V sync: gently nudge audio playbackRate for tiny jitter (<0.35s)
+  // instead of hard-seeking, eliminating audible micro-stutters!
+  const syncAudioTime = useCallback(
+    (forceSeek = false) => {
+      const vid = videoRef.current;
+      const aud = audioRef.current;
+      if (!companionAudio || !vid || !aud) return;
+
+      const drift = vid.currentTime - aud.currentTime;
+      const absDrift = Math.abs(drift);
+
+      if (forceSeek || absDrift > 0.35) {
+        aud.currentTime = vid.currentTime;
+        if (aud.playbackRate !== playbackRate) aud.playbackRate = playbackRate;
+      } else if (absDrift > 0.06 && !vid.paused) {
+        // Nudge +/- 4% to smoothly re-lock audio without clicks or drops.
+        const nudge = drift > 0 ? 1.04 : 0.96;
+        aud.playbackRate = +(playbackRate * nudge).toFixed(3);
+      } else if (aud.playbackRate !== playbackRate) {
+        aud.playbackRate = playbackRate;
+      }
+    },
+    [companionAudio, playbackRate],
+  );
+
+  // Sample live buffer-ahead seconds & Rust proxy RAM cache stats when Rust Proxy settings are open.
+  useEffect(() => {
+    if (engine !== "direct") return;
+    const poll = () => {
+      const el = videoRef.current;
+      if (el && el.buffered.length > 0) {
+        const now = el.currentTime;
+        let ahead = 0;
+        for (let i = 0; i < el.buffered.length; i += 1) {
+          if (el.buffered.start(i) <= now + 0.5 && el.buffered.end(i) > now) {
+            ahead = el.buffered.end(i) - now;
+            break;
+          }
+        }
+        setBufferAheadSec(ahead);
+      }
+      if (showSettings) {
+        void getProxyStats().then((s) => {
+          if (s) setProxyStats(s);
+        });
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, showSettings ? 1200 : 2500);
+    return () => window.clearInterval(timer);
+  }, [engine, showSettings, video.id]);
 
   const sendIframeCommand = useCallback((func: string) => {
     iframeRef.current?.contentWindow?.postMessage(
@@ -294,7 +350,7 @@ export function VideoPlayerView({
 
   // Real-time Watch History sync for Premium Player (`iframe`) via YouTube IFrame postMessage API!
   useEffect(() => {
-    if (engine !== "native" || !onReportProgress) return;
+    if (engine !== "native" || !hasReportProgress) return;
 
     const sendListen = () => {
       iframeRef.current?.contentWindow?.postMessage(
@@ -330,13 +386,13 @@ export function VideoPlayerView({
         // Save immediately when playback begins, pauses, or ends.
         if (info.playerState === 1 && !iframeProgressRef.current.reportedStart) {
           iframeProgressRef.current.reportedStart = true;
-          onReportProgress(
+          onReportProgressRef.current?.(
             Math.max(1, Math.floor(iframeProgressRef.current.time)),
             Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
             false,
           );
         } else if (info.playerState === 2 || info.playerState === 0) {
-          onReportProgress(
+          onReportProgressRef.current?.(
             Math.floor(iframeProgressRef.current.time),
             Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
             info.playerState === 0,
@@ -349,7 +405,7 @@ export function VideoPlayerView({
     const listenPing = window.setInterval(sendListen, 1200);
     const progressTimer = window.setInterval(() => {
       if (iframeProgressRef.current.time > 1) {
-        onReportProgress(
+        onReportProgressRef.current?.(
           Math.floor(iframeProgressRef.current.time),
           Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
           false,
@@ -361,7 +417,7 @@ export function VideoPlayerView({
     const initialSave = window.setTimeout(() => {
       if (!iframeProgressRef.current.reportedStart) {
         iframeProgressRef.current.reportedStart = true;
-        onReportProgress(
+        onReportProgressRef.current?.(
           Math.max(1, Math.floor(iframeProgressRef.current.time)),
           Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
           false,
@@ -375,32 +431,32 @@ export function VideoPlayerView({
       window.clearInterval(progressTimer);
       window.clearTimeout(initialSave);
       if (iframeProgressRef.current.time > 1) {
-        onReportProgress(
+        onReportProgressRef.current?.(
           Math.floor(iframeProgressRef.current.time),
           Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
           true,
         );
       }
     };
-  }, [engine, onReportProgress, video.id, video.durationSeconds]);
+  }, [engine, hasReportProgress, video.id, video.durationSeconds]);
 
   // Periodic watchtime progress reporting (for Direct mode).
   useEffect(() => {
-    if (engine !== "direct" || !onReportProgress) return;
+    if (engine !== "direct" || !hasReportProgress) return;
     const timer = window.setInterval(() => {
       const el = videoRef.current;
       if (el && !el.paused && el.duration > 0) {
-        onReportProgress(Math.floor(el.currentTime), Math.floor(el.duration), false);
+        onReportProgressRef.current?.(Math.floor(el.currentTime), Math.floor(el.duration), false);
       }
     }, 15_000);
     return () => {
       window.clearInterval(timer);
       const el = videoRef.current;
       if (el && el.duration > 0 && el.currentTime > 1) {
-        onReportProgress(Math.floor(el.currentTime), Math.floor(el.duration), true);
+        onReportProgressRef.current?.(Math.floor(el.currentTime), Math.floor(el.duration), true);
       }
     };
-  }, [engine, onReportProgress, video.id]);
+  }, [engine, hasReportProgress, video.id]);
 
   // Keyboard shortcuts (`I` mini-player, `P` PiP, `T` theater, `F` fullscreen, `J/K/L`, `M`).
   useEffect(() => {
@@ -423,6 +479,11 @@ export function VideoPlayerView({
       }
       if (isMini) return;
 
+      if (key === "?") {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+        return;
+      }
       if (key === "t") {
         setTheaterMode((v) => !v);
         return;
@@ -445,12 +506,12 @@ export function VideoPlayerView({
         case "j":
           e.preventDefault();
           el.currentTime = Math.max(0, el.currentTime - 10);
-          syncAudioTime();
+          syncAudioTime(true);
           break;
         case "l":
           e.preventDefault();
           el.currentTime = Math.min(el.duration || Infinity, el.currentTime + 10);
-          syncAudioTime();
+          syncAudioTime(true);
           break;
         case "m":
           el.muted = !el.muted;
@@ -465,7 +526,7 @@ export function VideoPlayerView({
         default:
           if (/^[0-9]$/.test(e.key) && el.duration > 0) {
             el.currentTime = (Number(e.key) / 10) * el.duration;
-            syncAudioTime();
+            syncAudioTime(true);
           }
       }
     };
@@ -642,7 +703,19 @@ export function VideoPlayerView({
                 <div className="player-loading">Resolving playable stream via Rust proxy...</div>
               )}
               {(error || mediaError) && !isMini && (
-                <div className="player-error">{error ?? mediaError}</div>
+                <div className="player-error player-error-row">
+                  <span>{error ?? mediaError}</span>
+                  <button
+                    type="button"
+                    className="primary-btn compact-btn"
+                    onClick={() => {
+                      setMediaError(null);
+                      setEngine("native");
+                    }}
+                  >
+                    Switch to Premium Player
+                  </button>
+                </div>
               )}
 
               {activeFormat && (
@@ -665,7 +738,7 @@ export function VideoPlayerView({
                       ) {
                         el.currentTime = resumeSeconds;
                         appliedResumeRef.current = true;
-                        syncAudioTime();
+                        syncAudioTime(true);
                       }
                       if (pendingPipRef.current) {
                         pendingPipRef.current = false;
@@ -675,14 +748,14 @@ export function VideoPlayerView({
                     onPlay={() => {
                       setIsPlaying(true);
                       if (companionAudio && audioRef.current) {
-                        syncAudioTime();
+                        syncAudioTime(true);
                         void audioRef.current.play().catch(() => {});
                       }
                     }}
                     onPlaying={() => {
                       setIsPlaying(true);
                       if (companionAudio && audioRef.current) {
-                        syncAudioTime();
+                        syncAudioTime(false);
                         if (audioRef.current.paused) {
                           void audioRef.current.play().catch(() => {});
                         }
@@ -694,16 +767,16 @@ export function VideoPlayerView({
                     onPause={(e) => {
                       setIsPlaying(false);
                       audioRef.current?.pause();
-                      if (onReportProgress && e.currentTarget.duration > 0) {
-                        onReportProgress(
+                      if (onReportProgressRef.current && e.currentTarget.duration > 0) {
+                        onReportProgressRef.current(
                           Math.floor(e.currentTarget.currentTime),
                           Math.floor(e.currentTarget.duration),
                           false,
                         );
                       }
                     }}
-                    onSeeked={syncAudioTime}
-                    onTimeUpdate={syncAudioTime}
+                    onSeeked={() => syncAudioTime(true)}
+                    onTimeUpdate={() => syncAudioTime(false)}
                     onVolumeChange={(e) => {
                       if (audioRef.current) {
                         audioRef.current.volume = e.currentTarget.volume;
@@ -921,6 +994,14 @@ export function VideoPlayerView({
                   <span>Theater</span>
                 </button>
 
+                <button
+                  className={`chip-button ${showShortcuts ? "chip-active" : ""}`}
+                  onClick={() => setShowShortcuts((v) => !v)}
+                  title="Keyboard shortcuts (?)"
+                >
+                  <Keyboard size={14} />
+                </button>
+
                 {engine === "direct" && (
                   <div className="settings-popover-wrap">
                     <button
@@ -934,7 +1015,7 @@ export function VideoPlayerView({
                     </button>
 
                     {showSettings && (
-                      <div className="settings-popover">
+                      <div className="settings-popover settings-popover-pro">
                         <div className="settings-group">
                           <label>Quality</label>
                           <select
@@ -954,6 +1035,18 @@ export function VideoPlayerView({
 
                         <div className="settings-group">
                           <label>Speed</label>
+                          <div className="speed-pill-row">
+                            {[0.75, 1, 1.25, 1.5, 2].map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                className={`speed-mini-pill ${playbackRate === s ? "speed-mini-pill-active" : ""}`}
+                                onClick={() => setPlaybackRate(s)}
+                              >
+                                {s}x
+                              </button>
+                            ))}
+                          </div>
                           <select
                             value={playbackRate}
                             onChange={(e) => setPlaybackRate(Number(e.target.value))}
@@ -965,12 +1058,50 @@ export function VideoPlayerView({
                             ))}
                           </select>
                         </div>
+
+                        <div className="proxy-telemetry-box">
+                          <div className="proxy-telemetry-title">
+                            <Zap size={12} />
+                            <span>Rust Proxy Engine</span>
+                          </div>
+                          <div className="proxy-telemetry-grid mono">
+                            <span>Buffer</span>
+                            <span>{bufferAheadSec.toFixed(1)}s ahead</span>
+                            <span>Cache hit</span>
+                            <span>
+                              {proxyStats ? `${proxyStats.hitRatePercent.toFixed(0)}%` : "—"}
+                            </span>
+                            <span>Prefetched</span>
+                            <span>{proxyStats?.prefetchedChunks ?? 0} chunks</span>
+                            <span>RAM cache</span>
+                            <span>
+                              {proxyStats
+                                ? `${(proxyStats.cachedBytes / (1024 * 1024)).toFixed(1)} MB`
+                                : "0 MB"}
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>
                 )}
               </div>
             </div>
+
+            {showShortcuts && (
+              <div className="shortcuts-strip mono">
+                <span><kbd>I</kbd> Mini-Player</span>
+                <span><kbd>P</kbd> Picture-in-Picture</span>
+                <span><kbd>T</kbd> Theater</span>
+                <span><kbd>F</kbd> Fullscreen</span>
+                <span><kbd>Space</kbd>/<kbd>K</kbd> Play/Pause</span>
+                <span><kbd>J</kbd>/<kbd>L</kbd> -/+10s</span>
+                <span><kbd>M</kbd> Mute</span>
+                <span><kbd>,</kbd>/<kbd>.</kbd> Speed</span>
+                <span><kbd>0</kbd>–<kbd>9</kbd> Seek %</span>
+                <span><kbd>⌘K</kbd> Command Palette</span>
+              </div>
+            )}
 
             <p className="player-description">
               {streamSet?.details.description ||

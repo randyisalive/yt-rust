@@ -21,6 +21,7 @@ interface SubscriptionsViewProps {
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
   wantToWatchIds: Set<string>;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
+  hoverPreviewEnabled: boolean;
 }
 
 export function SubscriptionsView({
@@ -38,6 +39,7 @@ export function SubscriptionsView({
   onReportAi,
   wantToWatchIds,
   onToggleWantToWatch,
+  hoverPreviewEnabled,
 }: SubscriptionsViewProps) {
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [hideShorts, setHideShorts] = useState(true);
@@ -162,6 +164,7 @@ export function SubscriptionsView({
                 onReportAi={onReportAi}
                 isWantToWatch={wantToWatchIds.has(video.id)}
                 onToggleWantToWatch={onToggleWantToWatch}
+                hoverPreviewEnabled={hoverPreviewEnabled}
               />
             ))}
           </div>

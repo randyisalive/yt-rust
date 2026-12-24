@@ -1,5 +1,5 @@
 use tauri::State;
-use yt_core::{PlaybackStreamSet, StreamFormat};
+use yt_core::{PlaybackStreamSet, ProxyStats, StreamFormat};
 
 use crate::AppState;
 
@@ -49,6 +49,11 @@ pub async fn prefetch_video(state: State<'_, AppState>, video_id: String) -> Res
 #[tauri::command]
 pub fn get_proxy_base_url(state: State<'_, AppState>) -> String {
     state.stream_proxy.base_url().to_string()
+}
+
+#[tauri::command]
+pub fn get_proxy_stats(state: State<'_, AppState>) -> ProxyStats {
+    state.stream_proxy.stats()
 }
 
 async fn resolve_and_cache(state: &AppState, video_id: &str) -> Result<PlaybackStreamSet, String> {

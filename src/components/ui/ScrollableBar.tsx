@@ -53,8 +53,9 @@ export function ScrollableBar({ children, className = "", ariaLabel }: Scrollabl
         className="scrollable-bar-track"
         onScroll={updateArrows}
         onWheel={(e) => {
-          if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && scrollerRef.current) {
-            scrollerRef.current.scrollLeft += e.deltaY;
+          const el = scrollerRef.current;
+          if (el && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            el.scrollBy({ left: e.deltaY, behavior: "auto" });
           }
         }}
       >

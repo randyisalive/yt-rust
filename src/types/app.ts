@@ -253,6 +253,16 @@ export interface ThumbnailCacheStats {
   maxBytes: number;
 }
 
+export interface ProxyStats {
+  cacheHits: number;
+  cacheMisses: number;
+  prefetchedChunks: number;
+  bytesServed: number;
+  hitRatePercent: number;
+  cachedChunks: number;
+  cachedBytes: number;
+}
+
 export interface FlaggedAiChannel {
   channelId: string;
   title: string;
@@ -271,6 +281,7 @@ export interface UserPreferences {
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
   hideShortsDefault: boolean;
+  hoverVideoPreview: boolean;
   defaultHomeMode: HomeFeedMode;
   defaultPlayerEngine: "native" | "direct";
   defaultPlaybackSpeed: number;
@@ -285,6 +296,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   hideAiVideos: true,
   strictAiKeywords: false,
   hideShortsDefault: false,
+  hoverVideoPreview: true,
   defaultHomeMode: "for_you",
   defaultPlayerEngine: "native",
   defaultPlaybackSpeed: 1,

@@ -5,6 +5,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-24 — Hover Preview, AI Flag Popup, Smooth Scrolling & Turbo Rust Proxy
+
+### Added
+- **AI Flag Confirmation Popup (`FlagAiModal.tsx`)**:
+  - Clicking **Report AI / Not AI** or **Flag Channel AI** across Home, Subscriptions, Channel, History, Library, Search, or Player now opens a confirmation modal showing the video thumbnail, title, channel, and detected signals before applying.
+  - Includes an optional **"Also flag channel as AI"** checkbox when flagging a video, plus `Escape` / `Enter` keyboard support.
+- **Video Preview on Mouse Hover (`src/lib/hoverPreview.ts`, `VideoCard.tsx`)**:
+  - Deliberate 550ms hover on desktop plays a muted, looping inline preview via `/embed/<id>?preview=1` with smooth fade-in and a `Preview` pill.
+  - Global single-slot coordinator ensures only one preview runs at a time, automatically cancels on scroll for 120fps scrolling, and can be toggled in **Settings → Video preview on mouse hover**.
+- **Pro Player Enhancements (`VideoPlayerView.tsx`)**:
+  - Live **Rust Proxy Engine** telemetry popover (buffer seconds ahead, RAM cache hit rate, prefetched chunks, cached MB), quick speed pills (`0.75x`–`2x`), **`?` Keyboard Shortcuts** strip, and 1-click **Switch to Premium Player** error recovery.
+  - Smooth floating **Back-to-Top** button and YouTube-style click-active-nav-to-scroll-top.
+
+### Fixed & Performance
+- **Turbo Rust Media Proxy (`crates/yt-core/src/player/proxy.rs`)**:
+  - Upgraded from `Connection: close` per chunk to persistent **HTTP/1.1 Keep-Alive** + `TCP_NODELAY`, eliminating hundreds of TCP handshakes per video.
+  - Dedicated pooled HTTP/2 upstream client (`pool_max_idle_per_host(32)`, adaptive HTTP/2 window, no gzip/brotli CPU waste on binary streams) so InnerTube API / AI batch scans never starve media streaming.
+  - Added **96 MiB `moka` chunk cache** with exact sub-range slicing (`<0.2ms` repeat probes & seeks), **in-flight request coalescing**, and **3-chunk sequential background lookahead prefetching**.
+  - Added `get_proxy_stats` IPC command exposing real-time hit rate, prefetched chunks, and RAM cache usage.
+- **Player Progress Effect Lag Fix**: Stabilized `onReportProgress` via ref + `useCallback` so parent re-renders never tear down and recreate IFrame listeners or watch-history timers.
+- **Drift-Free A/V Sync**: Gently nudges companion audio `playbackRate` (`±4%`) for minor jitter (`0.06s`–`0.35s`) instead of hard-seeking on every `timeupdate`.
+- **Smooth Scrolling (`src/index.css`, `ScrollableBar.tsx`)**:
+  - Added YouTube-style smooth scroll, momentum scrolling, sleek dark thin scrollbars, `content-visibility: auto` + `contain: layout style` on feed cards, and snappy instant horizontal wheel delta in `ScrollableBar`.
+
 ## [1.5.0] - 2026-12-24 — Want to Watch Video Tagging
 
 ### Added

@@ -1,20 +1,106 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use moka::future::Cache;
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
-/// Cap single upstream Googlevideo range fetches to 1 MiB to avoid HTTP 403 on full-file ranges.
-const MAX_PROXY_CHUNK_BYTES: u64 = 1024 * 1024;
+/// Fixed 1 MiB chunk alignment keeps Googlevideo CDN requests safely below PO-Token walls while
+/// allowing sub-range slicing, instant seeks, and lookahead prefetching from RAM.
+const CHUNK_SIZE_BYTES: u64 = 1024 * 1024;
+
+/// Number of sequential 1 MiB chunks prefetched ahead in the background while streaming.
+const LOOKAHEAD_CHUNKS: u64 = 3;
+
+/// Maximum RAM budget for the in-memory media chunk cache (96 MiB).
+const MAX_CACHE_BYTES: u64 = 96 * 1024 * 1024;
+
+/// Max request header size read from localhost WebView connections.
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyStats {
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub prefetched_chunks: u64,
+    pub bytes_served: u64,
+    pub hit_rate_percent: f64,
+    pub cached_chunks: u64,
+    pub cached_bytes: u64,
+}
 
 #[derive(Clone)]
 struct RegisteredStream {
     remote_url: String,
     user_agent: Option<String>,
     content_length: Option<u64>,
+}
+
+#[derive(Clone)]
+struct CachedChunk {
+    data: Arc<[u8]>,
+    start: u64,
+    content_type: String,
+    total_length: Option<u64>,
+}
+
+#[derive(Hash, Eq, PartialEq, Clone)]
+struct ChunkKey {
+    token: String,
+    chunk_start: u64,
+}
+
+struct ProxyMetrics {
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
+    prefetched_chunks: AtomicU64,
+    bytes_served: AtomicU64,
+}
+
+impl ProxyMetrics {
+    fn new() -> Self {
+        Self {
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
+            prefetched_chunks: AtomicU64::new(0),
+            bytes_served: AtomicU64::new(0),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ProxyInner {
+    http: Client,
+    tokens: Arc<Mutex<HashMap<String, RegisteredStream>>>,
+    chunk_cache: Cache<ChunkKey, CachedChunk>,
+    in_flight: Arc<Mutex<HashSet<ChunkKey>>>,
+    notify: Arc<Notify>,
+    metrics: Arc<ProxyMetrics>,
+    port: u16,
+}
+
+/// Builds a dedicated pooled HTTP/2 client tuned specifically for Googlevideo binary media chunks
+/// (no gzip/brotli CPU overhead, large keep-alive pool, adaptive HTTP/2 flow control, TCP_NODELAY).
+pub fn build_media_http_client() -> Client {
+    Client::builder()
+        .pool_max_idle_per_host(32)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("failed to build dedicated media HTTP client")
 }
 
 /// Strict SSRF guard: the local stream proxy only forwards requests to official Googlevideo CDN hosts.
@@ -45,51 +131,114 @@ fn parse_range_header(header: &str) -> Option<(u64, Option<u64>)> {
     Some((start, end))
 }
 
-/// Lightweight localhost HTTP Range proxy (`127.0.0.1:<port>`) backed by pooled HTTP/2 `reqwest`.
-/// Automatically clamps oversized `Range: bytes=0-<EOF>` requests to 1 MiB chunks so Googlevideo
-/// returns HTTP 206/200 cleanly instead of HTTP 403 Forbidden.
+/// Parses the total byte length from an upstream `Content-Range: bytes start-end/total` header.
+fn parse_content_range_total(header: &str) -> Option<u64> {
+    let (_, total_str) = header.split_once('/')?;
+    let trimmed = total_str.trim();
+    if trimmed == "*" {
+        return None;
+    }
+    trimmed.parse::<u64>().ok()
+}
+
+/// Aligns a byte offset down to its containing 1 MiB chunk boundary.
+fn align_chunk_start(offset: u64) -> u64 {
+    (offset / CHUNK_SIZE_BYTES) * CHUNK_SIZE_BYTES
+}
+
+/// High-performance localhost HTTP/1.1 Keep-Alive Range proxy (`127.0.0.1:<port>`).
+/// Features:
+/// - Persistent HTTP/1.1 keep-alive connections + `TCP_NODELAY` (eliminates per-chunk TCP handshakes)
+/// - Dedicated pooled HTTP/2 upstream client (never contends with InnerTube / AI scanner)
+/// - 96 MiB in-memory `moka` chunk cache with sub-range slicing (<0.2ms repeat probes & seeks)
+/// - In-flight request coalescing (prevents duplicate Googlevideo downloads)
+/// - Automatic 3-chunk background lookahead prefetching for lag-free playback
 #[derive(Clone)]
 pub struct StreamProxy {
     base_url: String,
-    tokens: Arc<Mutex<HashMap<String, RegisteredStream>>>,
+    inner: ProxyInner,
 }
 
 impl StreamProxy {
+    /// Starts the proxy using a dedicated HTTP/2 client optimized for binary video streaming.
+    pub async fn start_optimized() -> std::io::Result<Self> {
+        Self::start(build_media_http_client()).await
+    }
+
     pub async fn start(http: Client) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let base_url = format!("http://127.0.0.1:{port}");
-        let tokens: Arc<Mutex<HashMap<String, RegisteredStream>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let tokens_bg = tokens.clone();
 
-        info!(base_url = %base_url, "Localhost Rust media range proxy started");
+        let chunk_cache: Cache<ChunkKey, CachedChunk> = Cache::builder()
+            .weigher(|_k: &ChunkKey, v: &CachedChunk| v.data.len().min(u32::MAX as usize) as u32)
+            .max_capacity(MAX_CACHE_BYTES)
+            .time_to_live(Duration::from_secs(600))
+            .build();
+
+        let inner = ProxyInner {
+            http,
+            tokens: Arc::new(Mutex::new(HashMap::new())),
+            chunk_cache,
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            notify: Arc::new(Notify::new()),
+            metrics: Arc::new(ProxyMetrics::new()),
+            port,
+        };
+
+        let inner_bg = inner.clone();
+        info!(
+            base_url = %base_url,
+            cache_mb = MAX_CACHE_BYTES / (1024 * 1024),
+            lookahead = LOOKAHEAD_CHUNKS,
+            "High-performance localhost Rust media proxy started"
+        );
 
         tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((socket, _)) => {
-                        let client = http.clone();
-                        let map = tokens_bg.clone();
+                        let _ = socket.set_nodelay(true);
+                        let state = inner_bg.clone();
                         tokio::spawn(async move {
-                            if let Err(err) = handle_connection(socket, client, map, port).await {
-                                debug!(error = %err, "Proxy stream closed");
+                            if let Err(err) = handle_connection(socket, state).await {
+                                debug!(error = %err, "Proxy connection closed");
                             }
                         });
                     }
                     Err(err) => {
                         warn!(error = %err, "Proxy accept error");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        tokio::time::sleep(Duration::from_millis(25)).await;
                     }
                 }
             }
         });
 
-        Ok(Self { base_url, tokens })
+        Ok(Self { base_url, inner })
     }
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    pub fn stats(&self) -> ProxyStats {
+        let hits = self.inner.metrics.cache_hits.load(Ordering::Relaxed);
+        let misses = self.inner.metrics.cache_misses.load(Ordering::Relaxed);
+        let total = hits + misses;
+        let hit_rate_percent = if total > 0 {
+            (hits as f64 / total as f64) * 100.0
+        } else {
+            0.0
+        };
+        ProxyStats {
+            cache_hits: hits,
+            cache_misses: misses,
+            prefetched_chunks: self.inner.metrics.prefetched_chunks.load(Ordering::Relaxed),
+            bytes_served: self.inner.metrics.bytes_served.load(Ordering::Relaxed),
+            hit_rate_percent,
+            cached_chunks: self.inner.chunk_cache.entry_count(),
+            cached_bytes: self.inner.chunk_cache.weighted_size(),
+        }
     }
 
     pub fn register_stream(
@@ -101,7 +250,7 @@ impl StreamProxy {
         content_length: Option<u64>,
     ) -> String {
         let token = format!("{video_id}_{itag}");
-        if let Ok(mut map) = self.tokens.lock() {
+        if let Ok(mut map) = self.inner.tokens.lock() {
             if map.len() > 256 {
                 map.clear();
             }
@@ -127,16 +276,30 @@ pub fn is_valid_video_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn build_embed_html(video_id: &str, start_secs: u64, proxy_port: u16) -> String {
+fn build_embed_html(video_id: &str, start_secs: u64, is_preview: bool, proxy_port: u16) -> String {
     let origin = format!("http://127.0.0.1:{proxy_port}");
     let start_param = if start_secs > 5 {
         format!("&start={start_secs}")
     } else {
         String::new()
     };
-    let yt_src = format!(
-        "https://www.youtube.com/embed/{video_id}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin={origin}{start_param}"
-    );
+
+    let yt_src = if is_preview {
+        format!(
+            "https://www.youtube.com/embed/{video_id}?autoplay=1&mute=1&controls=0&rel=0&playsinline=1&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&loop=1&playlist={video_id}&enablejsapi=1&origin={origin}{start_param}"
+        )
+    } else {
+        format!(
+            "https://www.youtube.com/embed/{video_id}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin={origin}{start_param}"
+        )
+    };
+
+    let iframe_style = if is_preview {
+        "pointer-events:none;width:100%;height:100%;border:0;"
+    } else {
+        "width:100%;height:100%;border:0;"
+    };
+
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -145,7 +308,8 @@ fn build_embed_html(video_id: &str, start_secs: u64, proxy_port: u16) -> String 
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-  html,body,iframe{{margin:0;padding:0;width:100%;height:100%;background:#000;border:0;overflow:hidden;}}
+  html,body{{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}}
+  iframe{{display:block;{iframe_style}}}
 </style>
 </head>
 <body>
@@ -166,172 +330,416 @@ fn build_embed_html(video_id: &str, start_secs: u64, proxy_port: u16) -> String 
     )
 }
 
-async fn handle_connection(
-    mut socket: TcpStream,
-    http: Client,
-    tokens: Arc<Mutex<HashMap<String, RegisteredStream>>>,
-    proxy_port: u16,
-) -> std::io::Result<()> {
-    let mut buf = vec![0u8; 8192];
-    let n = socket.read(&mut buf).await?;
-    if n == 0 {
-        return Ok(());
-    }
-
-    let req_text = String::from_utf8_lossy(&buf[..n]);
-    let mut lines = req_text.lines();
-    let request_line = lines.next().unwrap_or("");
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET");
-    let path = parts.next().unwrap_or("/");
-
-    if method == "OPTIONS" {
-        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nConnection: close\r\n\r\n";
-        socket.write_all(resp.as_bytes()).await?;
-        let _ = socket.flush().await;
-        return Ok(());
-    }
-
-    // Serve YouTube embed wrapper from http://127.0.0.1:<port>/embed/<id> so WebKit sends a valid
-    // HTTP Referer header instead of stripping `tauri://localhost`, eliminating YouTube Error 153!
-    if let Some(rest) = path.strip_prefix("/embed/") {
-        let (video_id, query) = rest.split_once('?').unwrap_or((rest, ""));
-        if !is_valid_video_id(video_id) {
-            let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 16\r\nConnection: close\r\n\r\nInvalid video ID";
-            socket.write_all(resp.as_bytes()).await?;
-            return Ok(());
+/// Reads one HTTP request header block (up to `\r\n\r\n`) from a keep-alive TCP socket.
+async fn read_http_request(socket: &mut TcpStream, buf: &mut Vec<u8>) -> std::io::Result<Option<String>> {
+    buf.clear();
+    let mut tmp = [0u8; 4096];
+    loop {
+        if let Some(pos) = find_header_end(buf) {
+            return Ok(Some(String::from_utf8_lossy(&buf[..pos]).into_owned()));
         }
-        let start_secs = query
-            .split('&')
-            .filter_map(|pair| pair.split_once('='))
-            .find(|(k, _)| *k == "start")
-            .and_then(|(_, v)| v.parse::<u64>().ok())
-            .unwrap_or(0);
-
-        let body = build_embed_html(video_id, start_secs, proxy_port);
-        let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        socket.write_all(header.as_bytes()).await?;
-        if method != "HEAD" {
-            socket.write_all(body.as_bytes()).await?;
+        if buf.len() >= MAX_HEADER_BYTES {
+            return Ok(None);
         }
-        let _ = socket.flush().await;
-        return Ok(());
+        let n = match tokio::time::timeout(Duration::from_secs(60), socket.read(&mut tmp)).await {
+            Ok(Ok(0)) => return Ok(None),
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        buf.extend_from_slice(&tmp[..n]);
     }
+}
 
-    let Some(token) = path
-        .strip_prefix("/stream/")
-        .map(|s| s.split('?').next().unwrap_or(s))
-    else {
-        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found";
-        socket.write_all(resp.as_bytes()).await?;
-        return Ok(());
-    };
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
+}
 
-    let entry = tokens.lock().ok().and_then(|m| m.get(token).cloned());
-    let Some(stream) = entry else {
-        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 14\r\nConnection: close\r\n\r\nUnknown stream";
-        socket.write_all(resp.as_bytes()).await?;
-        return Ok(());
-    };
+async fn handle_connection(mut socket: TcpStream, state: ProxyInner) -> std::io::Result<()> {
+    let mut read_buf = Vec::with_capacity(4096);
 
-    if !is_allowed_media_host(&stream.remote_url) {
-        let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
-        socket.write_all(resp.as_bytes()).await?;
-        return Ok(());
-    }
+    // Persistent HTTP/1.1 Keep-Alive loop avoids hundreds of TCP handshakes per video!
+    while let Some(req_text) = read_http_request(&mut socket, &mut read_buf).await? {
+        let mut lines = req_text.lines();
+        let request_line = lines.next().unwrap_or("");
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("GET");
+        let path = parts.next().unwrap_or("/");
 
-    let mut raw_range: Option<String> = None;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("range") {
-                raw_range = Some(v.trim().to_string());
-                break;
+        let mut raw_range: Option<String> = None;
+        let mut wants_close = false;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case("range") {
+                    raw_range = Some(v.trim().to_string());
+                } else if k.eq_ignore_ascii_case("connection")
+                    && v.trim().eq_ignore_ascii_case("close")
+                {
+                    wants_close = true;
+                }
             }
         }
-    }
+        let conn_hdr = if wants_close { "close" } else { "keep-alive" };
 
-    // Clamp oversized ranges (e.g. WKWebView's bytes=0-<EOF>) to 1 MiB chunks.
-    let (clamped_start, clamped_end) = match raw_range.as_deref().and_then(parse_range_header) {
-        Some((start, Some(end))) => {
-            let max_end = start.saturating_add(MAX_PROXY_CHUNK_BYTES - 1);
-            (start, Some(end.min(max_end)))
+        if method == "OPTIONS" {
+            let resp = format!(
+                "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nConnection: {conn_hdr}\r\nContent-Length: 0\r\n\r\n"
+            );
+            socket.write_all(resp.as_bytes()).await?;
+            let _ = socket.flush().await;
+            if wants_close {
+                break;
+            }
+            continue;
         }
-        Some((start, None)) => (start, Some(start.saturating_add(MAX_PROXY_CHUNK_BYTES - 1))),
-        None => (0, Some(MAX_PROXY_CHUNK_BYTES - 1)),
-    };
 
-    let mut final_end = clamped_end.unwrap_or(clamped_start + MAX_PROXY_CHUNK_BYTES - 1);
-    if let Some(total) = stream.content_length {
-        if total > 0 {
-            final_end = final_end.min(total - 1);
-        }
-    }
-    let clamped_range = format!("bytes={clamped_start}-{final_end}");
+        // Serve YouTube embed wrapper from http://127.0.0.1:<port>/embed/<id>[?start=N&preview=1]
+        if let Some(rest) = path.strip_prefix("/embed/") {
+            let (video_id, query) = rest.split_once('?').unwrap_or((rest, ""));
+            if !is_valid_video_id(video_id) {
+                let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 16\r\nConnection: close\r\n\r\nInvalid video ID";
+                socket.write_all(resp.as_bytes()).await?;
+                break;
+            }
+            let mut start_secs = 0u64;
+            let mut is_preview = false;
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "start" {
+                        start_secs = v.parse::<u64>().unwrap_or(0);
+                    } else if k == "preview" {
+                        is_preview = v == "1" || v == "true";
+                    }
+                }
+            }
 
-    let mut upstream_req = http
-        .get(&stream.remote_url)
-        .header("Range", &clamped_range);
-    if let Some(ua) = stream.user_agent.as_deref() {
-        upstream_req = upstream_req.header("User-Agent", ua);
-    }
-
-    let mut upstream = match upstream_req.send().await {
-        Ok(r) => r,
-        Err(err) => {
-            warn!(token = %token, error = %err, "Proxy upstream request failed");
-            let body = format!("Upstream error: {err}");
+            let body = build_embed_html(video_id, start_secs, is_preview, state.port);
             let header = format!(
-                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {conn_hdr}\r\n\r\n",
                 body.len()
             );
             socket.write_all(header.as_bytes()).await?;
-            socket.write_all(body.as_bytes()).await?;
-            return Ok(());
+            if method != "HEAD" {
+                socket.write_all(body.as_bytes()).await?;
+            }
+            let _ = socket.flush().await;
+            if wants_close {
+                break;
+            }
+            continue;
         }
-    };
 
-    let status = upstream.status();
-    if !status.is_success() {
-        warn!(token = %token, status = %status, range = %clamped_range, "Googlevideo returned non-2xx status");
-    }
+        let Some(token) = path
+            .strip_prefix("/stream/")
+            .map(|s| s.split('?').next().unwrap_or(s))
+        else {
+            let resp = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: {conn_hdr}\r\n\r\nNot Found"
+            );
+            socket.write_all(resp.as_bytes()).await?;
+            if wants_close {
+                break;
+            }
+            continue;
+        };
 
-    let mut header_out = format!(
-        "HTTP/1.1 {} {}\r\n",
-        status.as_u16(),
-        status.canonical_reason().unwrap_or("OK")
-    );
-    header_out.push_str("Access-Control-Allow-Origin: *\r\n");
-    header_out.push_str("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n");
-    header_out.push_str("Accept-Ranges: bytes\r\n");
+        let entry = state.tokens.lock().ok().and_then(|m| m.get(token).cloned());
+        let Some(stream) = entry else {
+            let resp = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 14\r\nConnection: {conn_hdr}\r\n\r\nUnknown stream"
+            );
+            socket.write_all(resp.as_bytes()).await?;
+            if wants_close {
+                break;
+            }
+            continue;
+        };
 
-    for (lower, canonical) in [
-        ("content-type", "Content-Type"),
-        ("content-length", "Content-Length"),
-        ("content-range", "Content-Range"),
-    ] {
-        if let Some(val) = upstream.headers().get(lower).and_then(|v| v.to_str().ok()) {
-            header_out.push_str(&format!("{canonical}: {val}\r\n"));
+        if !is_allowed_media_host(&stream.remote_url) {
+            let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
+            socket.write_all(resp.as_bytes()).await?;
+            break;
         }
-    }
-    header_out.push_str("Connection: close\r\n\r\n");
-    socket.write_all(header_out.as_bytes()).await?;
-    let _ = socket.flush().await;
 
-    if method == "HEAD" {
-        return Ok(());
-    }
+        let (req_start, req_end_opt) = match raw_range.as_deref().and_then(parse_range_header) {
+            Some((s, e)) => (s, e),
+            None => (0, None),
+        };
 
-    while let Ok(Some(chunk)) = upstream.chunk().await {
-        if socket.write_all(&chunk).await.is_err() {
+        let chunk_start = align_chunk_start(req_start);
+        let chunk_key = ChunkKey {
+            token: token.to_string(),
+            chunk_start,
+        };
+
+        // Fetch aligned 1 MiB chunk from RAM cache (or coalesced upstream fetch).
+        let chunk = match fetch_or_get_chunk(&state, &chunk_key, &stream, false).await {
+            Ok(c) => c,
+            Err((status_code, reason, err_msg)) => {
+                let header = format!(
+                    "HTTP/1.1 {status_code} {reason}\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n",
+                    err_msg.len()
+                );
+                socket.write_all(header.as_bytes()).await?;
+                if method != "HEAD" {
+                    socket.write_all(err_msg.as_bytes()).await?;
+                }
+                let _ = socket.flush().await;
+                if wants_close {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        // Schedule background lookahead prefetching for the next sequential chunks!
+        if method == "GET" {
+            spawn_lookahead_prefetch(&state, token, &stream, chunk.start, chunk.total_length);
+        }
+
+        // Slice the exact requested sub-range out of the 1 MiB cached chunk.
+        let chunk_len = chunk.data.len() as u64;
+        if chunk_len == 0 || req_start < chunk.start || req_start >= chunk.start + chunk_len {
+            let total_str = chunk
+                .total_length
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| "*".to_string());
+            let resp = format!(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nAccess-Control-Allow-Origin: *\r\nContent-Range: bytes */{total_str}\r\nContent-Length: 0\r\nConnection: {conn_hdr}\r\n\r\n"
+            );
+            socket.write_all(resp.as_bytes()).await?;
+            let _ = socket.flush().await;
+            if wants_close {
+                break;
+            }
+            continue;
+        }
+
+        let rel_start = (req_start - chunk.start) as usize;
+        let max_slice_end = chunk.start + chunk_len - 1;
+        let slice_end = req_end_opt.unwrap_or(max_slice_end).min(max_slice_end);
+        let rel_end = (slice_end - chunk.start) as usize + 1;
+        let payload = &chunk.data[rel_start..rel_end];
+
+        let total_str = chunk
+            .total_length
+            .or(stream.content_length)
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "*".to_string());
+
+        let status_line = if raw_range.is_some() {
+            "HTTP/1.1 206 Partial Content"
+        } else {
+            "HTTP/1.1 200 OK"
+        };
+
+        let header_out = format!(
+            "{status_line}\r\n\
+             Access-Control-Allow-Origin: *\r\n\
+             Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n\
+             Accept-Ranges: bytes\r\n\
+             Content-Type: {}\r\n\
+             Content-Length: {}\r\n\
+             Content-Range: bytes {req_start}-{slice_end}/{total_str}\r\n\
+             Cache-Control: private, max-age=300\r\n\
+             Connection: {conn_hdr}\r\n\r\n",
+            chunk.content_type,
+            payload.len(),
+        );
+
+        socket.write_all(header_out.as_bytes()).await?;
+        if method != "HEAD" {
+            socket.write_all(payload).await?;
+            state
+                .metrics
+                .bytes_served
+                .fetch_add(payload.len() as u64, Ordering::Relaxed);
+        }
+        let _ = socket.flush().await;
+
+        if wants_close {
             break;
         }
     }
-    let _ = socket.flush().await;
 
     Ok(())
+}
+
+async fn fetch_or_get_chunk(
+    state: &ProxyInner,
+    key: &ChunkKey,
+    stream: &RegisteredStream,
+    is_prefetch: bool,
+) -> Result<CachedChunk, (u16, &'static str, String)> {
+    // 1. Fast path: serve straight from RAM cache in <0.2ms.
+    if let Some(hit) = state.chunk_cache.get(key).await {
+        if !is_prefetch {
+            state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+        }
+        return Ok(hit);
+    }
+
+    // 2. Request coalescing: wait if another task is already downloading this exact chunk.
+    let mut is_leader = false;
+    for _ in 0..4 {
+        {
+            let mut inflight = state.in_flight.lock().unwrap();
+            if !inflight.contains(key) {
+                inflight.insert(key.clone());
+                is_leader = true;
+                break;
+            }
+        }
+        if is_prefetch {
+            // Prefetchers never block waiting for an in-flight chunk.
+            return Err((202, "Accepted", String::new()));
+        }
+        let notified = state.notify.notified();
+        if let Some(hit) = state.chunk_cache.get(key).await {
+            state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(hit);
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(12), notified).await;
+        if let Some(hit) = state.chunk_cache.get(key).await {
+            state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(hit);
+        }
+    }
+
+    if !is_leader {
+        return Err((504, "Gateway Timeout", "Timed out waiting for chunk".to_string()));
+    }
+
+    if !is_prefetch {
+        state.metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    let result = fetch_upstream_chunk(&state.http, key, stream).await;
+
+    if let Ok(ref chunk) = result {
+        state.chunk_cache.insert(key.clone(), chunk.clone()).await;
+        if is_prefetch {
+            state
+                .metrics
+                .prefetched_chunks
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    if let Ok(mut inflight) = state.in_flight.lock() {
+        inflight.remove(key);
+    }
+    state.notify.notify_waiters();
+
+    result
+}
+
+async fn fetch_upstream_chunk(
+    http: &Client,
+    key: &ChunkKey,
+    stream: &RegisteredStream,
+) -> Result<CachedChunk, (u16, &'static str, String)> {
+    let mut chunk_end = key.chunk_start.saturating_add(CHUNK_SIZE_BYTES - 1);
+    if let Some(total) = stream.content_length {
+        if total > 0 {
+            if key.chunk_start >= total {
+                return Err((416, "Range Not Satisfiable", String::new()));
+            }
+            chunk_end = chunk_end.min(total - 1);
+        }
+    }
+    let range_header = format!("bytes={}-{chunk_end}", key.chunk_start);
+
+    let mut req = http
+        .get(&stream.remote_url)
+        .header("Range", &range_header);
+    if let Some(ua) = stream.user_agent.as_deref() {
+        req = req.header("User-Agent", ua);
+    }
+
+    let resp = req.send().await.map_err(|err| {
+        warn!(token = %key.token, error = %err, "Proxy upstream request failed");
+        (502, "Bad Gateway", format!("Upstream error: {err}"))
+    })?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        warn!(token = %key.token, status = %status, range = %range_header, "Googlevideo returned non-2xx status");
+        let code = status.as_u16();
+        let reason = match code {
+            403 => "Forbidden",
+            404 => "Not Found",
+            416 => "Range Not Satisfiable",
+            _ => "Bad Gateway",
+        };
+        return Err((code, reason, format!("Upstream HTTP {status}")));
+    }
+
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+
+    let total_length = resp
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range_total)
+        .or(stream.content_length);
+
+    let bytes = resp.bytes().await.map_err(|err| {
+        warn!(token = %key.token, error = %err, "Failed reading upstream chunk body");
+        (502, "Bad Gateway", format!("Read error: {err}"))
+    })?;
+
+    Ok(CachedChunk {
+        data: Arc::from(bytes.as_ref()),
+        start: key.chunk_start,
+        content_type,
+        total_length,
+    })
+}
+
+fn spawn_lookahead_prefetch(
+    state: &ProxyInner,
+    token: &str,
+    stream: &RegisteredStream,
+    current_chunk_start: u64,
+    total_length: Option<u64>,
+) {
+    let known_total = total_length.or(stream.content_length);
+    for step in 1..=LOOKAHEAD_CHUNKS {
+        let next_start = current_chunk_start.saturating_add(step * CHUNK_SIZE_BYTES);
+        if let Some(total) = known_total {
+            if next_start >= total {
+                break;
+            }
+        }
+        let next_key = ChunkKey {
+            token: token.to_string(),
+            chunk_start: next_start,
+        };
+        if state.chunk_cache.contains_key(&next_key) {
+            continue;
+        }
+        let already_in_flight = state
+            .in_flight
+            .lock()
+            .map(|set| set.contains(&next_key))
+            .unwrap_or(false);
+        if already_in_flight {
+            continue;
+        }
+        let bg_state = state.clone();
+        let bg_stream = stream.clone();
+        tokio::spawn(async move {
+            let _ = fetch_or_get_chunk(&bg_state, &next_key, &bg_stream, true).await;
+        });
+    }
 }
 
 #[cfg(test)]
@@ -353,18 +761,35 @@ mod tests {
     }
 
     #[test]
-    fn parses_range_headers() {
+    fn parses_range_and_content_range_headers() {
         assert_eq!(parse_range_header("bytes=0-1344927709"), Some((0, Some(1344927709))));
         assert_eq!(parse_range_header("bytes=1024-"), Some((1024, None)));
         assert_eq!(parse_range_header("items=0-5"), None);
+        assert_eq!(parse_content_range_total("bytes 0-1048575/98765432"), Some(98765432));
+        assert_eq!(parse_content_range_total("bytes 0-100/*"), None);
     }
 
     #[test]
-    fn validates_video_ids_for_embed_wrapper() {
+    fn aligns_offsets_to_1mib_boundaries() {
+        assert_eq!(align_chunk_start(0), 0);
+        assert_eq!(align_chunk_start(1), 0);
+        assert_eq!(align_chunk_start(CHUNK_SIZE_BYTES - 1), 0);
+        assert_eq!(align_chunk_start(CHUNK_SIZE_BYTES), CHUNK_SIZE_BYTES);
+        assert_eq!(align_chunk_start(CHUNK_SIZE_BYTES + 42), CHUNK_SIZE_BYTES);
+    }
+
+    #[test]
+    fn validates_video_ids_and_builds_preview_embed() {
         assert!(is_valid_video_id("dQw4w9WgXcQ"));
         assert!(is_valid_video_id("DP8_I-5DsDc"));
         assert!(!is_valid_video_id(""));
         assert!(!is_valid_video_id("abc\" onload=alert(1)"));
         assert!(!is_valid_video_id("../secret"));
+
+        let html = build_embed_html("dQw4w9WgXcQ", 0, true, 12345);
+        assert!(html.contains("mute=1"));
+        assert!(html.contains("controls=0"));
+        assert!(html.contains("pointer-events:none"));
+        assert!(html.contains("playlist=dQw4w9WgXcQ"));
     }
 }
