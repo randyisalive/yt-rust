@@ -7,6 +7,7 @@ import type {
   CacheStats,
   Channel,
   ChannelPageResponse,
+  CodeStats,
   CommentItem,
   DbHealth,
   FeedResponse,
@@ -84,6 +85,53 @@ export async function getCacheStats(): Promise<CacheStats> {
 export async function getChangelog(): Promise<string> {
   if (!isTauriRuntime()) return changelogRaw;
   return invoke<string>("get_changelog");
+}
+export async function getCodeStats(): Promise<CodeStats> {
+  if (!isTauriRuntime()) {
+    return {
+      totalFiles: 0,
+      totalLines: 0,
+      totalBytes: 0,
+      languages: [],
+      scannedRoot: "(open in Tauri desktop app for live workspace scan)",
+    };
+  }
+  return invoke<CodeStats>("get_code_stats");
+}
+
+// Native macOS Now Playing, Menu Bar, Media Keys & Deep Links (v1.2.0)
+export function isMacDesktop(): boolean {
+  return (
+    isTauriRuntime() &&
+    typeof navigator !== "undefined" &&
+    navigator.userAgent.toLowerCase().includes("mac")
+  );
+}
+export async function updateNowPlaying(params: {
+  title: string;
+  author: string;
+  thumbnailUrl: string | null;
+  isPlaying: boolean;
+  durationSeconds: number | null;
+}): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("update_now_playing", params).catch(() => {});
+}
+export async function clearNowPlaying(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("clear_now_playing").catch(() => {});
+}
+export async function onMenuAction(handler: (action: string) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("menu:action", (event) => handler(event.payload));
+}
+export async function onMediaControl(handler: (control: string) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("media:control", (event) => handler(event.payload));
+}
+export async function onDeepLinkOpenVideo(handler: (videoId: string) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("app:open-video", (event) => handler(event.payload));
 }
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {
@@ -264,4 +312,5 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.9.0", title: "Updater & Resilience", focus: "Update checker, changelog viewer, offline SQLite cache fallback", status: "done" },
   { version: "v1.0.0", title: "Stable Production Release", focus: "CI/CD release workflow, migration tests, README & tagged v1.0.0", status: "done" },
   { version: "v1.1.0", title: "UI/UX Audit & Fluid Multitasking", focus: "Mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home For You / Selected Subscriptions", status: "done" },
+  { version: "v1.2.0", title: "macOS Native App Support", focus: "Overlay titlebar & vibrancy, AppKit menu bar & tray, Now Playing media keys, icon.icns, deep links & Universal DMG", status: "done" },
 ];

@@ -194,6 +194,23 @@ export interface UpdateCheckResult {
   releaseNotes: string | null;
 }
 
+export interface LanguageStat {
+  name: string;
+  color: string;
+  files: number;
+  lines: number;
+  bytes: number;
+  percent: number;
+}
+
+export interface CodeStats {
+  totalFiles: number;
+  totalLines: number;
+  totalBytes: number;
+  languages: LanguageStat[];
+  scannedRoot: string;
+}
+
 export type NavSection =
   | "home"
   | "subscriptions"
@@ -203,6 +220,7 @@ export type NavSection =
   | "channel"
   | "player"
   | "changelog"
+  | "code_stats"
   | "system";
 
 export type MilestoneStatus = "done" | "in_progress" | "planned";

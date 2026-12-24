@@ -54,7 +54,7 @@ export function TopBar({
   };
 
   return (
-    <header className={`topbar ${mobileSearchOpen ? "topbar-mobile-search" : ""}`}>
+    <header className={`topbar ${mobileSearchOpen ? "topbar-mobile-search" : ""}`} data-tauri-drag-region>
       <div className="topbar-left">
         <button
           type="button"

@@ -7,6 +7,7 @@ import {
   Library,
   PanelLeftClose,
   PanelLeftOpen,
+  PieChart,
   Play,
   TvMinimalPlay,
   X,
@@ -33,6 +34,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
   { id: "history", label: "History", icon: History },
   { id: "library", label: "Library", icon: Library },
   { id: "changelog", label: "Changelog", icon: FileText },
+  { id: "code_stats", label: "Code Stats", icon: PieChart },
   { id: "system", label: "Roadmap & Status", icon: Activity },
 ];
 
@@ -73,7 +75,7 @@ export function Sidebar({
           mobileOpen ? "sidebar-mobile-open" : ""
         }`}
       >
-        <div className="sidebar-brand">
+        <div className="sidebar-brand" data-tauri-drag-region>
           <button
             className="brand-button"
             onClick={() => {

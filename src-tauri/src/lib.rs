@@ -1,9 +1,10 @@
 pub mod commands;
+pub mod macos_native;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
 use tracing::{info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
@@ -48,7 +49,7 @@ fn init_logging(log_dir: &PathBuf) -> Option<WorkerGuard> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -108,13 +109,39 @@ pub fn run() {
                 log_dir,
             });
 
+            let media_state = commands::media::MediaState::default();
+            commands::media::init_media_controls(app.handle(), &media_state);
+            app.manage(media_state);
+
+            // Native macOS window vibrancy, AppKit menu bar & status bar tray.
+            macos_native::apply_window_vibrancy(app);
+            if let Err(err) = macos_native::setup_app_menu(app) {
+                warn!(error = %err, "Failed to setup native menu bar");
+            }
+            if let Err(err) = macos_native::setup_tray(app) {
+                warn!(error = %err, "Failed to setup status bar tray icon");
+            }
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Standard macOS behavior: Cmd+W hides the main window to the Dock while keeping playback alive.
+            #[cfg(target_os = "macos")]
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::get_app_info,
             commands::app::get_db_health,
             commands::app::get_cache_stats,
             commands::app::get_changelog,
+            commands::app::get_code_stats,
             commands::auth::get_auth_state,
             commands::auth::start_google_sign_in,
             commands::auth::refresh_account,
@@ -139,9 +166,28 @@ pub fn run() {
             commands::discover::get_library_playlist,
             commands::discover::rate_video,
             commands::discover::get_video_comments,
+            commands::media::update_now_playing,
+            commands::media::clear_now_playing,
             commands::system::get_thumbnail_cache_stats,
             commands::system::check_for_updates,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running yt-rust");
+        ]);
+
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building yt-rust");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        match event {
+            tauri::RunEvent::Reopen { .. } => {
+                macos_native::show_main_window(app_handle);
+            }
+            tauri::RunEvent::Opened { urls } => {
+                macos_native::handle_deep_link_urls(app_handle, &urls);
+            }
+            _ => {}
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
 }

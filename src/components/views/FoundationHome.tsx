@@ -53,6 +53,11 @@ const SECTION_DESCRIPTIONS: Record<NavSection, { title: string; subtitle: string
     subtitle: "Full release notes embedded directly from CHANGELOG.md.",
     eta: "Shipped in v1.0.3",
   },
+  code_stats: {
+    title: "Code Stats",
+    subtitle: "Live language breakdown and percentage pie chart of the yt-rust repository.",
+    eta: "Live Scan",
+  },
   system: {
     title: "System Telemetry & Roadmap",
     subtitle: "Live IPC round-trip latency, L1 moka / L2 SQLite WAL cache health, and v1.0.0 milestone progress.",

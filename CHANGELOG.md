@@ -5,6 +5,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-24 — macOS Native App Support
+
+### Added
+- **Native macOS Window Chrome, Vibrancy & Lifecycle**:
+  - Enabled `titleBarStyle: "Overlay"`, `hiddenTitle`, `transparent`, and `macOSPrivateApi` with traffic-light safe-area spacing and `data-tauri-drag-region` headers.
+  - Added native macOS `NSVisualEffectView` sidebar vibrancy (`window-vibrancy`, `NSVisualEffectMaterial::Sidebar`).
+  - `Cmd+W` hides the main window to the Dock keeping playback alive, and clicking the Dock icon restores it (`RunEvent::Reopen`).
+- **Native AppKit Menu Bar & Status Bar Tray** (`src-tauri/src/macos_native.rs`):
+  - Full macOS menu bar (`yt-rust`, `Edit`, `View`, `Playback`, `Go` with `Cmd+1..4` & `Cmd+K`, and `Window`) plus Status Bar tray icon with Play/Pause, Show, and Quit actions.
+- **macOS Now Playing & Hardware Media Keys** (`src-tauri/src/commands/media.rs`):
+  - Integrated `souvlaki` (`MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`) for MacBook media keys (`F7`/`F8`/`F9`), AirPods controls, Control Center, and Lock Screen metadata.
+- **Standalone macOS Packaging & Deep Links**:
+  - Generated Apple HIG squircle `src-tauri/icons/icon.icns` (`16x16`–`1024x1024`), added `src-tauri/Info.plist` (`LSMinimumSystemVersion 12.0`, `127.0.0.1` ATS exception, `ytrust://` URL scheme), and `src-tauri/Entitlements.plist`.
+  - Added compile-time `build.rs` snapshot fallback for `get_code_stats` so standalone `/Applications/yt-rust.app` works outside the repo.
+  - Handled `RunEvent::Opened` for `ytrust://watch?v=<id>` deep links.
+- **Universal `.dmg` & CI/CD Signing**:
+  - Configured styled `.dmg` layout in `tauri.conf.json` and updated `.github/workflows/release.yml` for `--target universal-apple-darwin` plus optional Apple Developer signing & notarization secrets.
+
 ## [1.1.0] - 2026-12-24 — UI/UX Audit & Fluid Multitasking Overhaul
 
 ### Added

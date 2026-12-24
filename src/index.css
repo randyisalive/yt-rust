@@ -2505,3 +2505,186 @@ body,
     min-width: 0;
   }
 }
+
+/* Code Stats Pie Chart Page */
+.code-stats-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .code-stats-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.code-pie-card,
+.code-legend-card {
+  padding: 20px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.code-pie-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.code-pie-wrap {
+  width: 100%;
+  max-width: 280px;
+}
+
+.code-pie-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.code-pie-slice {
+  cursor: pointer;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.code-pie-slice:hover {
+  opacity: 0.92;
+}
+
+.code-pie-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.code-legend-card h2 {
+  margin: 0 0 14px;
+  font-size: 15px;
+}
+
+.code-legend-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.code-legend-row {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.code-legend-row-active {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--border);
+}
+
+.code-legend-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.code-legend-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.code-lang-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.code-legend-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.code-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.code-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+
+.code-stats-root {
+  margin: 14px 0 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+/* =========================================================================
+   v1.2.0 macOS Native App Support (Overlay Titlebar, Vibrancy & Traffic Lights)
+   ========================================================================= */
+.platform-macos {
+  background: transparent;
+}
+
+.platform-macos .sidebar {
+  background: rgba(22, 22, 24, 0.72);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  padding-top: 38px;
+}
+
+.platform-macos .sidebar-collapsed .sidebar-brand {
+  justify-content: center;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.platform-macos .main-column {
+  background: var(--bg);
+}
+
+.platform-macos .topbar {
+  height: 52px;
+  background: rgba(22, 22, 22, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+/* Ensure native window dragging works cleanly on empty header regions */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+}
+
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] input,
+[data-tauri-drag-region] form,
+[data-tauri-drag-region] .account-pill,
+[data-tauri-drag-region] .search-container {
+  -webkit-app-region: no-drag;
+}
+
+@media (max-width: 768px) {
+  .platform-macos .topbar {
+    padding-left: 78px;
+  }
+
+  .platform-macos .sidebar {
+    padding-top: 42px;
+  }
+}

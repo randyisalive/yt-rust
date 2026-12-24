@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, FileText, History, Home, Library, Search, TvMinimalPlay, X } from "lucide-react";
+import { Activity, FileText, History, Home, Library, PieChart, Search, TvMinimalPlay, X } from "lucide-react";
 import type { Channel, NavSection } from "../../types/app";
 
 interface CommandPaletteProps {
@@ -80,6 +80,7 @@ export function CommandPalette({
             { id: "history" as NavSection, label: "Watch History", icon: History },
             { id: "library" as NavSection, label: "Library & Playlists", icon: Library },
             { id: "changelog" as NavSection, label: "Changelog", icon: FileText },
+            { id: "code_stats" as NavSection, label: "Code Stats (Pie Chart)", icon: PieChart },
             { id: "system" as NavSection, label: "Roadmap & Status", icon: Activity },
           ].map(({ id, label, icon: Icon }) => (
             <button

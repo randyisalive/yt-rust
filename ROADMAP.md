@@ -33,6 +33,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v0.9.0** | Updater & Resilience | In-app version updater, changelog viewer, InnerTube client resilience | `[x]` | `v0.9.0` |
 | **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation | `[x]` | `v1.0.0` |
 | **v1.1.0** | UI/UX Audit & Fluid Multitasking | Mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home `For You` / `Selected Subscriptions` modes | `[x]` | `v1.1.0` |
+| **v1.2.0** | macOS Native App Support | Native macOS window chrome, AppKit menus, media keys / Now Playing, `.icns` + Universal `.dmg`, code signing & notarization | `[x]` | `v1.2.0` |
 
 ---
 
@@ -271,6 +272,31 @@ To ensure progress and app versions are always visible in code, Git, and the run
   - Segmented Homepage switcher: **For You** (`FEwhat_to_watch`), **All Subscriptions**, and **Selected Subscriptions** mode.
   - Scrollable multi-select subscribed-channel picker persisted locally so users can curate a custom homepage showing uploads from specific chosen creators.
 - **Exit Criteria**: Users can play any video, minimize it into the floating Mini-Player or OS PiP window, infinitely scroll Home (`For You` or `Selected Subscriptions`), Subscriptions, Channels, and Search, and resize smoothly down to `360px` mobile layout.
+
+---
+
+### `v1.2.0` — macOS Native App Support
+> **Goal**: Make `yt-rust` feel and behave like a true first-class macOS application—from AppKit window chrome, menus, and hardware media keys to a signed, notarized Universal `.app` / `.dmg` bundle ready for `/Applications`.
+
+- [x] **Native macOS Window Chrome, Vibrancy & Lifecycle**:
+  - Enable `titleBarStyle: "Overlay"` with traffic-light safe-area spacing and `data-tauri-drag-region` on the Sidebar header and TopBar.
+  - Add native macOS `NSVisualEffectView` sidebar vibrancy (`NSVisualEffectMaterial::Sidebar`) via `window-vibrancy`.
+  - Implement standard macOS window lifecycle: `Cmd+W` hides the window while keeping playback/app alive in the Dock, and clicking the Dock icon restores the window (`RunEvent::Reopen`).
+- [x] **Native AppKit Menu Bar & Optional Menu Bar Tray**:
+  - Build full macOS menu bar in Rust (`yt-rust`, `Edit` with native Copy/Paste/Undo/Select All for search & filter inputs, `View` with Sidebar/Mini-Player/PiP/Fullscreen, `Playback` with Play/Pause/Seek/Mute, `Go` with Home/Subscriptions/History/Library/Changelog/Code Stats, and `Window`).
+  - Add macOS Status Bar (tray) icon with Now Playing label, Play/Pause, Show Window, and Quit actions.
+- [x] **macOS Now Playing & Hardware Media Key Support**:
+  - Integrate `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter` (via `souvlaki`) so **MacBook media keys (`F7`/`F8`/`F9`)**, **AirPods tap controls**, **Control Center**, and the **Lock Screen** display video title, channel, thumbnail artwork, and control playback.
+- [x] **Native macOS Bundle, Icons, Entitlements & Deep Links**:
+  - Generate full Apple HIG `icon.icns` (`16x16` through `1024x1024` with macOS squircle geometry) and configure `src-tauri/Info.plist` (`LSMinimumSystemVersion = 12.0`, `LSApplicationCategoryType = public.app-category.video`, localhost `127.0.0.1` ATS exception for the Rust range proxy).
+  - Add hardened runtime entitlements (`src-tauri/Entitlements.plist`) and register custom URL scheme (`ytrust://watch?v=<id>`) for opening YouTube links directly in `yt-rust`.
+  - Ensure standalone `/Applications/yt-rust.app` works completely independent of the git checkout (compile-time snapshot fallback in `get_code_stats` via `build.rs`).
+- [x] **Universal Binary (`.app` / `.dmg`), Code Signing & Apple Notarization**:
+  - Configure Universal macOS build (`--target universal-apple-darwin`) and styled `.dmg` drag-to-Applications layout in `tauri.conf.json`.
+  - Wire Apple Developer code signing + `notarytool` notarization secrets into `.github/workflows/release.yml`.
+- [ ] **macOS Gestures & Native Notifications**:
+  - Trackpad two-finger swipe Back/Forward navigation and optional native macOS notifications for live streams / new uploads from Selected Subscriptions (future polish).
+- **Exit Criteria**: `yt-rust.app` installs cleanly from a Universal `.dmg` into `/Applications`, launches with native macOS Overlay titlebar & AppKit menus, responds to MacBook/AirPods media keys & Dock reopen, and passes Gatekeeper notarization.
 
 ---
 

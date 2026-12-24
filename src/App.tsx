@@ -9,6 +9,7 @@ import { OnboardingView } from "./components/onboarding/OnboardingView";
 import { VideoPlayerView } from "./components/player/VideoPlayerView";
 import { ChangelogView } from "./components/views/ChangelogView";
 import { ChannelView } from "./components/views/ChannelView";
+import { CodeStatsView } from "./components/views/CodeStatsView";
 import { FoundationHome } from "./components/views/FoundationHome";
 import { HistoryView } from "./components/views/HistoryView";
 import { LibraryView } from "./components/views/LibraryView";
@@ -27,11 +28,14 @@ import {
   getVideoComments,
   getVideoProgress,
   getWatchHistory,
+  isMacDesktop,
   loadMoreHomeFeed,
   loadMoreSubscriptionsFeed,
   markVideoWatched,
   onAuthStateChanged,
+  onDeepLinkOpenVideo,
   onHomeFeedUpdated,
+  onMenuAction,
   rateVideo,
   refreshAccount,
   removeHistoryItem,
@@ -80,6 +84,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const mainScrollRef = useRef<HTMLElement | null>(null);
+  const macNative = isMacDesktop();
 
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [dbHealth, setDbHealth] = useState<DbHealth | null>(null);
@@ -615,6 +620,84 @@ export function App() {
     ],
   );
 
+  // Native macOS AppKit Menu Bar & ytrust:// deep link events.
+  useEffect(() => {
+    let unlistenMenu: (() => void) | undefined;
+    let unlistenDeep: (() => void) | undefined;
+
+    void onMenuAction((action) => {
+      switch (action) {
+        case "open_about":
+        case "check_updates":
+          setAboutOpen(true);
+          break;
+        case "open_palette":
+          setPaletteOpen((v) => !v);
+          break;
+        case "toggle_sidebar":
+          setSidebarCollapsed((c) => !c);
+          break;
+        case "toggle_mini":
+          if (activeVideo) {
+            if (activeSection === "player") minimizePlayer();
+            else expandPlayer();
+          }
+          break;
+        case "go_home":
+          handleSelectSection("home");
+          break;
+        case "go_subscriptions":
+          handleSelectSection("subscriptions");
+          break;
+        case "go_history":
+          handleSelectSection("history");
+          break;
+        case "go_library":
+          handleSelectSection("library");
+          break;
+        case "go_changelog":
+          handleSelectSection("changelog");
+          break;
+        case "go_code_stats":
+          handleSelectSection("code_stats");
+          break;
+        case "go_system":
+          handleSelectSection("system");
+          break;
+        default:
+          break;
+      }
+    }).then((fn) => {
+      unlistenMenu = fn;
+    });
+
+    void onDeepLinkOpenVideo((videoId) => {
+      void openVideo({
+        id: videoId,
+        channelId: null,
+        channelTitle: null,
+        channelAvatarUrl: null,
+        title: "Loading video…",
+        thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        durationSeconds: null,
+        durationText: null,
+        viewCountText: null,
+        publishedText: null,
+        isLive: false,
+        isShort: false,
+        percentWatched: 0,
+        updatedAt: Math.floor(Date.now() / 1000),
+      });
+    }).then((fn) => {
+      unlistenDeep = fn;
+    });
+
+    return () => {
+      unlistenMenu?.();
+      unlistenDeep?.();
+    };
+  }, [activeSection, activeVideo, expandPlayer, handleSelectSection, minimizePlayer, openVideo]);
+
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
     setSigningIn(true);
@@ -673,7 +756,7 @@ export function App() {
   const hasMiniPlayer = Boolean(activeVideo) && activeSection !== "player";
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${macNative ? "platform-macos" : ""}`}>
       <Sidebar
         activeSection={activeSection}
         activeChannelId={channelPage?.channel.id ?? null}
@@ -901,6 +984,8 @@ export function App() {
           )}
 
           {activeSection === "changelog" && <ChangelogView appInfo={appInfo} />}
+
+          {activeSection === "code_stats" && <CodeStatsView />}
 
           {activeSection === "system" && (
             <FoundationHome

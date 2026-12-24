@@ -1,4 +1,4 @@
-import { Activity, FileText, History, Home, Library, TvMinimalPlay } from "lucide-react";
+import { Activity, FileText, History, Home, Library, PieChart, TvMinimalPlay } from "lucide-react";
 import type { NavSection } from "../../types/app";
 
 interface MobileBottomNavProps {
@@ -12,6 +12,7 @@ const MOBILE_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> 
   { id: "history", label: "History", icon: History },
   { id: "library", label: "Library", icon: Library },
   { id: "changelog", label: "Updates", icon: FileText },
+  { id: "code_stats", label: "Code", icon: PieChart },
   { id: "system", label: "Status", icon: Activity },
 ];
 

@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import type { PlaybackStreamSet, StreamFormat, VideoSummary } from "../../types/app";
+import { onMediaControl, onMenuAction, updateNowPlaying, clearNowPlaying } from "../../lib/ipc";
 
 interface VideoPlayerViewProps {
   mode: "full" | "mini";
@@ -331,6 +332,94 @@ export function VideoPlayerView({
   const title = streamSet?.details.title ?? video.title;
   const author = streamSet?.details.author ?? video.channelTitle ?? "Unknown Channel";
   const channelId = streamSet?.details.channelId ?? video.channelId;
+
+  // Sync metadata & play state to macOS Now Playing (Control Center / Lock Screen / Media Keys).
+  useEffect(() => {
+    void updateNowPlaying({
+      title,
+      author,
+      thumbnailUrl: streamSet?.details.thumbnailUrl ?? video.thumbnailUrl,
+      isPlaying,
+      durationSeconds: streamSet?.details.lengthSeconds ?? video.durationSeconds,
+    });
+  }, [title, author, streamSet?.details.thumbnailUrl, streamSet?.details.lengthSeconds, video.thumbnailUrl, video.durationSeconds, isPlaying]);
+
+  useEffect(() => {
+    return () => {
+      void clearNowPlaying();
+    };
+  }, []);
+
+  // Listen to macOS hardware media keys (F7/F8/F9, AirPods) & AppKit menu playback actions.
+  useEffect(() => {
+    let unlistenMedia: (() => void) | undefined;
+    let unlistenMenu: (() => void) | undefined;
+
+    const handleControl = (cmd: string) => {
+      const el = videoRef.current;
+      switch (cmd) {
+        case "toggle":
+        case "playback_toggle":
+          togglePlayPause();
+          break;
+        case "play":
+          if (engine === "native") {
+            sendIframeCommand("playVideo");
+            setIsPlaying(true);
+          } else if (el) {
+            void el.play().catch(() => {});
+            setIsPlaying(true);
+          }
+          break;
+        case "pause":
+          if (engine === "native") {
+            sendIframeCommand("pauseVideo");
+            setIsPlaying(false);
+          } else if (el) {
+            el.pause();
+            setIsPlaying(false);
+          }
+          break;
+        case "seek_back":
+        case "playback_seek_back":
+          if (el && engine === "direct") {
+            el.currentTime = Math.max(0, el.currentTime - 10);
+            syncAudioTime();
+          }
+          break;
+        case "seek_forward":
+        case "playback_seek_forward":
+          if (el && engine === "direct") {
+            el.currentTime = Math.min(el.duration || Infinity, el.currentTime + 10);
+            syncAudioTime();
+          }
+          break;
+        case "playback_mute":
+          if (el && engine === "direct") {
+            el.muted = !el.muted;
+            if (audioRef.current) audioRef.current.muted = el.muted;
+          }
+          break;
+        case "toggle_pip":
+          void handleTogglePiP();
+          break;
+        default:
+          break;
+      }
+    };
+
+    void onMediaControl(handleControl).then((fn) => {
+      unlistenMedia = fn;
+    });
+    void onMenuAction(handleControl).then((fn) => {
+      unlistenMenu = fn;
+    });
+
+    return () => {
+      unlistenMedia?.();
+      unlistenMenu?.();
+    };
+  }, [engine, handleTogglePiP, sendIframeCommand, syncAudioTime, togglePlayPause]);
 
   // IMPORTANT: Keep `<div className="player-stage">` at the exact same React child position
   // across `isMini === false` and `isMini === true` so `<iframe>`/`<video>` NEVER remounts!
