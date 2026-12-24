@@ -1,0 +1,292 @@
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tracing::info;
+
+use crate::auth::session::GoogleSession;
+use crate::auth::signer::{build_auth_headers, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT_VERSION};
+use crate::error::{CoreError, Result};
+use crate::innertube::client::{FeedPage, InnerTubeClient};
+use crate::innertube::parser::{extract_text, parse_browse_feed, pick_thumbnail};
+use crate::models::{Channel, VideoSummary};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelPage {
+    pub channel: Channel,
+    pub videos: Vec<VideoSummary>,
+    pub continuation: Option<String>,
+    pub tab: String,
+    pub fetched_at: i64,
+}
+
+impl InnerTubeClient {
+    /// Fetches authenticated `FEsubscriptions` chronological feed.
+    pub async fn fetch_subscriptions(
+        &self,
+        session: &GoogleSession,
+        continuation: Option<&str>,
+    ) -> Result<FeedPage> {
+        let payload = self.browse(session, "FEsubscriptions", continuation).await?;
+        let (videos, next_continuation) = parse_browse_feed(&payload);
+        info!(count = videos.len(), "Fetched Subscriptions feed");
+        Ok(FeedPage {
+            videos,
+            continuation: next_continuation,
+            fetched_at: Utc::now().timestamp(),
+        })
+    }
+
+    /// Fetches all subscribed channels from `/youtubei/v1/guide` for the sidebar.
+    pub async fn fetch_guide_channels(&self, session: &GoogleSession) -> Result<Vec<Channel>> {
+        let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/guide?prettyPrint=false");
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+
+        let headers = build_auth_headers(session, YOUTUBE_ORIGIN);
+        let resp = self
+            .http_client()
+            .post(&url)
+            .headers(headers)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Guide request failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            return Err(CoreError::Internal(format!(
+                "YouTube guide returned HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let payload: Value = resp
+            .json()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Invalid guide JSON: {e}")))?;
+        let channels = parse_guide_channels(&payload);
+        info!(count = channels.len(), "Fetched subscribed channels from guide");
+        Ok(channels)
+    }
+
+    /// Fetches a Channel page by `channel_id` and tab (`videos` | `live` | `shorts` | `playlists`).
+    pub async fn fetch_channel(
+        &self,
+        session: &GoogleSession,
+        channel_id: &str,
+        tab: &str,
+        continuation: Option<&str>,
+    ) -> Result<ChannelPage> {
+        let params = match tab {
+            "live" => Some("EgdzdHJlYW1z"),
+            "shorts" => Some("EgZzaG9ydHPyBgUKA5oBAA%3D%3D"),
+            "playlists" => Some("EglwbGF5bGlzdHPyBgQKAkIA"),
+            _ => Some("EgZ2aWRlb3PyBgQKAjoA"),
+        };
+
+        let payload = self
+            .browse_with_params(session, channel_id, params, continuation)
+            .await?;
+        let (videos, next_continuation) = parse_browse_feed(&payload);
+        let channel = parse_channel_metadata(&payload, channel_id);
+        let fetched_at = Utc::now().timestamp();
+
+        Ok(ChannelPage {
+            channel,
+            videos,
+            continuation: next_continuation,
+            tab: tab.to_string(),
+            fetched_at,
+        })
+    }
+
+    /// Subscribes or unsubscribes to a channel on the logged-in Google account.
+    pub async fn set_channel_subscription(
+        &self,
+        session: &GoogleSession,
+        channel_id: &str,
+        subscribe: bool,
+    ) -> Result<()> {
+        let endpoint = if subscribe { "subscribe" } else { "unsubscribe" };
+        let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/subscription/{endpoint}?prettyPrint=false");
+        let body = json!({
+            "channelIds": [channel_id],
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+
+        let headers = build_auth_headers(session, YOUTUBE_ORIGIN);
+        let resp = self
+            .http_client()
+            .post(&url)
+            .headers(headers)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Subscription mutation failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            return Err(CoreError::Internal(format!(
+                "YouTube subscription/{endpoint} returned HTTP {}",
+                resp.status()
+            )));
+        }
+
+        info!(channel_id = %channel_id, subscribe, "Updated channel subscription");
+        Ok(())
+    }
+}
+
+pub fn parse_guide_channels(payload: &Value) -> Vec<Channel> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    collect_guide_entries(payload, &mut out, &mut seen, 0);
+    out
+}
+
+fn collect_guide_entries(
+    node: &Value,
+    out: &mut Vec<Channel>,
+    seen: &mut std::collections::HashSet<String>,
+    depth: usize,
+) {
+    if depth > 20 {
+        return;
+    }
+    match node {
+        Value::Object(map) => {
+            if let Some(entry) = map.get("guideEntryRenderer") {
+                if let Some(channel_id) = entry
+                    .pointer("/navigationEndpoint/browseEndpoint/browseId")
+                    .and_then(|v| v.as_str())
+                {
+                    if channel_id.starts_with("UC") && seen.insert(channel_id.to_string()) {
+                        let title = extract_text(entry.get("formattedTitle"))
+                            .unwrap_or_else(|| channel_id.to_string());
+                        let avatar_url = pick_thumbnail(entry.get("thumbnail"));
+                        let presentation = entry
+                            .get("presentationStyle")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let is_live = presentation.contains("LIVE");
+                        let has_new_content = presentation.contains("NEW_CONTENT")
+                            || entry.get("badges").is_some();
+
+                        out.push(Channel {
+                            id: channel_id.to_string(),
+                            title,
+                            handle: None,
+                            avatar_url,
+                            banner_url: None,
+                            subscriber_count_text: None,
+                            is_subscribed: true,
+                            has_new_content,
+                            is_live,
+                            updated_at: Utc::now().timestamp(),
+                        });
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_guide_entries(v, out, seen, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_guide_entries(item, out, seen, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn parse_channel_metadata(payload: &Value, channel_id: &str) -> Channel {
+    let meta = payload.pointer("/metadata/channelMetadataRenderer");
+    let header_c4 = payload.pointer("/header/c4TabbedHeaderRenderer");
+    let header_page = payload.pointer("/header/pageHeaderRenderer");
+
+    let title = meta
+        .and_then(|m| m.get("title").and_then(|v| v.as_str()))
+        .or_else(|| header_c4.and_then(|h| h.get("title").and_then(|v| v.as_str())))
+        .or_else(|| header_page.and_then(|h| h.get("pageTitle").and_then(|v| v.as_str())))
+        .unwrap_or("Channel")
+        .to_string();
+
+    let handle = meta
+        .and_then(|m| m.get("vanityChannelUrl").and_then(|v| v.as_str()))
+        .and_then(|u| u.rsplit('/').next().map(|s| s.to_string()))
+        .or_else(|| header_c4.and_then(|h| extract_text(h.get("channelHandleText"))));
+
+    let avatar_url = meta
+        .and_then(|m| pick_thumbnail(m.get("avatar")))
+        .or_else(|| header_c4.and_then(|h| pick_thumbnail(h.get("avatar"))));
+
+    let banner_url = header_c4.and_then(|h| pick_thumbnail(h.get("banner")));
+    let subscriber_count_text = header_c4.and_then(|h| extract_text(h.get("subscriberCountText")));
+
+    let is_subscribed = header_c4
+        .and_then(|h| {
+            h.pointer("/subscribeButton/subscribeButtonRenderer/subscribed")
+                .and_then(|v| v.as_bool())
+        })
+        .unwrap_or(false);
+
+    Channel {
+        id: channel_id.to_string(),
+        title,
+        handle,
+        avatar_url,
+        banner_url,
+        subscriber_count_text,
+        is_subscribed,
+        has_new_content: false,
+        is_live: false,
+        updated_at: Utc::now().timestamp(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_guide_subscribed_channels() {
+        let sample = json!({
+            "items": [{
+                "guideSubscriptionsSectionRenderer": {
+                    "items": [{
+                        "guideEntryRenderer": {
+                            "formattedTitle": { "simpleText": "Rust Foundation" },
+                            "navigationEndpoint": {
+                                "browseEndpoint": { "browseId": "UCrustfoundation01" }
+                            },
+                            "presentationStyle": "GUIDE_ENTRY_PRESENTATION_STYLE_NEW_CONTENT",
+                            "thumbnail": { "thumbnails": [{ "url": "https://yt3.ggpht.com/rust.jpg", "width": 88 }] }
+                        }
+                    }]
+                }
+            }]
+        });
+
+        let channels = parse_guide_channels(&sample);
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].id, "UCrustfoundation01");
+        assert_eq!(channels[0].title, "Rust Foundation");
+        assert!(channels[0].has_new_content);
+        assert!(channels[0].is_subscribed);
+    }
+}

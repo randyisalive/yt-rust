@@ -14,33 +14,44 @@ interface FoundationHomeProps {
 
 const SECTION_DESCRIPTIONS: Record<NavSection, { title: string; subtitle: string; eta: string }> = {
   home: {
-    title: "Rust InnerTube & SWR Cache — v0.3.0",
-    subtitle:
-      "HTTP/2 InnerTube client, startup TLS pre-warm, L1 moka + L2 SQLite WAL Stale-While-Revalidate cache, and personalized Home feed.",
-    eta: "Active Milestone",
-  },
-  system: {
-    title: "System Telemetry & Roadmap",
-    subtitle:
-      "Live IPC round-trip latency, L1 moka / L2 SQLite WAL cache health, and SemVer milestone progress.",
-    eta: "v0.3.0 Active",
+    title: "yt-rust v1.0.0",
+    subtitle: "Blazingly fast desktop YouTube client built with Rust, Tauri v2, and React + TypeScript.",
+    eta: "v1.0.0 Released",
   },
   subscriptions: {
     title: "Subscriptions Feed",
-    subtitle:
-      "Account FEsubscriptions feed, sidebar channel list with live badges, and channel tabs will ship once Google onboarding lands.",
-    eta: "Target: v0.5.0",
+    subtitle: "Account FEsubscriptions feed, sidebar channel list, and channel tabs.",
+    eta: "Shipped in v0.5.0",
   },
   history: {
     title: "Watch History & Channel Progress",
-    subtitle:
-      "Global FEhistory timeline, red watched-progress bars, per-channel Watched/Unwatched filters, and two-way Google watchtime sync.",
-    eta: "Target: v0.6.0",
+    subtitle: "Global FEhistory timeline, red watched bars, and two-way Google watchtime sync.",
+    eta: "Shipped in v0.6.0",
   },
   library: {
     title: "Library & Playlists",
     subtitle: "Watch Later, Liked Videos, and custom playlists synced with your Google account.",
-    eta: "Target: v0.7.0",
+    eta: "Shipped in v0.7.0",
+  },
+  search: {
+    title: "Search",
+    subtitle: "Low-latency search and autocomplete powered by Rust.",
+    eta: "Shipped in v0.7.0",
+  },
+  channel: {
+    title: "Channel",
+    subtitle: "Channel tabs, subscribe toggle, and per-channel watched filters.",
+    eta: "Shipped in v0.5.0",
+  },
+  player: {
+    title: "Player",
+    subtitle: "Authenticated Premium streams served via localhost Rust range proxy.",
+    eta: "Shipped in v0.4.0",
+  },
+  system: {
+    title: "System Telemetry & Roadmap",
+    subtitle: "Live IPC round-trip latency, L1 moka / L2 SQLite WAL cache health, and v1.0.0 milestone progress.",
+    eta: "v1.0.0",
   },
 };
 

@@ -1,6 +1,7 @@
-import { CheckCircle2, Cpu, Database, FolderOpen, X } from "lucide-react";
-import { isTauriRuntime, ROADMAP_MILESTONES } from "../../lib/ipc";
-import type { AppInfo, CacheStats, DbHealth } from "../../types/app";
+import { useState } from "react";
+import { CheckCircle2, Cpu, Database, FolderOpen, RefreshCw, X } from "lucide-react";
+import { checkForUpdates, isTauriRuntime, ROADMAP_MILESTONES } from "../../lib/ipc";
+import type { AppInfo, CacheStats, DbHealth, UpdateCheckResult } from "../../types/app";
 
 interface AboutModalProps {
   open: boolean;
@@ -11,9 +12,22 @@ interface AboutModalProps {
 }
 
 export function AboutModal({ open, onClose, appInfo, dbHealth, cacheStats }: AboutModalProps) {
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
   if (!open) return null;
 
   const runtimeLabel = isTauriRuntime() ? "Tauri v2 Native Desktop" : "Web Preview Mode";
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForUpdates();
+      setUpdateInfo(result);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
@@ -22,7 +36,7 @@ export function AboutModal({ open, onClose, appInfo, dbHealth, cacheStats }: Abo
           <div>
             <h2>About yt-rust</h2>
             <p className="muted-text">
-              {appInfo?.displayVersion ?? "v0.1.0"} · {runtimeLabel}
+              {appInfo?.displayVersion ?? "v1.0.0"} · {runtimeLabel}
             </p>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Close modal">
@@ -31,12 +45,32 @@ export function AboutModal({ open, onClose, appInfo, dbHealth, cacheStats }: Abo
         </div>
 
         <div className="modal-section">
+          <div className="update-row">
+            <button
+              className="chip-button"
+              onClick={() => void handleCheckUpdate()}
+              disabled={checkingUpdate}
+            >
+              <RefreshCw size={13} className={checkingUpdate ? "spin" : ""} />
+              <span>{checkingUpdate ? "Checking..." : "Check for Updates"}</span>
+            </button>
+            {updateInfo && (
+              <span className="muted-text">
+                {updateInfo.hasUpdate
+                  ? `v${updateInfo.latestVersion} available!`
+                  : `Up to date (v${updateInfo.currentVersion})`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="modal-section">
           <h3>
             <Cpu size={14} /> Build Metadata
           </h3>
           <dl className="kv-grid">
             <dt>SemVer</dt>
-            <dd>{appInfo?.version ?? "0.1.0"}</dd>
+            <dd>{appInfo?.version ?? "1.0.0"}</dd>
             <dt>Git Commit</dt>
             <dd className="mono">{appInfo?.gitSha ?? "dev"}</dd>
             <dt>Build Profile</dt>
@@ -88,9 +122,9 @@ export function AboutModal({ open, onClose, appInfo, dbHealth, cacheStats }: Abo
         </div>
 
         <div className="modal-section">
-          <h3>Roadmap Progress ({ROADMAP_MILESTONES.length} Milestones)</h3>
+          <h3>Roadmap Progress ({ROADMAP_MILESTONES.length} / 10 Shipped)</h3>
           <div className="milestone-mini-list">
-            {ROADMAP_MILESTONES.slice(0, 6).map((m) => (
+            {ROADMAP_MILESTONES.map((m) => (
               <div key={m.version} className="milestone-mini-row">
                 <span className="mono version-chip">{m.version}</span>
                 <span className="milestone-mini-title">{m.title}</span>

@@ -1,15 +1,21 @@
 pub mod auth;
 pub mod cache;
+pub mod config;
 pub mod error;
 pub mod innertube;
 pub mod models;
+pub mod player;
+pub mod sync;
 
 pub use auth::{
     AuthClient, GoogleSession, InMemorySessionStore, KeyringSessionStore, SessionStore,
 };
-pub use cache::{CacheStats, Database, DbHealth, MemoryCache};
+pub use cache::{CacheStats, Database, DbHealth, MemoryCache, ThumbnailCache, ThumbnailCacheStats};
+pub use config::{is_newer_semver, ClientConfig, UpdateCheckResult};
 pub use error::{CoreError, Result};
-pub use innertube::{FeedPage, InnerTubeClient};
+pub use innertube::{ChannelPage, CommentItem, FeedPage, HistoryGroup, HistoryPage, InnerTubeClient};
 pub use models::{
     Account, AppInfo, Channel, FeedItem, FeedKind, VideoSummary, WatchProgress, WatchedFilter,
 };
+pub use player::{PlaybackStreamSet, PlayerResolver, StreamFormat, StreamProxy, VideoDetails};
+pub use sync::WatchtimeSyncClient;

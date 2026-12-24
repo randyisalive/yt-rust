@@ -1,0 +1,310 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tracing::info;
+
+use crate::auth::session::GoogleSession;
+use crate::auth::signer::{build_auth_headers, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT_VERSION};
+use crate::error::{CoreError, Result};
+use crate::innertube::client::{FeedPage, InnerTubeClient};
+use crate::innertube::parser::{extract_text, parse_browse_feed, pick_thumbnail};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentItem {
+    pub id: String,
+    pub author: String,
+    pub author_avatar_url: Option<String>,
+    pub text: String,
+    pub published_text: Option<String>,
+    pub like_count_text: Option<String>,
+}
+
+impl InnerTubeClient {
+    /// Searches YouTube via authenticated `/youtubei/v1/search`.
+    pub async fn search(
+        &self,
+        session: Option<&GoogleSession>,
+        query: &str,
+        params: Option<&str>,
+        continuation: Option<&str>,
+    ) -> Result<FeedPage> {
+        let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/search?prettyPrint=false");
+        let mut body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+        if let Some(token) = continuation {
+            body["continuation"] = json!(token);
+        } else {
+            body["query"] = json!(query);
+            if let Some(p) = params {
+                body["params"] = json!(p);
+            }
+        }
+
+        let mut req = self.http_client().post(&url).json(&body);
+        if let Some(sess) = session {
+            req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Search failed: {e}")))?;
+
+        let payload: Value = resp
+            .json()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Invalid search JSON: {e}")))?;
+        let (videos, next_cont) = parse_browse_feed(&payload);
+        info!(query = %query, count = videos.len(), "Executed YouTube search");
+
+        Ok(FeedPage {
+            videos,
+            continuation: next_cont,
+            fetched_at: chrono::Utc::now().timestamp(),
+        })
+    }
+
+    /// Low-latency search autocomplete suggestions from Google suggest endpoint.
+    pub async fn search_suggestions(&self, query: &str) -> Result<Vec<String>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut url = url::Url::parse("https://suggestqueries-clients6.youtube.com/complete/search")
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        url.query_pairs_mut()
+            .append_pair("client", "firefox")
+            .append_pair("ds", "yt")
+            .append_pair("q", trimmed);
+
+        let resp = self
+            .http_client()
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Suggestions failed: {e}")))?;
+
+        let payload: Value = resp
+            .json()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Invalid suggestions JSON: {e}")))?;
+
+        let out = payload
+            .get(1)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .take(8)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(out)
+    }
+
+    /// Fetches a YouTube playlist (`VLWL` for Watch Later, `VLLL` for Liked Videos, or `VL<id>`).
+    pub async fn fetch_playlist(
+        &self,
+        session: &GoogleSession,
+        playlist_id: &str,
+    ) -> Result<FeedPage> {
+        let browse_id = if playlist_id.starts_with("VL") {
+            playlist_id.to_string()
+        } else {
+            format!("VL{playlist_id}")
+        };
+        let payload = self.browse(session, &browse_id, None).await?;
+        let (videos, continuation) = parse_browse_feed(&payload);
+        Ok(FeedPage {
+            videos,
+            continuation,
+            fetched_at: chrono::Utc::now().timestamp(),
+        })
+    }
+
+    /// Sends Like / Dislike / Remove rating mutation to the logged-in Google account.
+    pub async fn rate_video(
+        &self,
+        session: &GoogleSession,
+        video_id: &str,
+        rating: &str,
+    ) -> Result<()> {
+        let path = match rating {
+            "LIKE" => "like/like",
+            "DISLIKE" => "like/dislike",
+            _ => "like/removelike",
+        };
+        let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/{path}?prettyPrint=false");
+        let body = json!({
+            "target": { "videoId": video_id },
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+
+        let headers = build_auth_headers(session, YOUTUBE_ORIGIN);
+        let resp = self
+            .http_client()
+            .post(&url)
+            .headers(headers)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Rating failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            return Err(CoreError::Internal(format!(
+                "YouTube {path} returned HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Lazy-loads top-level comments for a video via `/youtubei/v1/next`.
+    pub async fn fetch_comments(
+        &self,
+        session: Option<&GoogleSession>,
+        video_id: &str,
+    ) -> Result<Vec<CommentItem>> {
+        let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/next?prettyPrint=false");
+        let body = json!({
+            "videoId": video_id,
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+
+        let mut req = self.http_client().post(&url).json(&body);
+        if let Some(sess) = session {
+            req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
+        }
+        let next_payload: Value = req
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Comments next request failed: {e}")))?
+            .json()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Invalid next JSON: {e}")))?;
+
+        let Some(token) = find_comments_continuation(&next_payload, 0) else {
+            return Ok(Vec::new());
+        };
+
+        let mut cont_req = self.http_client().post(&url).json(&json!({
+            "continuation": token,
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        }));
+        if let Some(sess) = session {
+            cont_req = cont_req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
+        }
+        let comments_payload: Value = cont_req
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Comments continuation failed: {e}")))?
+            .json()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Invalid comments JSON: {e}")))?;
+
+        let mut comments = Vec::new();
+        collect_comments(&comments_payload, &mut comments, 0);
+        Ok(comments)
+    }
+}
+
+fn find_comments_continuation(node: &Value, depth: usize) -> Option<String> {
+    if depth > 20 {
+        return None;
+    }
+    match node {
+        Value::Object(map) => {
+            if let Some(isr) = map.get("itemSectionRenderer") {
+                if isr.get("sectionIdentifier").and_then(|v| v.as_str()) == Some("comment-item-section") {
+                    return isr
+                        .pointer("/contents/0/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                }
+            }
+            for v in map.values() {
+                if let Some(found) = find_comments_continuation(v, depth + 1) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(found) = find_comments_continuation(item, depth + 1) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn collect_comments(node: &Value, out: &mut Vec<CommentItem>, depth: usize) {
+    if depth > 20 || out.len() >= 40 {
+        return;
+    }
+    match node {
+        Value::Object(map) => {
+            if let Some(cr) = map.get("commentRenderer") {
+                let id = cr
+                    .get("commentId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let author = extract_text(cr.get("authorText")).unwrap_or_else(|| "User".into());
+                let text = extract_text(cr.get("contentText")).unwrap_or_default();
+                if !id.is_empty() && !text.is_empty() {
+                    out.push(CommentItem {
+                        id,
+                        author,
+                        author_avatar_url: pick_thumbnail(cr.get("authorThumbnail")),
+                        text,
+                        published_text: extract_text(cr.get("publishedTimeText")),
+                        like_count_text: extract_text(cr.get("voteCount")),
+                    });
+                }
+                return;
+            }
+            for v in map.values() {
+                collect_comments(v, out, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_comments(item, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}

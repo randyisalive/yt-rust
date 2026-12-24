@@ -1,0 +1,41 @@
+# yt-rust
+
+A blazingly fast desktop YouTube client built with **Rust** (`crates/yt-core`), **Tauri v2**, and **React 19 + TypeScript**.
+
+## Highlights
+
+- **1-Click Google Onboarding** — Sign in once inside an isolated native WebView window. Session credentials stay encrypted in your OS Keychain (`keyring`), never exposed to React, with zero Google Cloud API keys required.
+- **YouTube Premium Support** — Automatic Premium entitlement detection, ad-free streams, and `1080p Premium` enhanced bitrate labels via authenticated `/youtubei/v1/player`.
+- **Two-Tier In-Process Cache (No Redis)** — L1 async `moka` memory cache + L2 SQLite **WAL mode** database for instant cold starts and Stale-While-Revalidate feeds.
+- **Localhost Rust Range Proxy** — Pooled HTTP/2 streaming on `127.0.0.1:<port>` with strict `*.googlevideo.com` allowlist and `206 Partial Content` range seeking.
+- **Subscriptions & Channels** — Chronological `FEsubscriptions` feed, filterable sidebar channel list with live/new dots, channel tabs (`Videos`, `Live`, `Shorts`, `Playlists`), and Subscribe/Unsubscribe mutations.
+- **Watch History & Per-Channel Watched State** — Date-grouped `FEhistory`, local search, red progress bars everywhere, per-channel `All / Unwatched / Continue Watching / Watched` filters, manual Mark Watched/Unwatched, and two-way `/api/stats/watchtime` sync back to Google.
+- **Search, Library & Command Palette** — Autocomplete search, Watch Later (`WL`), Liked Videos (`LL`), Like/Dislike, lazy-loaded comments, Hover-to-Prefetch, and global `Cmd+K` / `Ctrl+K` Command Palette.
+- **SemVer Build Tracking** — Single source of truth synced via `./scripts/bump-version.sh`, embedded into the binary by `src-tauri/build.rs`, and displayed in the sidebar footer and About dialog.
+
+## Quickstart
+
+```bash
+# Install frontend dependencies
+npm install
+
+# Run in development (with native macOS/Windows/Linux Tauri shell)
+npm run tauri dev
+
+# Build production frontend & run Rust checks
+npm run build
+cargo test -p yt-core
+cargo clippy --workspace --all-targets
+```
+
+> On macOS with Homebrew `rustup`, add `/opt/homebrew/opt/rustup/bin` to your `PATH` before running `cargo` or `npm run tauri dev`.
+
+## Versioning
+
+Bump all manifests (`Cargo.toml`, `src-tauri/tauri.conf.json`, `package.json`) and create an annotated Git tag:
+
+```bash
+./scripts/bump-version.sh 1.0.1 --tag
+```
+
+Track progress in [ROADMAP.md](./ROADMAP.md) and release notes in [CHANGELOG.md](./CHANGELOG.md).

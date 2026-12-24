@@ -8,14 +8,19 @@ use tracing::{info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 use yt_core::{
-    AuthClient, Database, InnerTubeClient, KeyringSessionStore, MemoryCache, SessionStore,
+    AuthClient, Database, InnerTubeClient, KeyringSessionStore, MemoryCache, PlayerResolver,
+    SessionStore, StreamProxy, ThumbnailCache, WatchtimeSyncClient,
 };
 
 pub struct AppState {
     pub db: Database,
     pub cache: MemoryCache,
+    pub thumbnail_cache: ThumbnailCache,
     pub auth_client: AuthClient,
     pub innertube: InnerTubeClient,
+    pub player_resolver: PlayerResolver,
+    pub watchtime_sync: WatchtimeSyncClient,
+    pub stream_proxy: StreamProxy,
     pub session_store: Arc<dyn SessionStore>,
     pub data_dir: PathBuf,
     pub log_dir: PathBuf,
@@ -50,6 +55,7 @@ pub fn run() {
                 .app_data_dir()
                 .expect("failed to resolve app data directory");
             let log_dir = data_dir.join("logs");
+            let thumb_dir = data_dir.join("thumbnails");
 
             let _log_guard = init_logging(&log_dir);
             if _log_guard.is_none() {
@@ -59,8 +65,15 @@ pub fn run() {
             let db_path = data_dir.join("yt-rust.db");
             let db = Database::open(&db_path).expect("failed to initialize SQLite WAL database");
             let cache = MemoryCache::new();
+            let thumbnail_cache = ThumbnailCache::new(&thumb_dir, 200 * 1024 * 1024);
+
             let auth_client = AuthClient::new();
-            let innertube = InnerTubeClient::from_client(auth_client.inner_client().clone());
+            let shared_http = auth_client.inner_client().clone();
+            let innertube = InnerTubeClient::from_client(shared_http.clone());
+            let player_resolver = PlayerResolver::from_client(shared_http.clone());
+            let watchtime_sync = WatchtimeSyncClient::from_client(shared_http.clone());
+            let stream_proxy = tauri::async_runtime::block_on(StreamProxy::start(shared_http))
+                .expect("failed to start localhost stream proxy");
             let session_store: Arc<dyn SessionStore> = Arc::new(KeyringSessionStore::default());
 
             // Pre-warm DNS + TLS + HTTP/2 connection to YouTube before the WebView finishes mounting.
@@ -72,11 +85,11 @@ pub fn run() {
             info!(
                 version = env!("CARGO_PKG_VERSION"),
                 git_sha = env!("YT_GIT_SHA"),
+                proxy = %stream_proxy.base_url(),
                 data_dir = %data_dir.display(),
                 "yt-rust backend initialized"
             );
 
-            // Leak log guard for app lifetime so buffered logs flush cleanly until exit.
             if let Some(guard) = _log_guard {
                 Box::leak(Box::new(guard));
             }
@@ -84,8 +97,12 @@ pub fn run() {
             app.manage(AppState {
                 db,
                 cache,
+                thumbnail_cache,
                 auth_client,
                 innertube,
+                player_resolver,
+                watchtime_sync,
+                stream_proxy,
                 session_store,
                 data_dir,
                 log_dir,
@@ -103,6 +120,25 @@ pub fn run() {
             commands::auth::sign_out,
             commands::feed::get_home_feed,
             commands::feed::load_more_home_feed,
+            commands::player::resolve_video_player,
+            commands::player::prefetch_video,
+            commands::player::get_proxy_base_url,
+            commands::subscriptions::get_subscriptions_feed,
+            commands::subscriptions::get_guide_channels,
+            commands::subscriptions::get_channel_page,
+            commands::subscriptions::set_channel_subscription,
+            commands::history::get_watch_history,
+            commands::history::report_watch_progress,
+            commands::history::mark_video_watched,
+            commands::history::remove_history_item,
+            commands::history::get_video_progress,
+            commands::discover::search_youtube,
+            commands::discover::get_search_suggestions,
+            commands::discover::get_library_playlist,
+            commands::discover::rate_video,
+            commands::discover::get_video_comments,
+            commands::system::get_thumbnail_cache_stats,
+            commands::system::check_for_updates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running yt-rust");

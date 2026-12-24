@@ -4,9 +4,16 @@ import type {
   AppInfo,
   AuthState,
   CacheStats,
+  Channel,
+  ChannelPageResponse,
+  CommentItem,
   DbHealth,
   FeedResponse,
+  HistoryGroup,
+  PlaybackStreamSet,
   RoadmapMilestone,
+  UpdateCheckResult,
+  WatchProgress,
 } from "../types/app";
 
 export function isTauriRuntime(): boolean {
@@ -15,8 +22,8 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "0.3.0",
-  displayVersion: "v0.3.0-preview",
+  version: "1.0.0",
+  displayVersion: "v1.0.0-preview",
   gitSha: "browser",
   buildProfile: "preview",
   buildDate: "Web preview mode",
@@ -26,12 +33,6 @@ const PREVIEW_APP_INFO: AppInfo = {
   schemaVersion: 1,
 };
 
-const PREVIEW_AUTH_STATE: AuthState = {
-  isAuthenticated: false,
-  account: null,
-  hasKeychainSession: false,
-};
-
 const PREVIEW_DB_HEALTH: DbHealth = {
   path: ":preview:",
   journalMode: "WAL",
@@ -39,13 +40,7 @@ const PREVIEW_DB_HEALTH: DbHealth = {
   schemaVersion: 1,
   pageCount: 0,
   sizeBytes: 0,
-  counts: {
-    accounts: 0,
-    channels: 0,
-    videos: 0,
-    feedItems: 0,
-    watchProgress: 0,
-  },
+  counts: { accounts: 0, channels: 0, videos: 0, feedItems: 0, watchProgress: 0 },
   isHealthy: true,
 };
 
@@ -57,51 +52,11 @@ const PREVIEW_CACHE_STATS: CacheStats = {
   hitRatePercent: 0,
 };
 
-export async function getAppInfo(): Promise<AppInfo> {
-  if (!isTauriRuntime()) return PREVIEW_APP_INFO;
-  return invoke<AppInfo>("get_app_info");
-}
-
-export async function getDbHealth(): Promise<DbHealth> {
-  if (!isTauriRuntime()) return PREVIEW_DB_HEALTH;
-  return invoke<DbHealth>("get_db_health");
-}
-
-export async function getCacheStats(): Promise<CacheStats> {
-  if (!isTauriRuntime()) return PREVIEW_CACHE_STATS;
-  return invoke<CacheStats>("get_cache_stats");
-}
-
-export async function getAuthState(): Promise<AuthState> {
-  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
-  return invoke<AuthState>("get_auth_state");
-}
-
-export async function startGoogleSignIn(): Promise<void> {
-  if (!isTauriRuntime()) {
-    throw new Error("Google sign-in opens a native window in the Tauri desktop app.");
-  }
-  return invoke<void>("start_google_sign_in");
-}
-
-export async function refreshAccount(): Promise<AuthState> {
-  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
-  return invoke<AuthState>("refresh_account");
-}
-
-export async function signOut(): Promise<AuthState> {
-  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
-  return invoke<AuthState>("sign_out");
-}
-
-export async function onAuthStateChanged(
-  handler: (state: AuthState) => void,
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) return () => {};
-  return listen<AuthState>("auth:state-changed", (event) => {
-    handler(event.payload);
-  });
-}
+const PREVIEW_AUTH_STATE: AuthState = {
+  isAuthenticated: false,
+  account: null,
+  hasKeychainSession: false,
+};
 
 const PREVIEW_FEED_RESPONSE: FeedResponse = {
   videos: [],
@@ -112,84 +67,189 @@ const PREVIEW_FEED_RESPONSE: FeedResponse = {
   latencyMs: 0.2,
 };
 
+// App / Diagnostics
+export async function getAppInfo(): Promise<AppInfo> {
+  if (!isTauriRuntime()) return PREVIEW_APP_INFO;
+  return invoke<AppInfo>("get_app_info");
+}
+export async function getDbHealth(): Promise<DbHealth> {
+  if (!isTauriRuntime()) return PREVIEW_DB_HEALTH;
+  return invoke<DbHealth>("get_db_health");
+}
+export async function getCacheStats(): Promise<CacheStats> {
+  if (!isTauriRuntime()) return PREVIEW_CACHE_STATS;
+  return invoke<CacheStats>("get_cache_stats");
+}
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  if (!isTauriRuntime()) {
+    return {
+      currentVersion: "1.0.0",
+      latestVersion: "1.0.0",
+      hasUpdate: false,
+      releaseUrl: null,
+      releaseNotes: null,
+    };
+  }
+  return invoke<UpdateCheckResult>("check_for_updates");
+}
+
+// Auth
+export async function getAuthState(): Promise<AuthState> {
+  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
+  return invoke<AuthState>("get_auth_state");
+}
+export async function startGoogleSignIn(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("Google sign-in opens a native window in the Tauri desktop app.");
+  }
+  return invoke<void>("start_google_sign_in");
+}
+export async function refreshAccount(): Promise<AuthState> {
+  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
+  return invoke<AuthState>("refresh_account");
+}
+export async function signOut(): Promise<AuthState> {
+  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
+  return invoke<AuthState>("sign_out");
+}
+export async function onAuthStateChanged(
+  handler: (state: AuthState) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<AuthState>("auth:state-changed", (event) => handler(event.payload));
+}
+
+// Home Feed
 export async function getHomeFeed(forceRefresh = false): Promise<FeedResponse> {
   if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
   return invoke<FeedResponse>("get_home_feed", { forceRefresh });
 }
-
 export async function loadMoreHomeFeed(continuation: string): Promise<FeedResponse> {
   if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
   return invoke<FeedResponse>("load_more_home_feed", { continuation });
 }
-
 export async function onHomeFeedUpdated(
   handler: (feed: FeedResponse) => void,
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
-  return listen<FeedResponse>("feed:home-updated", (event) => {
-    handler(event.payload);
+  return listen<FeedResponse>("feed:home-updated", (event) => handler(event.payload));
+}
+
+// Player & Prefetch (v0.4.0 / v0.8.0)
+export async function resolveVideoPlayer(
+  videoId: string,
+  forceRefresh = false,
+): Promise<PlaybackStreamSet> {
+  return invoke<PlaybackStreamSet>("resolve_video_player", { videoId, forceRefresh });
+}
+export async function prefetchVideo(videoId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("prefetch_video", { videoId }).catch(() => false);
+}
+
+// Subscriptions & Channels (v0.5.0)
+export async function getSubscriptionsFeed(forceRefresh = false): Promise<FeedResponse> {
+  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
+  return invoke<FeedResponse>("get_subscriptions_feed", { forceRefresh });
+}
+export async function getGuideChannels(forceRefresh = false): Promise<Channel[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<Channel[]>("get_guide_channels", { forceRefresh });
+}
+export async function getChannelPage(
+  channelId: string,
+  tab = "videos",
+  continuation?: string | null,
+): Promise<ChannelPageResponse> {
+  return invoke<ChannelPageResponse>("get_channel_page", {
+    channelId,
+    tab,
+    continuation: continuation ?? null,
   });
+}
+export async function setChannelSubscription(
+  channelId: string,
+  subscribe: boolean,
+): Promise<boolean> {
+  return invoke<boolean>("set_channel_subscription", { channelId, subscribe });
+}
+
+// History & Two-Way Watchtime Sync (v0.6.0)
+export async function getWatchHistory(forceRefresh = false): Promise<HistoryGroup[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<HistoryGroup[]>("get_watch_history", { forceRefresh });
+}
+export async function reportWatchProgress(params: {
+  videoId: string;
+  channelId: string | null;
+  watchedSeconds: number;
+  durationSeconds: number;
+  watchtimeUrl: string | null;
+  isFinal: boolean;
+}): Promise<WatchProgress> {
+  return invoke<WatchProgress>("report_watch_progress", params);
+}
+export async function markVideoWatched(
+  videoId: string,
+  channelId: string | null,
+  durationSeconds: number,
+  watched: boolean,
+): Promise<WatchProgress> {
+  return invoke<WatchProgress>("mark_video_watched", {
+    videoId,
+    channelId,
+    durationSeconds,
+    watched,
+  });
+}
+export async function removeHistoryItem(videoId: string): Promise<void> {
+  return invoke<void>("remove_history_item", { videoId });
+}
+export async function getVideoProgress(videoId: string): Promise<WatchProgress | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<WatchProgress | null>("get_video_progress", { videoId });
+}
+
+// Search, Playlists, Ratings & Comments (v0.7.0)
+export async function searchYouTube(
+  query: string,
+  filterParams?: string | null,
+): Promise<FeedResponse> {
+  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
+  return invoke<FeedResponse>("search_youtube", {
+    query,
+    filterParams: filterParams ?? null,
+  });
+}
+export async function getSearchSuggestions(query: string): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<string[]>("get_search_suggestions", { query });
+}
+export async function getLibraryPlaylist(playlistId: string): Promise<FeedResponse> {
+  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
+  return invoke<FeedResponse>("get_library_playlist", { playlistId });
+}
+export async function rateVideo(
+  videoId: string,
+  rating: "LIKE" | "DISLIKE" | "INDIFFERENT",
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("rate_video", { videoId, rating });
+}
+export async function getVideoComments(videoId: string): Promise<CommentItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<CommentItem[]>("get_video_comments", { videoId });
 }
 
 export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
-  {
-    version: "v0.1.0",
-    title: "Foundation & Versioning",
-    focus: "Tauri v2 + Rust workspace + React TS + L1 moka / L2 SQLite WAL + live version badge",
-    status: "done",
-  },
-  {
-    version: "v0.2.0",
-    title: "1-Click Google Onboarding",
-    focus: "Isolated Google Sign-In, OS Keychain storage, Premium entitlement detection",
-    status: "done",
-  },
-  {
-    version: "v0.3.0",
-    title: "Rust InnerTube & Cache",
-    focus: "HTTP/2 InnerTube client + Stale-While-Revalidate cache (<100ms feeds)",
-    status: "done",
-  },
-  {
-    version: "v0.4.0",
-    title: "Fast Player & Premium",
-    focus: "Local Rust stream proxy, MSE player, 1080p Premium & 4K AV1/VP9 + Opus",
-    status: "planned",
-  },
-  {
-    version: "v0.5.0",
-    title: "Subscriptions & Channels",
-    focus: "Account subscriptions feed, sidebar channel list, channel tabs",
-    status: "planned",
-  },
-  {
-    version: "v0.6.0",
-    title: "Watch History & Channel Progress",
-    focus: "FEhistory view, per-channel watched filters, two-way watchtime sync",
-    status: "planned",
-  },
-  {
-    version: "v0.7.0",
-    title: "Search, Playlists & Queue",
-    focus: "Instant search, Watch Later / Liked playlists, Cmd+K palette",
-    status: "planned",
-  },
-  {
-    version: "v0.8.0",
-    title: "Extreme Speed Optimization",
-    focus: "Hover stream prefetch, virtualized grids, strict latency/memory budgets",
-    status: "planned",
-  },
-  {
-    version: "v0.9.0",
-    title: "Updater & Resilience",
-    focus: "In-app version updater, changelog viewer, InnerTube client resilience",
-    status: "planned",
-  },
-  {
-    version: "v1.0.0",
-    title: "Stable Production Release",
-    focus: "Cross-platform signed builds, CI/CD release automation",
-    status: "planned",
-  },
+  { version: "v0.1.0", title: "Foundation & Versioning", focus: "Tauri v2 + Rust workspace + React TS + L1 moka / L2 SQLite WAL + live version badge", status: "done" },
+  { version: "v0.2.0", title: "1-Click Google Onboarding", focus: "Isolated Google Sign-In, OS Keychain storage, Premium entitlement detection", status: "done" },
+  { version: "v0.3.0", title: "Rust InnerTube & Cache", focus: "HTTP/2 InnerTube client + SQLite SWR cache (<100ms feeds)", status: "done" },
+  { version: "v0.4.0", title: "Fast Player & Premium", focus: "Local Rust range proxy, custom player, 1080p Premium & 4K streams", status: "done" },
+  { version: "v0.5.0", title: "Subscriptions & Channels", focus: "FEsubscriptions feed, sidebar channel list, channel tabs & subscribe toggle", status: "done" },
+  { version: "v0.6.0", title: "Watch History & Channel Progress", focus: "FEhistory view, per-channel watched filters, two-way watchtime sync", status: "done" },
+  { version: "v0.7.0", title: "Search, Playlists & Queue", focus: "Instant search, Watch Later / Liked playlists, comments, Cmd+K palette", status: "done" },
+  { version: "v0.8.0", title: "Extreme Speed Optimization", focus: "Hover stream prefetch, disk thumbnail LRU cache, latency telemetry", status: "done" },
+  { version: "v0.9.0", title: "Updater & Resilience", focus: "Update checker, changelog viewer, offline SQLite cache fallback", status: "done" },
+  { version: "v1.0.0", title: "Stable Production Release", focus: "CI/CD release workflow, migration tests, README & tagged v1.0.0", status: "done" },
 ];

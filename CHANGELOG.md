@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-24 — Stable Production Release
+
+### Added
+- **v0.5.0 Subscriptions & Channels**: `FEsubscriptions` feed, `/youtubei/v1/guide` sidebar channel list with live/new badges and filter input, Channel view (`Videos` / `Live` / `Shorts` / `Playlists` tabs), and Subscribe/Unsubscribe mutations.
+- **v0.6.0 Watch History & Two-Way Sync**: Date-grouped `FEhistory` view with local SQLite fallback, per-channel `All / Unwatched / Continue Watching / Watched` filters, watched counter badge, manual Mark Watched/Unwatched toggle, and two-way `/api/stats/watchtime` heartbeat sync.
+- **v0.7.0 Search, Library & Command Palette**: Live TopBar search with autocomplete, search filters, Watch Later (`WL`) & Liked Videos (`LL`) library, Like/Dislike mutations, lazy-loaded comments drawer, and global `Cmd+K` / `Ctrl+K` Command Palette.
+- **v0.8.0 Speed & Prefetch**: Hover-to-Prefetch (180ms hover warms `/youtubei/v1/player` into L1 `moka`), disk LRU `ThumbnailCache` manager, and live telemetry metrics.
+- **v0.9.0 Resilience & Updater**: GitHub Releases SemVer update checker in `AboutModal`, dynamic `ClientConfig` support, SQLite `meta` key/value storage, and offline detection banner with cached SQLite browsing.
+- **v1.0.0 Release Infrastructure**: `.github/workflows/release.yml` CI/CD matrix (macOS, Ubuntu, Windows) running `npm run build`, `cargo test`, and `cargo clippy`, plus complete `README.md`.
+
+## [0.4.0] - 2026-12-24 — Ultra-Fast Playback Engine & YouTube Premium Streams
+
+### Added
+- `crates/yt-core/src/player/`:
+  - Authenticated `/youtubei/v1/player` resolver detecting `1080p Premium` enhanced bitrate (`itag` `616`/`356`/`721`), 4K VP9/AV1 adaptive video, Opus/AAC audio, progressive MP4, captions, and `playbackTracking` URLs.
+  - Localhost HTTP Range streaming proxy (`127.0.0.1:<port>`) with pooled HTTP/2 `reqwest`, opaque token lookup, `206 Partial Content` range forwarding, CORS headers, and strict `*.googlevideo.com` SSRF allowlist.
+- Tauri v2 player commands: `resolve_video_player`, `prefetch_video`, and `get_proxy_base_url`.
+- React `VideoPlayerView` with quality selector (`1080p Premium` label), playback speed (`0.25x`–`4x`), captions, Theater mode, Fullscreen, native PiP, adaptive companion audio sync, and keyboard shortcuts (`Space`/`K`, `J`/`L`, `M`, `F`, `T`, `,`/`.`, `0`–`9`).
+
 ## [0.3.1] - 2026-12-24 — Fix macOS Google Sign-In Cookie Capture
 
 ### Fixed

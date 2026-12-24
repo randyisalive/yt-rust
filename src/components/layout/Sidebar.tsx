@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import {
   Activity,
   History,
@@ -8,7 +9,7 @@ import {
   Play,
   TvMinimalPlay,
 } from "lucide-react";
-import type { AppInfo, NavSection } from "../../types/app";
+import type { AppInfo, Channel, NavSection } from "../../types/app";
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -16,14 +17,16 @@ interface SidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   appInfo: AppInfo | null;
+  channels: Channel[];
+  onOpenChannel: (channelId: string) => void;
   onOpenAbout: () => void;
 }
 
-const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home; tag?: string }> = [
+const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
   { id: "home", label: "Home", icon: Home },
-  { id: "subscriptions", label: "Subscriptions", icon: TvMinimalPlay, tag: "v0.5" },
-  { id: "history", label: "History", icon: History, tag: "v0.6" },
-  { id: "library", label: "Library", icon: Library, tag: "v0.7" },
+  { id: "subscriptions", label: "Subscriptions", icon: TvMinimalPlay },
+  { id: "history", label: "History", icon: History },
+  { id: "library", label: "Library", icon: Library },
   { id: "system", label: "Roadmap & Status", icon: Activity },
 ];
 
@@ -33,8 +36,18 @@ export function Sidebar({
   collapsed,
   onToggleCollapse,
   appInfo,
+  channels,
+  onOpenChannel,
   onOpenAbout,
 }: SidebarProps) {
+  const [channelFilter, setChannelFilter] = useState("");
+
+  const filteredChannels = useMemo(() => {
+    const q = channelFilter.trim().toLowerCase();
+    if (!q) return channels;
+    return channels.filter((c) => c.title.toLowerCase().includes(q));
+  }, [channels, channelFilter]);
+
   return (
     <aside className={`sidebar ${collapsed ? "sidebar-collapsed" : ""}`}>
       <div className="sidebar-brand">
@@ -59,7 +72,7 @@ export function Sidebar({
       </div>
 
       <nav className="sidebar-nav" aria-label="Main navigation">
-        {NAV_ITEMS.map(({ id, label, icon: Icon, tag }) => {
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const isActive = activeSection === id;
           return (
             <button
@@ -69,15 +82,48 @@ export function Sidebar({
               title={label}
             >
               <Icon size={18} strokeWidth={isActive ? 2.2 : 1.8} />
-              {!collapsed && (
-                <>
-                  <span className="nav-label">{label}</span>
-                  {tag && <span className="nav-tag">{tag}</span>}
-                </>
-              )}
+              {!collapsed && <span className="nav-label">{label}</span>}
             </button>
           );
         })}
+
+        {!collapsed && channels.length > 0 && (
+          <div className="sidebar-channels">
+            <div className="sidebar-section-header">
+              <span>Subscriptions ({channels.length})</span>
+            </div>
+            <input
+              className="sidebar-filter-input"
+              placeholder="Filter channels..."
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value)}
+            />
+            <div className="sidebar-channels-scroll">
+              {filteredChannels.map((ch) => (
+                <button
+                  key={ch.id}
+                  className="sidebar-channel-item"
+                  onClick={() => onOpenChannel(ch.id)}
+                  title={ch.title}
+                >
+                  {ch.avatarUrl ? (
+                    <img src={ch.avatarUrl} alt={ch.title} className="sidebar-ch-avatar" />
+                  ) : (
+                    <span className="sidebar-ch-avatar video-avatar-fallback">
+                      {ch.title.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <span className="sidebar-ch-name">{ch.title}</span>
+                  {ch.isLive ? (
+                    <span className="live-dot-sm">LIVE</span>
+                  ) : (
+                    ch.hasNewContent && <span className="new-content-dot" />
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </nav>
 
       <div className="sidebar-footer">
@@ -89,10 +135,10 @@ export function Sidebar({
           <span className="status-dot" />
           {!collapsed ? (
             <span className="version-text">
-              {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.3.0"}
+              {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v1.0.0"}
             </span>
           ) : (
-            <span className="version-text-short">v0.3</span>
+            <span className="version-text-short">v1.0</span>
           )}
         </button>
       </div>

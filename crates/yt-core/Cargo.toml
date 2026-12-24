@@ -18,3 +18,4 @@ reqwest.workspace = true
 sha1.workspace = true
 hex.workspace = true
 keyring.workspace = true
+url.workspace = true

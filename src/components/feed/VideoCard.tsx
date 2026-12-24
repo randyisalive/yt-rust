@@ -1,18 +1,49 @@
-import { Radio } from "lucide-react";
+import { useRef } from "react";
+import { Check, Eye, EyeOff, Radio, Trash2 } from "lucide-react";
+import { prefetchVideo } from "../../lib/ipc";
 import type { VideoSummary } from "../../types/app";
 
 interface VideoCardProps {
   video: VideoSummary;
   onSelect?: (video: VideoSummary) => void;
+  onOpenChannel?: (channelId: string) => void;
+  onToggleWatched?: (video: VideoSummary, watched: boolean) => void;
+  onRemove?: (video: VideoSummary) => void;
+  layout?: "grid" | "list";
 }
 
-export function VideoCard({ video, onSelect }: VideoCardProps) {
+export function VideoCard({
+  video,
+  onSelect,
+  onOpenChannel,
+  onToggleWatched,
+  onRemove,
+  layout = "grid",
+}: VideoCardProps) {
+  const hoverTimerRef = useRef<number | null>(null);
   const metaParts = [video.viewCountText, video.publishedText].filter(Boolean);
+  const isWatched = video.percentWatched >= 85;
+
+  const handleMouseEnter = () => {
+    // v0.8.0 Hover-to-Prefetch: pre-resolve player metadata after 180ms hover.
+    hoverTimerRef.current = window.setTimeout(() => {
+      void prefetchVideo(video.id);
+    }, 180);
+  };
+
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
 
   return (
     <article
-      className="video-card"
+      className={`video-card ${layout === "list" ? "video-card-list" : ""}`}
       onClick={() => onSelect?.(video)}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
@@ -35,6 +66,13 @@ export function VideoCard({ video, onSelect }: VideoCardProps) {
           <div className="video-thumb video-thumb-placeholder" />
         )}
 
+        {isWatched && (
+          <span className="video-watched-badge" title="Watched">
+            <Check size={11} />
+            Watched
+          </span>
+        )}
+
         {video.isLive ? (
           <span className="video-duration video-duration-live">
             <Radio size={11} />
@@ -55,25 +93,65 @@ export function VideoCard({ video, onSelect }: VideoCardProps) {
       </div>
 
       <div className="video-info">
-        {video.channelAvatarUrl ? (
-          <img
-            className="video-avatar"
-            src={video.channelAvatarUrl}
-            alt={video.channelTitle ?? "Channel"}
-            loading="lazy"
-          />
-        ) : (
-          <div className="video-avatar video-avatar-fallback">
-            {(video.channelTitle ?? "Y").slice(0, 1).toUpperCase()}
-          </div>
-        )}
+        {layout === "grid" &&
+          (video.channelAvatarUrl ? (
+            <img
+              className="video-avatar"
+              src={video.channelAvatarUrl}
+              alt={video.channelTitle ?? "Channel"}
+              loading="lazy"
+              onClick={(e) => {
+                if (video.channelId && onOpenChannel) {
+                  e.stopPropagation();
+                  onOpenChannel(video.channelId);
+                }
+              }}
+            />
+          ) : (
+            <div className="video-avatar video-avatar-fallback">
+              {(video.channelTitle ?? "Y").slice(0, 1).toUpperCase()}
+            </div>
+          ))}
 
         <div className="video-text">
           <h3 className="video-title" title={video.title}>
             {video.title}
           </h3>
-          {video.channelTitle && <div className="video-channel">{video.channelTitle}</div>}
+          {video.channelTitle && (
+            <button
+              className="video-channel-btn"
+              onClick={(e) => {
+                if (video.channelId && onOpenChannel) {
+                  e.stopPropagation();
+                  onOpenChannel(video.channelId);
+                }
+              }}
+            >
+              {video.channelTitle}
+            </button>
+          )}
           {metaParts.length > 0 && <div className="video-meta">{metaParts.join(" • ")}</div>}
+        </div>
+
+        <div className="video-card-actions" onClick={(e) => e.stopPropagation()}>
+          {onToggleWatched && (
+            <button
+              className="icon-button-xs"
+              title={isWatched ? "Mark as unwatched" : "Mark as watched"}
+              onClick={() => onToggleWatched(video, !isWatched)}
+            >
+              {isWatched ? <EyeOff size={13} /> : <Eye size={13} />}
+            </button>
+          )}
+          {onRemove && (
+            <button
+              className="icon-button-xs"
+              title="Remove from history"
+              onClick={() => onRemove(video)}
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
         </div>
       </div>
     </article>

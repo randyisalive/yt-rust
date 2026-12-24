@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use crate::error::Result;
-use crate::models::{Account, FeedKind, VideoSummary, WatchProgress};
+use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
@@ -405,6 +405,146 @@ impl Database {
         )
         .optional()
         .map_err(Into::into)
+    }
+
+    pub fn remove_watch_progress(&self, video_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "DELETE FROM watch_progress WHERE video_id = ?1;",
+            params![video_id],
+        )?;
+        conn.execute(
+            "UPDATE videos SET percent_watched = 0 WHERE id = ?1;",
+            params![video_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_recent_watch_history(&self, limit: usize) -> Result<Vec<VideoSummary>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                v.id, COALESCE(v.channel_id, wp.channel_id), v.channel_title,
+                v.channel_avatar_url, v.title, v.thumbnail_url,
+                COALESCE(v.duration_seconds, wp.duration_seconds), v.duration_text,
+                v.view_count_text, v.published_text, v.is_live, v.is_short,
+                wp.percent, wp.last_watched_at
+             FROM watch_progress wp
+             INNER JOIN videos v ON v.id = wp.video_id
+             ORDER BY wp.last_watched_at DESC
+             LIMIT ?1;",
+        )?;
+
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(VideoSummary {
+                id: row.get(0)?,
+                channel_id: row.get(1)?,
+                channel_title: row.get(2)?,
+                channel_avatar_url: row.get(3)?,
+                title: row.get(4)?,
+                thumbnail_url: row.get(5)?,
+                duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                duration_text: row.get(7)?,
+                view_count_text: row.get(8)?,
+                published_text: row.get(9)?,
+                is_live: row.get::<_, i64>(10)? != 0,
+                is_short: row.get::<_, i64>(11)? != 0,
+                percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                updated_at: row.get(13)?,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_subscribed_channels(&self, channels: &[Channel]) -> Result<()> {
+        let mut conn = self.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO channels (
+                    id, title, handle, avatar_url, banner_url, subscriber_count_text,
+                    is_subscribed, has_new_content, is_live, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    handle = COALESCE(excluded.handle, channels.handle),
+                    avatar_url = COALESCE(excluded.avatar_url, channels.avatar_url),
+                    banner_url = COALESCE(excluded.banner_url, channels.banner_url),
+                    subscriber_count_text = COALESCE(excluded.subscriber_count_text, channels.subscriber_count_text),
+                    is_subscribed = excluded.is_subscribed,
+                    has_new_content = excluded.has_new_content,
+                    is_live = excluded.is_live,
+                    updated_at = excluded.updated_at;",
+            )?;
+            for ch in channels {
+                stmt.execute(params![
+                    ch.id,
+                    ch.title,
+                    ch.handle,
+                    ch.avatar_url,
+                    ch.banner_url,
+                    ch.subscriber_count_text,
+                    ch.is_subscribed as i64,
+                    ch.has_new_content as i64,
+                    ch.is_live as i64,
+                    ch.updated_at,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_subscribed_channels(&self) -> Result<Vec<Channel>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, title, handle, avatar_url, banner_url, subscriber_count_text,
+                    is_subscribed, has_new_content, is_live, updated_at
+             FROM channels
+             WHERE is_subscribed = 1
+             ORDER BY is_live DESC, has_new_content DESC, title COLLATE NOCASE ASC;",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Channel {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                handle: row.get(2)?,
+                avatar_url: row.get(3)?,
+                banner_url: row.get(4)?,
+                subscriber_count_text: row.get(5)?,
+                is_subscribed: row.get::<_, i64>(6)? != 0,
+                has_new_content: row.get::<_, i64>(7)? != 0,
+                is_live: row.get::<_, i64>(8)? != 0,
+                updated_at: row.get(9)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.query_row("SELECT value FROM meta WHERE key = ?1;", params![key], |r| r.get(0))
+            .optional()
+            .map_err(Into::into)
     }
 }
 

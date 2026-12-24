@@ -50,6 +50,10 @@ impl InnerTubeClient {
         Self { http }
     }
 
+    pub fn http_client(&self) -> &Client {
+        &self.http
+    }
+
     /// Pre-warms DNS + TLS + HTTP/2 connection to `www.youtube.com` on process startup.
     pub async fn prewarm(&self) {
         let url = format!("{YOUTUBE_ORIGIN}/generate_204");
@@ -90,6 +94,17 @@ impl InnerTubeClient {
         browse_id: &str,
         continuation: Option<&str>,
     ) -> Result<Value> {
+        self.browse_with_params(session, browse_id, None, continuation)
+            .await
+    }
+
+    pub async fn browse_with_params(
+        &self,
+        session: &GoogleSession,
+        browse_id: &str,
+        params: Option<&str>,
+        continuation: Option<&str>,
+    ) -> Result<Value> {
         let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/browse?prettyPrint=false");
 
         let mut body = json!({
@@ -107,6 +122,9 @@ impl InnerTubeClient {
             body["continuation"] = json!(token);
         } else {
             body["browseId"] = json!(browse_id);
+            if let Some(p) = params {
+                body["params"] = json!(p);
+            }
         }
 
         let headers = build_auth_headers(session, YOUTUBE_ORIGIN);

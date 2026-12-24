@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { Crown, Info, LogOut, RefreshCw, Search, User } from "lucide-react";
+import { getSearchSuggestions } from "../../lib/ipc";
 import type { Account, AppInfo } from "../../types/app";
 
 interface TopBarProps {
@@ -8,6 +10,8 @@ interface TopBarProps {
   onOpenSignIn: () => void;
   onSignOut: () => void;
   onRefreshAccount: () => void;
+  onSearch: (query: string) => void;
+  onOpenPalette: () => void;
 }
 
 export function TopBar({
@@ -17,18 +21,79 @@ export function TopBar({
   onOpenSignIn,
   onSignOut,
   onRefreshAccount,
+  onSearch,
+  onOpenPalette,
 }: TopBarProps) {
+  const [query, setQuery] = useState("");
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!q || !focused) {
+      setSuggestions([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void getSearchSuggestions(q).then(setSuggestions).catch(() => setSuggestions([]));
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [query, focused]);
+
+  const submitSearch = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setQuery(trimmed);
+    setSuggestions([]);
+    setFocused(false);
+    onSearch(trimmed);
+  };
+
   return (
     <header className="topbar">
-      <div className="search-wrap" title="Instant search arrives in v0.7.0">
-        <Search size={16} className="search-icon" />
-        <input
-          className="search-input"
-          type="text"
-          placeholder="Search YouTube (coming in v0.7.0)..."
-          disabled
-        />
-        <kbd className="search-kbd">⌘K</kbd>
+      <div className="search-container">
+        <form
+          className="search-wrap"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitSearch(query);
+          }}
+        >
+          <Search size={16} className="search-icon" />
+          <input
+            className="search-input"
+            type="text"
+            placeholder="Search YouTube..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onFocus={() => setFocused(true)}
+            onBlur={() => window.setTimeout(() => setFocused(false), 140)}
+          />
+          <button
+            type="button"
+            className="search-kbd"
+            onClick={onOpenPalette}
+            title="Open Command Palette (Cmd+K)"
+          >
+            ⌘K
+          </button>
+        </form>
+
+        {focused && suggestions.length > 0 && (
+          <div className="suggestions-dropdown">
+            {suggestions.map((s) => (
+              <button
+                key={s}
+                type="button"
+                className="suggestion-item"
+                onMouseDown={() => submitSearch(s)}
+              >
+                <Search size={13} className="search-icon" />
+                <span>{s}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="topbar-actions">
@@ -79,7 +144,7 @@ export function TopBar({
           aria-label="About & Build Info"
         >
           <Info size={18} />
-          <span className="topbar-ver">{appInfo ? `v${appInfo.version}` : "v0.2.0"}</span>
+          <span className="topbar-ver">{appInfo ? `v${appInfo.version}` : "v1.0.0"}</span>
         </button>
       </div>
     </header>
