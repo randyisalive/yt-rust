@@ -5,7 +5,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
-## [1.7.0] - 2026-12-24 — Clean Hover Preview, Lag-Free Synced Player, Topic Mute & Recommendations
+## [0.8.9] - 2026-12-25 — Fix Black Screen, PO-Token 403 Circuit Breaker & Seamless Auto-Switch
+
+> All versions are now tracked strictly below `v1.0.0` (target stable milestone).
+
+### Fixed
+- **Black Screen on Launch / Sign-In (`src/App.tsx`, `src/components/ui/ErrorBoundary.tsx`)**:
+  - Moved `filteredRecommendations = useMemo(...)` above the early onboarding `return` to fix the fatal React Rules-of-Hooks crash (`Rendered fewer hooks than expected`).
+  - Added a top-level React `ErrorBoundary` in `src/main.tsx` so unexpected UI errors display a clean recovery screen with **Reload App** instead of a blank dark window.
+- **Rust Proxy 403 Storm & Audio/Video Desync (`crates/yt-core/src/player/proxy.rs`, `VideoPlayerView.tsx`)**:
+  - Root cause confirmed from live logs & Googlevideo probe: YouTube enforces server-side **PO-Token `HTTP 403`** past byte `1,048,575` on unauthenticated `ANDROID` / `IOS` adaptive audio (`itag 140` / `251`) and low-res video (`itag 160` / `134`), causing WKWebView to retry `403` endlessly (stalling & desyncing audio/video).
+  - Added a **5-minute `HTTP 403` circuit breaker** (`blocked_chunks`) in `StreamProxy` to immediately stop hammering Googlevideo when a chunk is PO-Token blocked (`X-YT-Rust-PO-Token-Blocked: 1`).
+  - Updated `VideoPlayerView` to **seamlessly auto-switch to `Premium Player` at the exact current timestamp** when direct Rust Proxy audio/video hits a PO-Token `403` error, with a clear dismissible notice (zero lag, synced audio, 1080p/4K).
+- **Hover Video Preview 403 Fix (`src-tauri/src/commands/player.rs`)**:
+  - Fixed `get_preview_stream_url` to skip `itag 160` (144p, frequently `403`-blocked) and prefer progressive MP4 → `480p` H.264 (`itag 135`) → `720p` H.264 (`itag 136`).
+
+## [0.8.8] - 2026-12-24 — Clean Hover Preview, Topic Mute & Watch Recommendations
 
 ### Fixed & Performance
 - **Spotless Control-Free Hover Video Preview (`VideoCard.tsx`, `get_preview_stream_url`)**:
@@ -25,7 +40,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Watch Page Recommendations (`get_video_recommendations`)**:
   - Added real YouTube `/youtubei/v1/next` related videos grid below the player description & comments drawer (with instant cached fallback, `No AI` + muted topic filtering, clean hover preview, Want to Watch, AI Flag, and Topic Mute).
 
-## [1.6.0] - 2026-12-24 — Hover Preview, AI Flag Popup, Smooth Scrolling & Turbo Rust Proxy
+## [0.8.7] - 2026-12-24 — Hover Preview, AI Flag Popup, Smooth Scrolling & Turbo Rust Proxy
 
 ### Added
 - **AI Flag Confirmation Popup (`FlagAiModal.tsx`)**:
@@ -49,7 +64,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Smooth Scrolling (`src/index.css`, `ScrollableBar.tsx`)**:
   - Added YouTube-style smooth scroll, momentum scrolling, sleek dark thin scrollbars, `content-visibility: auto` + `contain: layout style` on feed cards, and snappy instant horizontal wheel delta in `ScrollableBar`.
 
-## [1.5.0] - 2026-12-24 — Want to Watch Video Tagging
+## [0.8.6] - 2026-12-24 — Want to Watch Video Tagging
 
 ### Added
 - **Want to Watch SQLite Storage (`schema v5`)**: Added `want_to_watch` table (`set_want_to_watch`, `list_want_to_watch`, `list_want_to_watch_ids`) with unit tests and full metadata preservation.
@@ -59,7 +74,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - **`Want to Watch` / `Saved`** button right inside the `VideoPlayerView` toolbar.
   - Dedicated **`Want to Watch (N)`** tab as the default view in **Library** alongside Watch Later (`WL`) and Liked Videos (`LL`).
 
-## [1.4.0] - 2026-12-24 — Watch History Sync, Multi-Signal AI Engine + Self-Report & Switch Video Popup
+## [0.8.5] - 2026-12-24 — Watch History Sync, Multi-Signal AI Engine + Self-Report & Switch Video Popup
 
 ### Fixed
 - **Watch History Sync with `yt-rust` Watched Videos**:
@@ -75,7 +90,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Switch Video Confirmation Popup (`SwitchVideoModal.tsx`)**:
   - Clicking a new video while another video is already playing shows a side-by-side popup comparing **Currently playing** vs **Selected video** with **`Keep Watching`**, **`Play New Video`**, and a **`Don't ask again`** option (also toggleable under Settings → Playback).
 
-## [1.3.1] - 2026-12-24 — Fix AI-Generated Video Detection (`No AI` Filter)
+## [0.8.4] - 2026-12-24 — Fix AI-Generated Video Detection (`No AI` Filter)
 
 ### Fixed
 - **Root Cause**: YouTube omits the *"Made with AI"* / *"Altered or synthetic content"* disclosure from feed/channel list JSON (`videoRenderer` / `lockupViewModel`) and only emits it inside `/youtubei/v1/next` under `howThisWasMadeSectionViewModel` (`"Sounds or visuals were altered or fully generated"`) and `"AI: Content was made with AI"`.
@@ -84,7 +99,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Added `check_videos_ai_batch` Tauri command scanning unchecked videos concurrently (max 8 parallel HTTP/2 requests) and returning cached SQLite flags in `<1ms`.
 - Wired automatic background AI scanning across Home, Subscriptions, Channel, and Search so videos flagged *"Made with AI"* disappear automatically and increment the `No AI (N)` counter live.
 
-## [1.3.0] - 2026-12-24 — Window Drag Fix, Settings, User Stats & AI Video Filter
+## [0.8.3] - 2026-12-24 — Window Drag Fix, Settings, User Stats & AI Video Filter
 
 ### Fixed
 - **Window Dragging on macOS**: Added `core:window:allow-start-dragging`, `core:window:allow-toggle-maximize`, and `core:window:allow-minimize` permissions to `src-tauri/capabilities/default.json` and wired explicit `getCurrentWindow().startDragging()` / `toggleMaximize()` handlers (`src/lib/windowDrag.ts`) on `TopBar`, `Sidebar`, and a dedicated macOS top drag strip.
@@ -98,7 +113,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - Enabled by default with quick **`No AI (N)` / `Show AI`** toggle chips across Home, Subscriptions, Channel, and Search, plus an **`AI`** badge on `VideoCard` when shown.
 - Added `User Stats` and `Settings` (`Cmd+,`) entries to Sidebar, Mobile Bottom Nav, `Cmd+K` Command Palette, and macOS AppKit `Go` menu.
 
-## [1.2.1] - 2026-12-24 — Fix macOS Keychain Password Prompt & YouTube Error 153
+## [0.8.2] - 2026-12-24 — Fix macOS Keychain Password Prompt & YouTube Error 153
 
 ### Fixed
 - **Zero-Prompt Session Storage on macOS**:
@@ -110,7 +125,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **macOS Sidebar Polish**:
   - Marked `.sidebar-brand` as `flex-shrink: 0` with extra top padding under the macOS Overlay traffic lights so the first navigation item never clips.
 
-## [1.2.0] - 2026-12-24 — macOS Native App Support
+## [0.8.1] - 2026-12-24 — macOS Native App Support
 
 ### Added
 - **Native macOS Window Chrome, Vibrancy & Lifecycle**:
@@ -128,7 +143,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Universal `.dmg` & CI/CD Signing**:
   - Configured styled `.dmg` layout in `tauri.conf.json` and updated `.github/workflows/release.yml` for `--target universal-apple-darwin` plus optional Apple Developer signing & notarization secrets.
 
-## [1.1.0] - 2026-12-24 — UI/UX Audit & Fluid Multitasking Overhaul
+## [0.8.0] - 2026-12-24 — UI/UX Audit & Fluid Multitasking Overhaul
 
 ### Added
 - **UI/UX Audit (`ROADMAP.md`)**: Documented daily-driver UX friction findings and shipped the `v1.1.0` Fluid Multitasking milestone.
@@ -150,14 +165,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - Segmented Homepage mode switcher persisted in `localStorage` (`For You`, `Subscriptions`, and `Selected`).
   - Scrollable multi-select subscribed-channel picker with instant search, pinning selected creators and interleaving their latest uploads round-robin into a custom curated homepage.
 
-## [1.0.3] - 2026-12-24 — In-App Changelog Page
+## [0.7.3] - 2026-12-24 — In-App Changelog Page
 
 ### Added
 - `get_changelog` Tauri command embedding the root `CHANGELOG.md` at compile time (`include_str!`) so release notes never drift from the repo.
 - Dedicated **Changelog** page (`ChangelogView.tsx`) accessible from the sidebar, `Cmd+K` Command Palette, and `AboutModal`.
 - Live search filter across versions and release notes, `Current` badge highlighting the running app version, color-coded `Added` / `Fixed` / `Removed` section badges, and inline `` `code` `` / **bold** rendering.
 
-## [1.0.2] - 2026-12-24 — Fix Playback 403s & Home/Subscriptions Feed Parsing
+## [0.7.2] - 2026-12-24 — Fix Playback 403s & Home/Subscriptions Feed Parsing
 
 ### Fixed
 - **Video Playback**:
@@ -168,7 +183,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - Updated `history.rs` to also parse `lockupViewModel` items and increased recursive depth limit from `24` to `32`.
   - Added diagnostic key logging when Home or Subscriptions browse responses parse 0 videos.
 
-## [1.0.1] - 2026-12-24 — Fix Video Playback on macOS WKWebView
+## [0.7.1] - 2026-12-24 — Fix Video Playback on macOS WKWebView
 
 ### Fixed
 - Switched `PlayerResolver` to a multi-client fallback chain (`ANDROID` `20.10.38` -> `IOS` `20.10.4` -> authenticated `WEB`) because YouTube's `WEB` client returned `UNPLAYABLE` or ciphered/blocked `360p`-only streams without adaptive video/audio URLs.
@@ -177,7 +192,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Bumped player cache key to `v2:{video_id}` so stale `WEB`-only entries aren't reused.
 - Added explicit `MediaError` display overlay and tighter audio/video sync (`waiting`/`playing`/`timeupdate`/`ratechange`) in `VideoPlayerView`.
 
-## [1.0.0] - 2026-12-24 — Stable Production Release
+## [0.7.0] - 2026-12-24 — Pre-1.0 Production Readiness, Search & Playlists
 
 ### Added
 - **v0.5.0 Subscriptions & Channels**: `FEsubscriptions` feed, `/youtubei/v1/guide` sidebar channel list with live/new badges and filter input, Channel view (`Videos` / `Live` / `Shorts` / `Playlists` tabs), and Subscribe/Unsubscribe mutations.

@@ -3428,6 +3428,17 @@ body,
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
 }
 
+.fallback-info-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: var(--amber-soft);
+  color: #fbbf24;
+  font-size: 12.5px;
+}
+
 /* Ensure native window dragging works cleanly on empty header regions */
 [data-tauri-drag-region] {
   -webkit-app-region: drag;

@@ -1085,28 +1085,6 @@ export function App() {
     }
   }, []);
 
-  if (authReady && !authState.isAuthenticated && !skipOnboarding) {
-    return (
-      <>
-        <OnboardingView
-          appInfo={appInfo}
-          signingIn={signingIn}
-          error={authError}
-          onSignIn={() => void handleSignIn()}
-          onContinuePreview={() => setSkipOnboarding(true)}
-          onOpenAbout={() => setAboutOpen(true)}
-        />
-        <AboutModal
-          open={aboutOpen}
-          onClose={() => setAboutOpen(false)}
-          appInfo={appInfo}
-          dbHealth={dbHealth}
-          cacheStats={cacheStats}
-        />
-      </>
-    );
-  }
-
   const filteredRecommendations = useMemo(() => {
     const base = recommendations.length > 0
       ? recommendations
@@ -1130,6 +1108,28 @@ export function App() {
     prefs.strictAiKeywords,
     mutedTopicStrings,
   ]);
+
+  if (authReady && !authState.isAuthenticated && !skipOnboarding) {
+    return (
+      <>
+        <OnboardingView
+          appInfo={appInfo}
+          signingIn={signingIn}
+          error={authError}
+          onSignIn={() => void handleSignIn()}
+          onContinuePreview={() => setSkipOnboarding(true)}
+          onOpenAbout={() => setAboutOpen(true)}
+        />
+        <AboutModal
+          open={aboutOpen}
+          onClose={() => setAboutOpen(false)}
+          appInfo={appInfo}
+          dbHealth={dbHealth}
+          cacheStats={cacheStats}
+        />
+      </>
+    );
+  }
 
   const hasMiniPlayer = Boolean(activeVideo) && activeSection !== "player";
 

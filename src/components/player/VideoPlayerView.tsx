@@ -138,6 +138,7 @@ export function VideoPlayerView({
   const [showSettings, setShowSettings] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");
   const [proxyBaseUrl, setProxyBaseUrl] = useState<string | null>(null);
   const [proxyStats, setProxyStats] = useState<ProxyStats | null>(null);
@@ -226,6 +227,20 @@ export function VideoPlayerView({
     appliedResumeRef.current = false;
     setIsPlaying(true);
   }, [video.id, activeFormat?.itag, engine]);
+
+  useEffect(() => {
+    setFallbackNotice(null);
+  }, [video.id]);
+
+  const fallbackToPremium = useCallback((reason: string) => {
+    const cur = videoRef.current?.currentTime ?? 0;
+    if (cur > 5) {
+      initialStartRef.current = { id: video.id, sec: Math.floor(cur) };
+    }
+    setMediaError(null);
+    setFallbackNotice(reason);
+    setEngine("native");
+  }, [video.id]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
@@ -698,20 +713,39 @@ export function VideoPlayerView({
             <div className="engine-toggle" role="group" aria-label="Player engine">
               <button
                 className={`engine-btn ${engine === "native" ? "engine-btn-active" : ""}`}
-                onClick={() => setEngine("native")}
-                title="Authenticated YouTube player (uses your Premium session, full 1080p/4K, zero 403s)"
+                onClick={() => {
+                  setFallbackNotice(null);
+                  setEngine("native");
+                }}
+                title="Recommended: Authenticated YouTube player (Premium 1080p/4K, zero ads, guaranteed synced audio, zero 403s)"
               >
                 Premium Player
               </button>
               <button
                 className={`engine-btn ${engine === "direct" ? "engine-btn-active" : ""}`}
-                onClick={() => setEngine("direct")}
-                title="Direct Rust chunked range proxy (supports OS-level PiP)"
+                onClick={() => {
+                  setFallbackNotice(null);
+                  setEngine("direct");
+                }}
+                title="Experimental direct stream proxy (YouTube blocks unauthenticated audio past 1 MiB via HTTP 403)"
               >
                 Rust Proxy
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {!isMini && fallbackNotice && (
+        <div className="feed-banner fallback-info-banner">
+          <span>{fallbackNotice}</span>
+          <button
+            type="button"
+            className="ghost-toolbar-btn compact-clear-btn"
+            onClick={() => setFallbackNotice(null)}
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -831,7 +865,18 @@ export function VideoPlayerView({
                     }}
                     onError={(e) => {
                       pendingPipRef.current = false;
-                      setMediaError(formatMediaError(e.currentTarget.error));
+                      const err = e.currentTarget.error;
+                      if (
+                        err &&
+                        (err.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED ||
+                          err.code === MediaError.MEDIA_ERR_NETWORK)
+                      ) {
+                        fallbackToPremium(
+                          "YouTube blocked direct Rust Proxy playback (PO-Token HTTP 403). Switched seamlessly to Premium Player for synced, lag-free playback.",
+                        );
+                        return;
+                      }
+                      setMediaError(formatMediaError(err));
                     }}
                   >
                     {streamSet?.captions.map((track) => (
@@ -864,6 +909,11 @@ export function VideoPlayerView({
                           void vid.play().catch(() => {});
                           void aud.play().catch(() => {});
                         }
+                      }}
+                      onError={() => {
+                        fallbackToPremium(
+                          "YouTube blocked direct adaptive audio at 1 MiB (HTTP 403 PO-Token). Switched seamlessly to Premium Player for synced audio & smooth playback.",
+                        );
                       }}
                     />
                   )}

@@ -29,16 +29,18 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v0.5.0** | Subscriptions & Channels | Account subscriptions feed, sidebar channels, channel tabs | `[x]` | `v0.5.0` |
 | **v0.6.0** | Watch History & Channel Progress | Account history, per-channel watched filters, two-way watch sync | `[x]` | `v0.6.0` |
 | **v0.7.0** | Search, Playlists & Queue | Instant search, Watch Later / Liked playlists, `Cmd+K` palette | `[x]` | `v0.7.0` |
-| **v0.8.0** | Extreme Speed Optimization | Hover stream prefetch, virtualized grids, strict memory/latency budgets | `[x]` | `v0.8.0` |
-| **v0.9.0** | Updater & Resilience | In-app version updater, changelog viewer, InnerTube client resilience | `[x]` | `v0.9.0` |
-| **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation | `[x]` | `v1.0.0` |
-| **v1.1.0** | UI/UX Audit & Fluid Multitasking | Mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home `For You` / `Selected Subscriptions` modes | `[x]` | `v1.1.0` |
-| **v1.2.0** | macOS Native App Support | Native macOS window chrome, AppKit menus, media keys / Now Playing, `.icns` + Universal `.dmg`, code signing & notarization | `[x]` | `v1.2.0` |
-| **v1.3.0** | Settings, User Stats & AI Filter | Window drag fix, Settings page, YouTube & app usage stats, and AI-generated video filter | `[x]` | `v1.3.0` |
-| **v1.4.0** | Watch Sync, AI Engine & Switch Guard | Watch history sync fix, multi-signal AI engine + user self-report, and Switch Video confirmation popup | `[x]` | `v1.4.0` |
-| **v1.5.0** | Want to Watch Tagging | 1-click bookmark tagging across feeds & player with dedicated Library tab | `[x]` | `v1.5.0` |
-| **v1.6.0** | Hover Preview, AI Modal & Turbo Proxy | AI flag confirmation popup, muted hover video preview, smooth scrolling, Keep-Alive RAM-cached lookahead Rust proxy & player telemetry | `[x]` | `v1.6.0` |
-| **v1.7.0** | Clean Preview, Sync Engine, Topic Mute & Up Next | Control-free native `<video>` hover preview, live TTFB Rust proxy + A/V barrier sync, Don't Recommend Topic filter & Watch recommendations | `[x]` | `v1.7.0` |
+| **v0.8.0** | Speed & UI/UX Multitasking | Hover prefetch, mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home `For You` / `Selected Subscriptions` modes | `[x]` | `v0.8.0` |
+| **v0.8.1** | macOS Native App Support | Native macOS window chrome, AppKit menus, media keys / Now Playing, `.icns` + Universal `.dmg`, code signing & notarization | `[x]` | `v0.8.1` |
+| **v0.8.2** | Keychain & Error 153 Fix | Zero-prompt local session store and localhost `/embed` wrapper eliminating YouTube Error 153 | `[x]` | `v0.8.2` |
+| **v0.8.3** | Settings, User Stats & AI Filter | Window drag fix, Settings page, YouTube & app usage stats, and AI-generated video filter | `[x]` | `v0.8.3` |
+| **v0.8.4** | AI Disclosure Detection Fix | Detect YouTube *"Made with AI"* via `/next` `howThisWasMadeSectionViewModel` with cached batch scan | `[x]` | `v0.8.4` |
+| **v0.8.5** | Watch Sync, AI Engine & Switch Guard | Watch history sync fix, multi-signal AI engine + user self-report, and Switch Video confirmation popup | `[x]` | `v0.8.5` |
+| **v0.8.6** | Want to Watch Tagging | 1-click bookmark tagging across feeds & player with dedicated Library tab | `[x]` | `v0.8.6` |
+| **v0.8.7** | AI Flag Modal, Preview & Proxy Cache | AI flag confirmation popup, muted hover video preview, smooth scrolling, Keep-Alive RAM-cached lookahead Rust proxy & telemetry | `[x]` | `v0.8.7` |
+| **v0.8.8** | Clean Preview, Topic Mute & Up Next | Control-free native `<video>` hover preview, live TTFB Rust proxy + A/V barrier sync, Don't Recommend Topic filter & Watch recommendations | `[x]` | `v0.8.8` |
+| **v0.8.9** | Black Screen & 403 PO-Token Fix | Fix React hook crash + `ErrorBoundary`, HTTP 403 circuit breaker, 480p clean preview, seamless auto-switch to Premium Player | `[x]` | `v0.8.9` |
+| **v0.9.0** | Updater & Resilience | Auto-updater polish, release QA & InnerTube client resilience | `[ ]` | `v0.9.0` |
+| **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation | `[ ]` | `v1.0.0` |
 
 ---
 
@@ -225,29 +227,31 @@ To ensure progress and app versions are always visible in code, Git, and the run
 
 ---
 
-### `v0.9.0` — Auto-Updater, Resilience & Beta Hardening
+### `v0.9.0` — Auto-Updater, Resilience & Beta Hardening (Planned)
 > **Goal**: Seamless version upgrades and self-healing against YouTube InnerTube changes.
 
 - [x] Update checker command (`check_for_updates`) comparing SemVer against latest GitHub Releases + button in `AboutModal`.
 - [x] Dynamic InnerTube client context config (`ClientConfig` struct & SQLite `meta` key/value storage).
 - [x] Offline/degraded network handling (banner + browse cached Subscriptions, Home & Watch History from SQLite WAL).
-- **Exit Criteria**: App cleanly upgrades from `v0.9.0` -> `v0.9.1` in-app and preserves session + cache migrations smoothly.
+- [ ] Final release QA & InnerTube resilience pass.
+- **Exit Criteria**: App cleanly upgrades from `v0.8.9` -> `v0.9.0` -> `v1.0.0` and preserves session + cache migrations smoothly.
 
 ---
 
-### `v1.0.0` — Production Release
+### `v1.0.0` — Production Release (Planned)
 > **Goal**: Polished, signed, cross-platform v1.0 release.
 
 - [x] SQLite schema & `watch_progress` persistence tests passing.
 - [x] GitHub Actions CI/CD matrix (`.github/workflows/release.yml`) triggered on `git tag v*`:
   - Runs `cargo clippy`, `cargo test`, `tsc --noEmit`, and `npm run build`.
   - Builds macOS, Windows, and Linux artifacts via `tauri-apps/tauri-action`.
-- [x] Complete `README.md`, `CHANGELOG.md`, and tagged `v1.0.0` release.
+- [x] Complete `README.md` and `CHANGELOG.md`.
+- [ ] Final `v1.0.0` release sign-off.
 - **Exit Criteria**: Tagged `v1.0.0` release published with one-click installer, 1-click Google login, Premium playback, Subscriptions, and synced Watch History.
 
 ---
 
-### `v1.1.0` — UI/UX Audit & Fluid Multitasking Overhaul
+### `v0.8.0` (formerly `v1.1.0`) — UI/UX Audit & Fluid Multitasking Overhaul
 > **Goal**: Eliminate browsing/playback friction discovered during `v1.0.x` daily-driver audit and deliver seamless multitasking, mobile responsiveness, infinite scrolling, and customizable Homepage curation.
 
 #### UI/UX Audit Findings
@@ -280,7 +284,7 @@ To ensure progress and app versions are always visible in code, Git, and the run
 
 ---
 
-### `v1.2.0` — macOS Native App Support
+### `v0.8.1` (formerly `v1.2.0`) — macOS Native App Support
 > **Goal**: Make `yt-rust` feel and behave like a true first-class macOS application—from AppKit window chrome, menus, and hardware media keys to a signed, notarized Universal `.app` / `.dmg` bundle ready for `/Applications`.
 
 - [x] **Native macOS Window Chrome, Vibrancy & Lifecycle**:

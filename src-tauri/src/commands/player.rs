@@ -74,12 +74,15 @@ pub async fn get_preview_stream_url(
         resolve_and_cache(&state, &video_id).await?
     };
 
-    // Prefer lightest progressive MP4 (itag 18 360p) -> 720p progressive -> <=480p H.264 video-only.
+    // YouTube PO-Token blocks itag 160 (144p) & often 134 (360p) on unauthenticated ANDROID/IOS.
+    // Prefer progressive MP4 -> 480p H.264 (itag 135) -> 720p H.264 (itag 136) -> >=480p H.264.
     let pick = stream_set
         .progressive_formats
         .iter()
         .filter(|f| f.mime_type.starts_with("video/mp4") && (f.height.unwrap_or(0) <= 720))
         .min_by_key(|f| f.height.unwrap_or(9999))
+        .or_else(|| stream_set.video_formats.iter().find(|f| f.itag == 135))
+        .or_else(|| stream_set.video_formats.iter().find(|f| f.itag == 136))
         .or_else(|| {
             stream_set
                 .video_formats
@@ -87,11 +90,16 @@ pub async fn get_preview_stream_url(
                 .filter(|f| {
                     f.mime_type.starts_with("video/mp4")
                         && f.codec.starts_with("avc1")
-                        && f.height.unwrap_or(9999) <= 480
+                        && f.height.unwrap_or(0) >= 480
                 })
-                .min_by_key(|f| f.bitrate)
+                .min_by_key(|f| f.height.unwrap_or(9999))
         })
-        .or_else(|| stream_set.progressive_formats.first());
+        .or_else(|| {
+            stream_set
+                .video_formats
+                .iter()
+                .find(|f| f.mime_type.starts_with("video/mp4"))
+        });
 
     let Some(fmt) = pick else {
         return Ok(None);

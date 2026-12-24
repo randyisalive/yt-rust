@@ -80,6 +80,7 @@ struct ProxyInner {
     http: Client,
     tokens: Arc<Mutex<HashMap<String, RegisteredStream>>>,
     chunk_cache: Cache<ChunkKey, CachedChunk>,
+    blocked_chunks: Cache<ChunkKey, u16>,
     in_flight: Arc<Mutex<HashSet<ChunkKey>>>,
     notify: Arc<Notify>,
     metrics: Arc<ProxyMetrics>,
@@ -176,10 +177,16 @@ impl StreamProxy {
             .time_to_live(Duration::from_secs(600))
             .build();
 
+        let blocked_chunks: Cache<ChunkKey, u16> = Cache::builder()
+            .max_capacity(2048)
+            .time_to_live(Duration::from_secs(300))
+            .build();
+
         let inner = ProxyInner {
             http,
             tokens: Arc::new(Mutex::new(HashMap::new())),
             chunk_cache,
+            blocked_chunks,
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             notify: Arc::new(Notify::new()),
             metrics: Arc::new(ProxyMetrics::new()),
@@ -474,6 +481,22 @@ async fn handle_connection(mut socket: TcpStream, state: ProxyInner) -> std::io:
             chunk_start,
         };
 
+        // Circuit breaker: if Googlevideo already returned 403 (PO-Token wall) for this chunk,
+        // stop hammering the CDN and reply immediately with a marker header.
+        if let Some(status_code) = state.blocked_chunks.get(&chunk_key).await {
+            let msg = "Upstream blocked (PO-Token)";
+            let resp = format!(
+                "HTTP/1.1 {status_code} Forbidden\r\nAccess-Control-Allow-Origin: *\r\nX-YT-Rust-PO-Token-Blocked: 1\r\nContent-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n{msg}",
+                msg.len()
+            );
+            socket.write_all(resp.as_bytes()).await?;
+            let _ = socket.flush().await;
+            if wants_close {
+                break;
+            }
+            continue;
+        }
+
         // Fast path: check RAM cache first (<0.2ms hit with exact sub-range slicing).
         let is_tiny_probe = req_start == 0 && req_end_opt.map(|e| e < 65536).unwrap_or(false);
         if let Some(chunk) = state.chunk_cache.get(&chunk_key).await {
@@ -516,8 +539,13 @@ async fn handle_connection(mut socket: TcpStream, state: ProxyInner) -> std::io:
         let chunk = match fetch_or_get_chunk(&state, &chunk_key, &stream, false).await {
             Ok(c) => c,
             Err((status_code, reason, err_msg)) => {
+                let extra = if status_code == 403 {
+                    "X-YT-Rust-PO-Token-Blocked: 1\r\n"
+                } else {
+                    ""
+                };
                 let header = format!(
-                    "HTTP/1.1 {status_code} {reason}\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n",
+                    "HTTP/1.1 {status_code} {reason}\r\nAccess-Control-Allow-Origin: *\r\n{extra}Content-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n",
                     err_msg.len()
                 );
                 socket.write_all(header.as_bytes()).await?;
@@ -664,7 +692,19 @@ async fn stream_and_cache_chunk(
 
     let mut resp = match req.send().await {
         Ok(r) if r.status().is_success() => r,
-        _ => {
+        Ok(r) => {
+            if r.status().as_u16() == 403 {
+                state.blocked_chunks.insert(key.clone(), 403).await;
+            }
+            if should_cache {
+                if let Ok(mut inflight) = state.in_flight.lock() {
+                    inflight.remove(key);
+                }
+                state.notify.notify_waiters();
+            }
+            return Err(());
+        }
+        Err(_) => {
             if should_cache {
                 if let Ok(mut inflight) = state.in_flight.lock() {
                     inflight.remove(key);
@@ -849,14 +889,20 @@ async fn fetch_or_get_chunk(
 
     let result = fetch_upstream_chunk(&state.http, key, stream).await;
 
-    if let Ok(ref chunk) = result {
-        state.chunk_cache.insert(key.clone(), chunk.clone()).await;
-        if is_prefetch {
-            state
-                .metrics
-                .prefetched_chunks
-                .fetch_add(1, Ordering::Relaxed);
+    match &result {
+        Ok(chunk) => {
+            state.chunk_cache.insert(key.clone(), chunk.clone()).await;
+            if is_prefetch {
+                state
+                    .metrics
+                    .prefetched_chunks
+                    .fetch_add(1, Ordering::Relaxed);
+            }
         }
+        Err((403, _, _)) => {
+            state.blocked_chunks.insert(key.clone(), 403).await;
+        }
+        Err(_) => {}
     }
 
     if let Ok(mut inflight) = state.in_flight.lock() {
@@ -954,7 +1000,7 @@ fn spawn_lookahead_prefetch(
             token: token.to_string(),
             chunk_start: next_start,
         };
-        if state.chunk_cache.contains_key(&next_key) {
+        if state.chunk_cache.contains_key(&next_key) || state.blocked_chunks.contains_key(&next_key) {
             continue;
         }
         let already_in_flight = state
