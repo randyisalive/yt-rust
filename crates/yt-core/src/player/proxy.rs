@@ -72,7 +72,7 @@ impl StreamProxy {
                         let client = http.clone();
                         let map = tokens_bg.clone();
                         tokio::spawn(async move {
-                            if let Err(err) = handle_connection(socket, client, map).await {
+                            if let Err(err) = handle_connection(socket, client, map, port).await {
                                 debug!(error = %err, "Proxy stream closed");
                             }
                         });
@@ -118,10 +118,59 @@ impl StreamProxy {
     }
 }
 
+/// Validates a YouTube video ID strictly to prevent XSS inside the `/embed/<id>` wrapper HTML.
+pub fn is_valid_video_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 20
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn build_embed_html(video_id: &str, start_secs: u64, proxy_port: u16) -> String {
+    let origin = format!("http://127.0.0.1:{proxy_port}");
+    let start_param = if start_secs > 5 {
+        format!("&start={start_secs}")
+    } else {
+        String::new()
+    };
+    let yt_src = format!(
+        "https://www.youtube.com/embed/{video_id}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin={origin}{start_param}"
+    );
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body,iframe{{margin:0;padding:0;width:100%;height:100%;background:#000;border:0;overflow:hidden;}}
+</style>
+</head>
+<body>
+<iframe id="ytp" src="{yt_src}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+<script>
+  window.addEventListener("message", function (e) {{
+    var frame = document.getElementById("ytp");
+    if (!frame || !frame.contentWindow) return;
+    if (e.source === window.parent) {{
+      frame.contentWindow.postMessage(e.data, "https://www.youtube.com");
+    }} else if (e.origin === "https://www.youtube.com" && window.parent) {{
+      window.parent.postMessage(e.data, "*");
+    }}
+  }});
+</script>
+</body>
+</html>"#
+    )
+}
+
 async fn handle_connection(
     mut socket: TcpStream,
     http: Client,
     tokens: Arc<Mutex<HashMap<String, RegisteredStream>>>,
+    proxy_port: u16,
 ) -> std::io::Result<()> {
     let mut buf = vec![0u8; 8192];
     let n = socket.read(&mut buf).await?;
@@ -139,6 +188,35 @@ async fn handle_connection(
     if method == "OPTIONS" {
         let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nConnection: close\r\n\r\n";
         socket.write_all(resp.as_bytes()).await?;
+        let _ = socket.flush().await;
+        return Ok(());
+    }
+
+    // Serve YouTube embed wrapper from http://127.0.0.1:<port>/embed/<id> so WebKit sends a valid
+    // HTTP Referer header instead of stripping `tauri://localhost`, eliminating YouTube Error 153!
+    if let Some(rest) = path.strip_prefix("/embed/") {
+        let (video_id, query) = rest.split_once('?').unwrap_or((rest, ""));
+        if !is_valid_video_id(video_id) {
+            let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 16\r\nConnection: close\r\n\r\nInvalid video ID";
+            socket.write_all(resp.as_bytes()).await?;
+            return Ok(());
+        }
+        let start_secs = query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(k, _)| *k == "start")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        let body = build_embed_html(video_id, start_secs, proxy_port);
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(header.as_bytes()).await?;
+        if method != "HEAD" {
+            socket.write_all(body.as_bytes()).await?;
+        }
         let _ = socket.flush().await;
         return Ok(());
     }
@@ -279,5 +357,14 @@ mod tests {
         assert_eq!(parse_range_header("bytes=0-1344927709"), Some((0, Some(1344927709))));
         assert_eq!(parse_range_header("bytes=1024-"), Some((1024, None)));
         assert_eq!(parse_range_header("items=0-5"), None);
+    }
+
+    #[test]
+    fn validates_video_ids_for_embed_wrapper() {
+        assert!(is_valid_video_id("dQw4w9WgXcQ"));
+        assert!(is_valid_video_id("DP8_I-5DsDc"));
+        assert!(!is_valid_video_id(""));
+        assert!(!is_valid_video_id("abc\" onload=alert(1)"));
+        assert!(!is_valid_video_id("../secret"));
     }
 }

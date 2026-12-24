@@ -51,7 +51,7 @@ export function OnboardingView({
         <div className="onboarding-privacy">
           <div className="privacy-row">
             <Lock size={13} />
-            <span>Credentials stay encrypted in your OS Keychain</span>
+            <span>Session stays private on your device (no password prompts)</span>
           </div>
           <div className="privacy-row">
             <ShieldCheck size={13} />

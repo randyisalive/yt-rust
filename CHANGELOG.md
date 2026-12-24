@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-24 — Fix macOS Keychain Password Prompt & YouTube Error 153
+
+### Fixed
+- **Zero-Prompt Session Storage on macOS**:
+  - Replaced legacy `login` keychain reads with `CachingSessionStore<FileSessionStore>` storing the Google session inside `app_data_dir/session.json` with owner-only `0600` Unix permissions (same security model as Chrome/Firefox/Safari cookie stores). Ad-hoc/unsigned macOS builds and new users no longer get macOS login keychain password prompts across rebuilds or launches.
+  - Added in-memory caching inside `CachingSessionStore` so disk storage is read at most once per launch instead of on every IPC command.
+  - Kept `KeyringSessionStore` exported in `yt-core` for Developer-ID signed releases.
+- **YouTube Embed Error 153 (`Video player configuration error`)**:
+  - Added an XSS-safe `/embed/<video_id>` HTML wrapper route to the local Rust HTTP server (`http://127.0.0.1:<port>/embed/<id>`) that serves YouTube's embed iframe with a valid `http://127.0.0.1:<port>/` `Referer` header and `origin` parameter instead of `tauri://localhost`, eliminating Error 153 in packaged macOS `.app` builds while preserving `postMessage` Mini-Player Play/Pause controls.
+- **macOS Sidebar Polish**:
+  - Marked `.sidebar-brand` as `flex-shrink: 0` with extra top padding under the macOS Overlay traffic lights so the first navigation item never clips.
+
 ## [1.2.0] - 2026-12-24 — macOS Native App Support
 
 ### Added

@@ -9,8 +9,8 @@ use tracing::{info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 use yt_core::{
-    AuthClient, Database, InnerTubeClient, KeyringSessionStore, MemoryCache, PlayerResolver,
-    SessionStore, StreamProxy, ThumbnailCache, WatchtimeSyncClient,
+    AuthClient, CachingSessionStore, Database, FileSessionStore, InnerTubeClient, MemoryCache,
+    PlayerResolver, SessionStore, StreamProxy, ThumbnailCache, WatchtimeSyncClient,
 };
 
 pub struct AppState {
@@ -75,7 +75,9 @@ pub fn run() {
             let watchtime_sync = WatchtimeSyncClient::from_client(shared_http.clone());
             let stream_proxy = tauri::async_runtime::block_on(StreamProxy::start(shared_http))
                 .expect("failed to start localhost stream proxy");
-            let session_store: Arc<dyn SessionStore> = Arc::new(KeyringSessionStore::default());
+            let session_path = data_dir.join("session.json");
+            let session_store: Arc<dyn SessionStore> =
+                Arc::new(CachingSessionStore::new(FileSessionStore::new(session_path)));
 
             // Pre-warm DNS + TLS + HTTP/2 connection to YouTube before the WebView finishes mounting.
             let prewarm_client = innertube.clone();

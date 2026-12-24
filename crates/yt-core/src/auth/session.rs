@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
@@ -11,8 +12,8 @@ use crate::error::{CoreError, Result};
 const KEYRING_SERVICE: &str = "com.ytrust.desktop";
 const KEYRING_ACCOUNT: &str = "google-session-v1";
 
-/// Required YouTube/Google session cookies stored strictly inside the OS Keychain.
-/// Never serialized or sent to the React frontend.
+/// Required YouTube/Google session cookies stored strictly inside the user's local app data
+/// (or native OS Keychain for Developer-ID signed builds). Never exposed to React.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoogleSession {
     pub sapisid: String,
@@ -33,7 +34,6 @@ impl GoogleSession {
             }
         }
 
-        // Google uses SAPISID (and/or __Secure-3PAPISID / __Secure-1PAPISID) for SAPISIDHASH signing.
         let sapisid = cookies
             .get("SAPISID")
             .or_else(|| cookies.get("__Secure-3PAPISID"))
@@ -59,7 +59,6 @@ impl GoogleSession {
         })
     }
 
-    /// Formats the Cookie HTTP header value.
     pub fn cookie_header(&self) -> String {
         self.cookies
             .iter()
@@ -68,7 +67,6 @@ impl GoogleSession {
             .join("; ")
     }
 
-    /// Quick structural check without hitting the network.
     pub fn has_required_tokens(&self) -> bool {
         !self.sapisid.is_empty() && !self.cookies.is_empty()
     }
@@ -80,7 +78,102 @@ pub trait SessionStore: Send + Sync {
     fn clear(&self) -> Result<()>;
 }
 
-/// Native OS Keychain storage (macOS Keychain / Windows Credential Manager / Linux Secret Service).
+/// Owner-only (`0600`) local file session store inside the app data directory.
+/// Matches Chrome/Firefox/Safari's local cookie storage model and avoids macOS login-keychain
+/// password prompts on ad-hoc / unsigned builds and across app rebuilds.
+pub struct FileSessionStore {
+    path: PathBuf,
+}
+
+impl FileSessionStore {
+    pub fn new(path: impl AsRef<Path>) -> Self {
+        Self {
+            path: path.as_ref().to_path_buf(),
+        }
+    }
+}
+
+impl SessionStore for FileSessionStore {
+    fn save(&self, session: &GoogleSession) -> Result<()> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string(session)?;
+        let tmp_path = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp_path, json.as_bytes())?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+
+        std::fs::rename(&tmp_path, &self.path)?;
+        info!(path = %self.path.display(), "Google session saved locally (0600, no keychain prompt)");
+        Ok(())
+    }
+
+    fn load(&self) -> Result<Option<GoogleSession>> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&self.path)?;
+        let session: GoogleSession = serde_json::from_str(&raw)?;
+        Ok(Some(session))
+    }
+
+    fn clear(&self) -> Result<()> {
+        if self.path.exists() {
+            std::fs::remove_file(&self.path)?;
+            info!(path = %self.path.display(), "Google session file removed");
+        }
+        Ok(())
+    }
+}
+
+/// In-memory caching wrapper around any `SessionStore` so the backing store is read
+/// at most once per app launch instead of on every IPC call.
+pub struct CachingSessionStore<S: SessionStore> {
+    inner: S,
+    cache: Mutex<Option<Option<GoogleSession>>>,
+}
+
+impl<S: SessionStore> CachingSessionStore<S> {
+    pub fn new(inner: S) -> Self {
+        Self {
+            inner,
+            cache: Mutex::new(None),
+        }
+    }
+}
+
+impl<S: SessionStore> SessionStore for CachingSessionStore<S> {
+    fn save(&self, session: &GoogleSession) -> Result<()> {
+        self.inner.save(session)?;
+        *self.cache.lock().expect("session cache mutex poisoned") = Some(Some(session.clone()));
+        Ok(())
+    }
+
+    fn load(&self) -> Result<Option<GoogleSession>> {
+        {
+            let guard = self.cache.lock().expect("session cache mutex poisoned");
+            if let Some(cached) = guard.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
+        let loaded = self.inner.load()?;
+        *self.cache.lock().expect("session cache mutex poisoned") = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    fn clear(&self) -> Result<()> {
+        self.inner.clear()?;
+        *self.cache.lock().expect("session cache mutex poisoned") = Some(None);
+        Ok(())
+    }
+}
+
+/// Native OS Keychain storage (best suited for consistently Developer-ID signed releases).
 pub struct KeyringSessionStore {
     service: String,
     account: String,
@@ -190,9 +283,14 @@ mod tests {
     }
 
     #[test]
-    fn in_memory_store_roundtrip() {
-        let store = InMemorySessionStore::default();
+    fn caching_file_store_roundtrip_with_0600_perms() {
+        let tmp = std::env::temp_dir().join(format!(
+            "yt-rust-session-test-{}.json",
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let store = CachingSessionStore::new(FileSessionStore::new(&tmp));
         assert!(store.load().unwrap().is_none());
+
         let session = GoogleSession::from_cookie_pairs(vec![
             ("__Secure-3PAPISID".into(), "sec_sap".into()),
             ("__Secure-3PSID".into(), "sec_sid".into()),
@@ -200,7 +298,16 @@ mod tests {
         .unwrap();
         store.save(&session).unwrap();
         assert!(store.load().unwrap().is_some());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
         store.clear().unwrap();
         assert!(store.load().unwrap().is_none());
+        assert!(!tmp.exists());
     }
 }

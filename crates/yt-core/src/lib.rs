@@ -8,7 +8,8 @@ pub mod player;
 pub mod sync;
 
 pub use auth::{
-    AuthClient, GoogleSession, InMemorySessionStore, KeyringSessionStore, SessionStore,
+    AuthClient, CachingSessionStore, FileSessionStore, GoogleSession, InMemorySessionStore,
+    KeyringSessionStore, SessionStore,
 };
 pub use cache::{CacheStats, Database, DbHealth, MemoryCache, ThumbnailCache, ThumbnailCacheStats};
 pub use config::{is_newer_semver, ClientConfig, UpdateCheckResult};

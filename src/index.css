@@ -79,6 +79,7 @@ body,
   justify-content: space-between;
   gap: 6px;
   padding: 2px 4px 12px;
+  flex-shrink: 0;
 }
 
 .brand-button {
@@ -2646,7 +2647,7 @@ body,
   background: rgba(22, 22, 24, 0.72);
   backdrop-filter: saturate(180%) blur(24px);
   -webkit-backdrop-filter: saturate(180%) blur(24px);
-  padding-top: 38px;
+  padding-top: 40px;
 }
 
 .platform-macos .sidebar-collapsed .sidebar-brand {

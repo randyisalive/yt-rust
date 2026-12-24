@@ -15,7 +15,14 @@ import {
   X,
 } from "lucide-react";
 import type { PlaybackStreamSet, StreamFormat, VideoSummary } from "../../types/app";
-import { onMediaControl, onMenuAction, updateNowPlaying, clearNowPlaying } from "../../lib/ipc";
+import {
+  clearNowPlaying,
+  getProxyBaseUrl,
+  isTauriRuntime,
+  onMediaControl,
+  onMenuAction,
+  updateNowPlaying,
+} from "../../lib/ipc";
 
 interface VideoPlayerViewProps {
   mode: "full" | "mini";
@@ -101,12 +108,28 @@ export function VideoPlayerView({
   const [showSettings, setShowSettings] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");
+  const [proxyBaseUrl, setProxyBaseUrl] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void getProxyBaseUrl().then((url) => {
+      if (url) setProxyBaseUrl(url);
+    });
+  }, []);
+
+  // In Tauri desktop (tauri://localhost), serve the embed wrapper from our local HTTP server
+  // (http://127.0.0.1:<port>/embed/<id>) so WebKit sends a valid HTTP Referer header and avoids
+  // YouTube Error 153 ("Video player configuration error").
   const embedUrl = useMemo(() => {
     const startSec = initialStartRef.current.id === video.id ? initialStartRef.current.sec : 0;
+    if (isTauriRuntime()) {
+      if (!proxyBaseUrl) return null;
+      const startParam = startSec > 5 ? `?start=${Math.floor(startSec)}` : "";
+      return `${proxyBaseUrl}/embed/${encodeURIComponent(video.id)}${startParam}`;
+    }
     const startParam = startSec > 5 ? `&start=${Math.floor(startSec)}` : "";
     return `https://www.youtube.com/embed/${encodeURIComponent(video.id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1${startParam}`;
-  }, [video.id]);
+  }, [video.id, proxyBaseUrl]);
 
   const availableFormats = useMemo<StreamFormat[]>(() => {
     if (!streamSet) return [];
@@ -478,16 +501,20 @@ export function VideoPlayerView({
       <div className={isMini ? "mini-player-shell" : "full-player-stage-wrap"}>
         <div className="player-stage" ref={containerRef}>
           {engine === "native" ? (
-            <iframe
-              key={video.id}
-              ref={iframeRef}
-              className="player-iframe"
-              src={embedUrl}
-              title={title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-              allowFullScreen
-              referrerPolicy="strict-origin-when-cross-origin"
-            />
+            embedUrl ? (
+              <iframe
+                key={embedUrl}
+                ref={iframeRef}
+                className="player-iframe"
+                src={embedUrl}
+                title={title}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                allowFullScreen
+                referrerPolicy="strict-origin-when-cross-origin"
+              />
+            ) : (
+              <div className="player-loading">Starting player…</div>
+            )
           ) : (
             <>
               {loading && !activeFormat && (

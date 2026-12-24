@@ -199,6 +199,10 @@ export async function prefetchVideo(videoId: string): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   return invoke<boolean>("prefetch_video", { videoId }).catch(() => false);
 }
+export async function getProxyBaseUrl(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string>("get_proxy_base_url").catch(() => null);
+}
 
 // Subscriptions & Channels (v0.5.0)
 export async function getSubscriptionsFeed(forceRefresh = false): Promise<FeedResponse> {
