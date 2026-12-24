@@ -18,6 +18,7 @@ import { SettingsView } from "./components/views/SettingsView";
 import { SubscriptionsView } from "./components/views/SubscriptionsView";
 import { UserStatsView } from "./components/views/UserStatsView";
 import {
+  checkVideosAiBatch,
   clearAppCache,
   getAppInfo,
   getAuthState,
@@ -97,6 +98,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const mainScrollRef = useRef<HTMLElement | null>(null);
+  const aiCheckedRef = useRef<Set<string>>(new Set());
   const macNative = isMacDesktop();
 
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
@@ -183,6 +185,70 @@ export function App() {
     setPrefs((prev) => ({ ...prev, hideAiVideos: !prev.hideAiVideos }));
   }, []);
 
+  // Automatically check visible videos against YouTube's /youtubei/v1/next `howThisWasMadeSectionViewModel`
+  // disclosure (cached permanently in SQLite WAL so each video is checked at most once ever).
+  const scanVideosForAi = useCallback((videos: VideoSummary[]) => {
+    const unchecked = videos
+      .map((v) => v.id)
+      .filter((id) => id && !aiCheckedRef.current.has(id))
+      .slice(0, 24);
+    if (unchecked.length === 0) return;
+
+    for (const id of unchecked) {
+      aiCheckedRef.current.add(id);
+    }
+
+    void checkVideosAiBatch(unchecked).then((results) => {
+      if (results.length === 0) return;
+      const flags = new Map(results.map((r) => [r.videoId, r.isAiGenerated]));
+      if (!results.some((r) => r.isAiGenerated)) return;
+
+      const patchList = (list: VideoSummary[]) => {
+        let changed = false;
+        const next = list.map((v) => {
+          const flagged = flags.get(v.id);
+          if (flagged !== undefined && Boolean(v.isAiGenerated) !== flagged) {
+            changed = true;
+            return { ...v, isAiGenerated: flagged };
+          }
+          return v;
+        });
+        return changed ? next : list;
+      };
+
+      setHomeFeed((prev) => {
+        if (!prev) return prev;
+        const next = patchList(prev.videos);
+        return next === prev.videos ? prev : { ...prev, videos: next };
+      });
+      setSubsFeed((prev) => {
+        if (!prev) return prev;
+        const next = patchList(prev.videos);
+        return next === prev.videos ? prev : { ...prev, videos: next };
+      });
+      setChannelPage((prev) => {
+        if (!prev) return prev;
+        const next = patchList(prev.videos);
+        return next === prev.videos ? prev : { ...prev, videos: next };
+      });
+      setSearchFeed((prev) => {
+        if (!prev) return prev;
+        const next = patchList(prev.videos);
+        return next === prev.videos ? prev : { ...prev, videos: next };
+      });
+      setSelectedChannelCache((prev) => {
+        let anyChanged = false;
+        const out: Record<string, VideoSummary[]> = {};
+        for (const [k, arr] of Object.entries(prev)) {
+          const next = patchList(arr);
+          if (next !== arr) anyChanged = true;
+          out[k] = next;
+        }
+        return anyChanged ? out : prev;
+      });
+    });
+  }, []);
+
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_HOME_MODE, JSON.stringify(homeMode));
@@ -232,32 +298,40 @@ export function App() {
     }
   }, []);
 
-  const fetchHome = useCallback(async (forceRefresh = false) => {
-    setFeedLoading(true);
-    setFeedError(null);
-    try {
-      const resp = await getHomeFeed(forceRefresh);
-      setHomeFeed(resp);
-    } catch (err) {
-      setFeedError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setFeedLoading(false);
-    }
-  }, []);
+  const fetchHome = useCallback(
+    async (forceRefresh = false) => {
+      setFeedLoading(true);
+      setFeedError(null);
+      try {
+        const resp = await getHomeFeed(forceRefresh);
+        setHomeFeed(resp);
+        scanVideosForAi(resp.videos);
+      } catch (err) {
+        setFeedError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setFeedLoading(false);
+      }
+    },
+    [scanVideosForAi],
+  );
 
-  const fetchSubscriptions = useCallback(async (forceRefresh = false) => {
-    setSubsLoading(true);
-    try {
-      const [feed, channels] = await Promise.all([
-        getSubscriptionsFeed(forceRefresh),
-        getGuideChannels(forceRefresh),
-      ]);
-      setSubsFeed(feed);
-      setGuideChannels(channels);
-    } finally {
-      setSubsLoading(false);
-    }
-  }, []);
+  const fetchSubscriptions = useCallback(
+    async (forceRefresh = false) => {
+      setSubsLoading(true);
+      try {
+        const [feed, channels] = await Promise.all([
+          getSubscriptionsFeed(forceRefresh),
+          getGuideChannels(forceRefresh),
+        ]);
+        setSubsFeed(feed);
+        setGuideChannels(channels);
+        scanVideosForAi(feed.videos);
+      } finally {
+        setSubsLoading(false);
+      }
+    },
+    [scanVideosForAi],
+  );
 
   const fetchSelectedChannelsFeed = useCallback(
     async (ids: string[], forceRefresh = false) => {
@@ -389,11 +463,12 @@ export function App() {
       try {
         const page = await getChannelPage(channelId, tab);
         setChannelPage(page);
+        scanVideosForAi(page.videos);
       } finally {
         setChannelLoading(false);
       }
     },
-    [activeSection],
+    [activeSection, scanVideosForAi],
   );
 
   const openVideo = useCallback(
@@ -469,10 +544,11 @@ export function App() {
     try {
       const res = await searchYouTube(query, filterParams, null);
       setSearchFeed(res);
+      scanVideosForAi(res.videos);
     } finally {
       setSearchLoading(false);
     }
-  }, []);
+  }, [scanVideosForAi]);
 
   const handleToggleWatched = useCallback(async (video: VideoSummary, watched: boolean) => {
     const progress = await markVideoWatched(
@@ -503,6 +579,7 @@ export function App() {
     setFeedError(null);
     try {
       const next = await loadMoreHomeFeed(homeFeed.continuation);
+      scanVideosForAi(next.videos);
       setHomeFeed((prev) => {
         if (!prev) return next;
         const existing = new Set(prev.videos.map((v) => v.id));
@@ -523,6 +600,7 @@ export function App() {
     setLoadingMoreSubs(true);
     try {
       const next = await loadMoreSubscriptionsFeed(subsFeed.continuation);
+      scanVideosForAi(next.videos);
       setSubsFeed((prev) => {
         if (!prev) return next;
         const existing = new Set(prev.videos.map((v) => v.id));
@@ -545,6 +623,7 @@ export function App() {
         channelPage.tab,
         channelPage.continuation,
       );
+      scanVideosForAi(next.videos);
       setChannelPage((prev) => {
         if (!prev) return next;
         const existing = new Set(prev.videos.map((v) => v.id));
@@ -564,6 +643,7 @@ export function App() {
     setLoadingMoreSearch(true);
     try {
       const next = await searchYouTube(searchQuery, searchFilterParams, searchFeed.continuation);
+      scanVideosForAi(next.videos);
       setSearchFeed((prev) => {
         if (!prev) return next;
         const existing = new Set(prev.videos.map((v) => v.id));

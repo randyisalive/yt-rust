@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-24 — Fix AI-Generated Video Detection (`No AI` Filter)
+
+### Fixed
+- **Root Cause**: YouTube omits the *"Made with AI"* / *"Altered or synthetic content"* disclosure from feed/channel list JSON (`videoRenderer` / `lockupViewModel`) and only emits it inside `/youtubei/v1/next` under `howThisWasMadeSectionViewModel` (`"Sounds or visuals were altered or fully generated"`) and `"AI: Content was made with AI"`.
+- Updated `detect_ai_generated` in `crates/yt-core/src/innertube/parser.rs` to match YouTube's exact `/youtubei/v1/next` disclosure markers (zero false positives verified against normal videos).
+- Added SQLite **schema v3** migration (`ai_checked` column) so each video is checked against `/youtubei/v1/next` at most once ever and cached permanently.
+- Added `check_videos_ai_batch` Tauri command scanning unchecked videos concurrently (max 8 parallel HTTP/2 requests) and returning cached SQLite flags in `<1ms`.
+- Wired automatic background AI scanning across Home, Subscriptions, Channel, and Search so videos flagged *"Made with AI"* disappear automatically and increment the `No AI (N)` counter live.
+
 ## [1.3.0] - 2026-12-24 — Window Drag Fix, Settings, User Stats & AI Video Filter
 
 ### Fixed

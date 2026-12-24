@@ -117,11 +117,15 @@ fn is_live_video(renderer: &Value) -> bool {
     false
 }
 
-/// Detects YouTube's official "Altered or synthetic content" / AI-generated disclosure flags
-/// inside an InnerTube video renderer or lockup view model JSON payload.
-pub fn detect_ai_generated(renderer: &Value) -> bool {
-    let raw = renderer.to_string().to_ascii_lowercase();
-    raw.contains("altered or synthetic content")
+/// Detects YouTube's official "Made with AI" / "Altered or synthetic content" disclosure flags
+/// inside an InnerTube video renderer, lockup view model, or `/youtubei/v1/next` watch payload.
+pub fn detect_ai_generated(node: &Value) -> bool {
+    let raw = node.to_string().to_ascii_lowercase();
+    raw.contains("howthiswasmadesectionviewmodel")
+        || raw.contains("sounds or visuals were altered")
+        || raw.contains("content was made with ai")
+        || raw.contains("ai: content was made with ai")
+        || raw.contains("altered or synthetic content")
         || raw.contains("alteredorssynthetic")
         || raw.contains("alteredorsynthetic")
         || raw.contains("syntheticcontent")
@@ -620,9 +624,18 @@ mod tests {
         });
         assert!(detect_ai_generated(&flagged));
 
+        let next_payload = json!({
+            "howThisWasMadeSectionViewModel": {
+                "sectionTitle": { "content": "How this was made" },
+                "bodyText": { "content": "Sounds or visuals were altered or fully generated. Learn more" }
+            }
+        });
+        assert!(detect_ai_generated(&next_payload));
+
         let normal = json!({
             "videoId": "norm1234567",
-            "title": { "simpleText": "Building a Compiler in Rust" }
+            "title": { "simpleText": "Building a Compiler in Rust" },
+            "keywords": ["chemosynthesis"]
         });
         assert!(!detect_ai_generated(&normal));
     }

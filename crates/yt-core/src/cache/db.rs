@@ -8,7 +8,7 @@ use tracing::info;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -608,12 +608,46 @@ impl Database {
     }
 
     pub fn mark_video_ai_generated(&self, video_id: &str) -> Result<()> {
+        self.set_video_ai_status(video_id, true)
+    }
+
+    /// Persists the definitive AI-disclosure check result for a video (`ai_checked = 1`).
+    pub fn set_video_ai_status(&self, video_id: &str, is_ai: bool) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
-        conn.execute(
-            "UPDATE videos SET is_ai_generated = 1 WHERE id = ?1;",
-            params![video_id],
+        let updated = conn.execute(
+            "UPDATE videos SET is_ai_generated = ?1, ai_checked = 1 WHERE id = ?2;",
+            params![is_ai as i64, video_id],
         )?;
+        if updated == 0 {
+            let now = chrono::Utc::now().timestamp();
+            conn.execute(
+                "INSERT OR IGNORE INTO videos (id, title, is_ai_generated, ai_checked, updated_at)
+                 VALUES (?1, '', ?2, 1, ?3);",
+                params![video_id, is_ai as i64, now],
+            )?;
+        }
         Ok(())
+    }
+
+    /// Returns cached `(video_id -> is_ai_generated)` for all videos already checked in SQLite.
+    pub fn get_cached_ai_statuses(
+        &self,
+        video_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, bool>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut out = std::collections::HashMap::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT is_ai_generated FROM videos WHERE id = ?1 AND ai_checked = 1;",
+        )?;
+        for id in video_ids {
+            if let Some(flag) = stmt
+                .query_row(params![id], |r| r.get::<_, i64>(0))
+                .optional()?
+            {
+                out.insert(id.clone(), flag != 0);
+            }
+        }
+        Ok(out)
     }
 
     pub fn clear_feed_cache(&self) -> Result<()> {
@@ -829,6 +863,7 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             is_short INTEGER NOT NULL DEFAULT 0,
             percent_watched INTEGER NOT NULL DEFAULT 0,
             is_ai_generated INTEGER NOT NULL DEFAULT 0,
+            ai_checked INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL
         );
 
@@ -872,6 +907,22 @@ fn run_migrations(conn: &Connection) -> Result<()> {
     if !has_ai_col {
         conn.execute(
             "ALTER TABLE videos ADD COLUMN is_ai_generated INTEGER NOT NULL DEFAULT 0;",
+            [],
+        )?;
+    }
+
+    // Schema v3 migration: add `ai_checked` so each video is checked against /next at most once.
+    let has_ai_checked_col: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(videos);")?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect::<Vec<_>>();
+        names.iter().any(|n| n == "ai_checked")
+    };
+    if !has_ai_checked_col {
+        conn.execute(
+            "ALTER TABLE videos ADD COLUMN ai_checked INTEGER NOT NULL DEFAULT 0;",
             [],
         )?;
     }

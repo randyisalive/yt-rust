@@ -174,6 +174,42 @@ impl InnerTubeClient {
         Ok(())
     }
 
+    /// Checks YouTube's `/youtubei/v1/next` watch metadata for the official
+    /// `howThisWasMadeSectionViewModel` / "Made with AI" disclosure flag.
+    pub async fn check_video_ai_flag(
+        &self,
+        session: Option<&GoogleSession>,
+        video_id: &str,
+    ) -> Result<bool> {
+        let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/next?prettyPrint=false");
+        let body = json!({
+            "videoId": video_id,
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+
+        let mut req = self.http_client().post(&url).json(&body);
+        if let Some(sess) = session {
+            req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
+        }
+
+        let payload: Value = req
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("AI check next request failed: {e}")))?
+            .json()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Invalid next JSON: {e}")))?;
+
+        Ok(crate::innertube::parser::detect_ai_generated(&payload))
+    }
+
     /// Lazy-loads top-level comments for a video via `/youtubei/v1/next`.
     pub async fn fetch_comments(
         &self,

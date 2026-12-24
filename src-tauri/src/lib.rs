@@ -175,6 +175,7 @@ pub fn run() {
             commands::system::get_user_stats,
             commands::system::record_video_open,
             commands::system::clear_app_cache,
+            commands::system::check_videos_ai_batch,
             commands::system::check_for_updates,
         ]);
 

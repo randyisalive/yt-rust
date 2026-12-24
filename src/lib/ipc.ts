@@ -119,6 +119,15 @@ export async function clearAppCache(): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke<void>("clear_app_cache");
 }
+export async function checkVideosAiBatch(
+  videoIds: string[],
+): Promise<Array<{ videoId: string; isAiGenerated: boolean }>> {
+  if (!isTauriRuntime() || videoIds.length === 0) return [];
+  return invoke<Array<{ videoId: string; isAiGenerated: boolean }>>(
+    "check_videos_ai_batch",
+    { videoIds },
+  ).catch(() => []);
+}
 export async function getChangelog(): Promise<string> {
   if (!isTauriRuntime()) return changelogRaw;
   return invoke<string>("get_changelog");
