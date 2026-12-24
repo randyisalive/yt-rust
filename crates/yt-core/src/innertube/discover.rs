@@ -174,13 +174,17 @@ impl InnerTubeClient {
         Ok(())
     }
 
-    /// Checks YouTube's `/youtubei/v1/next` watch metadata for the official
-    /// `howThisWasMadeSectionViewModel` / "Made with AI" disclosure flag.
-    pub async fn check_video_ai_flag(
+    /// Evaluates YouTube's `/youtubei/v1/next` watch metadata with the full multi-signal AI engine
+    /// (`howThisWasMadeSectionViewModel` + title/description/hashtag/channel-reputation scoring).
+    pub async fn evaluate_video_ai(
         &self,
         session: Option<&GoogleSession>,
         video_id: &str,
-    ) -> Result<bool> {
+        fallback_title: &str,
+        channel_is_flagged: bool,
+        channel_confirmed_ai_count: u64,
+        user_override: Option<i8>,
+    ) -> Result<crate::ai_engine::AiEvaluation> {
         let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/next?prettyPrint=false");
         let body = json!({
             "videoId": video_id,
@@ -207,7 +211,18 @@ impl InnerTubeClient {
             .await
             .map_err(|e| CoreError::Internal(format!("Invalid next JSON: {e}")))?;
 
-        Ok(crate::innertube::parser::detect_ai_generated(&payload))
+        let mut extracted_title = fallback_title.to_string();
+        let mut extracted_desc = String::new();
+        extract_next_title_and_desc(&payload, &mut extracted_title, &mut extracted_desc, 0);
+
+        Ok(crate::ai_engine::evaluate_ai_signals(
+            Some(&payload),
+            &extracted_title,
+            &extracted_desc,
+            channel_is_flagged,
+            channel_confirmed_ai_count,
+            user_override,
+        ))
     }
 
     /// Lazy-loads top-level comments for a video via `/youtubei/v1/next`.
@@ -270,6 +285,41 @@ impl InnerTubeClient {
         let mut comments = Vec::new();
         collect_comments(&comments_payload, &mut comments, 0);
         Ok(comments)
+    }
+}
+
+fn extract_next_title_and_desc(node: &Value, title: &mut String, desc: &mut String, depth: usize) {
+    if depth > 18 || (!title.is_empty() && !desc.is_empty()) {
+        return;
+    }
+    match node {
+        Value::Object(map) => {
+            if let Some(primary) = map.get("videoPrimaryInfoRenderer") {
+                if title.is_empty() {
+                    if let Some(t) = extract_text(primary.get("title")) {
+                        *title = t;
+                    }
+                }
+            }
+            if let Some(secondary) = map.get("videoSecondaryInfoRenderer") {
+                if desc.is_empty() {
+                    if let Some(d) = extract_text(secondary.get("attributedDescription"))
+                        .or_else(|| extract_text(secondary.get("description")))
+                    {
+                        *desc = d;
+                    }
+                }
+            }
+            for v in map.values() {
+                extract_next_title_and_desc(v, title, desc, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                extract_next_title_and_desc(item, title, desc, depth + 1);
+            }
+        }
+        _ => {}
     }
 }
 

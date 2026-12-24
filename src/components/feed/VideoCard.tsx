@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Check, Eye, EyeOff, Radio, Trash2 } from "lucide-react";
+import { Check, Eye, EyeOff, Radio, ShieldAlert, Trash2 } from "lucide-react";
 import { prefetchVideo } from "../../lib/ipc";
 import type { VideoSummary } from "../../types/app";
 
@@ -8,6 +8,7 @@ interface VideoCardProps {
   onSelect?: (video: VideoSummary) => void;
   onOpenChannel?: (channelId: string) => void;
   onToggleWatched?: (video: VideoSummary, watched: boolean) => void;
+  onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
   onRemove?: (video: VideoSummary) => void;
   layout?: "grid" | "list";
 }
@@ -17,6 +18,7 @@ export function VideoCard({
   onSelect,
   onOpenChannel,
   onToggleWatched,
+  onReportAi,
   onRemove,
   layout = "grid",
 }: VideoCardProps) {
@@ -74,8 +76,11 @@ export function VideoCard({
         )}
 
         {video.isAiGenerated && (
-          <span className="video-ai-badge" title="Flagged as AI-generated / synthetic content">
-            AI
+          <span
+            className="video-ai-badge"
+            title={`AI Generated${video.aiScore ? ` (${video.aiScore}%)` : ""}${video.aiReasons ? ` — ${video.aiReasons}` : ""}`}
+          >
+            AI{video.aiScore && video.aiScore < 100 ? ` ${video.aiScore}%` : ""}
           </span>
         )}
 
@@ -147,6 +152,15 @@ export function VideoCard({
               onClick={() => onToggleWatched(video, !isWatched)}
             >
               {isWatched ? <EyeOff size={13} /> : <Eye size={13} />}
+            </button>
+          )}
+          {onReportAi && (
+            <button
+              className={`icon-button-xs ${video.isAiGenerated ? "text-amber" : ""}`}
+              title={video.isAiGenerated ? "Mark as Not AI" : "Report as AI-generated"}
+              onClick={() => onReportAi(video, video.isAiGenerated ? -1 : 1)}
+            >
+              <ShieldAlert size={13} />
             </button>
           )}
           {onRemove && (

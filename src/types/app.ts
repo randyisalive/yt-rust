@@ -69,6 +69,9 @@ export interface VideoSummary {
   isShort: boolean;
   percentWatched: number;
   isAiGenerated?: boolean;
+  aiScore?: number;
+  aiReasons?: string | null;
+  userAiReport?: number;
   updatedAt: number;
 }
 
@@ -250,6 +253,20 @@ export interface ThumbnailCacheStats {
   maxBytes: number;
 }
 
+export interface FlaggedAiChannel {
+  channelId: string;
+  title: string;
+  reportedAt: number;
+}
+
+export interface AiCheckResult {
+  videoId: string;
+  isAiGenerated: boolean;
+  aiScore: number;
+  aiReasons: string | null;
+  userAiReport: number;
+}
+
 export interface UserPreferences {
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
@@ -259,6 +276,7 @@ export interface UserPreferences {
   defaultPlaybackSpeed: number;
   autoResume: boolean;
   minimizeOnNavigate: boolean;
+  confirmBeforeSwitchVideo: boolean;
   startCollapsed: boolean;
   showLatencyPill: boolean;
 }
@@ -272,6 +290,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   defaultPlaybackSpeed: 1,
   autoResume: true,
   minimizeOnNavigate: true,
+  confirmBeforeSwitchVideo: true,
   startCollapsed: false,
   showLatencyPill: true,
 };

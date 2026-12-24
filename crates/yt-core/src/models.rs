@@ -61,6 +61,12 @@ pub struct VideoSummary {
     pub percent_watched: u8,
     #[serde(default)]
     pub is_ai_generated: bool,
+    #[serde(default)]
+    pub ai_score: u8,
+    #[serde(default)]
+    pub ai_reasons: Option<String>,
+    #[serde(default)]
+    pub user_ai_report: i8, // 0 = none, 1 = reported AI, -1 = marked Not AI
     pub updated_at: i64,
 }
 

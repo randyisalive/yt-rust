@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
-import type { HomeFeedMode, UserPreferences } from "../../types/app";
+import { flagChannelAi, listFlaggedAiChannels } from "../../lib/ipc";
+import type { FlaggedAiChannel, HomeFeedMode, UserPreferences } from "../../types/app";
 
 interface SettingsViewProps {
   prefs: UserPreferences;
@@ -23,6 +24,11 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [clearing, setClearing] = useState(false);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
+  const [flaggedChannels, setFlaggedChannels] = useState<FlaggedAiChannel[]>([]);
+
+  useEffect(() => {
+    void listFlaggedAiChannels().then(setFlaggedChannels);
+  }, []);
 
   const handleClear = async () => {
     setClearing(true);
@@ -131,6 +137,30 @@ export function SettingsView({
             <option value="selected_channels">Selected Channels</option>
           </select>
         </div>
+
+        {flaggedChannels.length > 0 && (
+          <div className="settings-row settings-row-col">
+            <div className="settings-label">
+              Flagged AI Channels ({flaggedChannels.length})
+            </div>
+            <div className="flagged-channels-list">
+              {flaggedChannels.map((ch) => (
+                <div key={ch.channelId} className="flagged-channel-item">
+                  <span>{ch.title}</span>
+                  <button
+                    type="button"
+                    className="ghost-toolbar-btn compact-clear-btn"
+                    onClick={() => {
+                      void flagChannelAi(ch.channelId, ch.title, false).then(setFlaggedChannels);
+                    }}
+                  >
+                    Unflag
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Playback */}
@@ -189,6 +219,24 @@ export function SettingsView({
               type="checkbox"
               checked={prefs.autoResume}
               onChange={(e) => onUpdate({ autoResume: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Confirm before switching videos</div>
+            <div className="settings-desc">
+              Shows a popup when you click a new video while another video is already playing,
+              preventing accidental clicks while browsing Home.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.confirmBeforeSwitchVideo}
+              onChange={(e) => onUpdate({ confirmBeforeSwitchVideo: e.target.checked })}
             />
             <span className="toggle-slider" />
           </label>

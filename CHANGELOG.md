@@ -5,6 +5,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-24 — Watch History Sync, Multi-Signal AI Engine + Self-Report & Switch Video Popup
+
+### Fixed
+- **Watch History Sync with `yt-rust` Watched Videos**:
+  - Added real-time playback progress tracking inside **Premium Player (`iframe`)** mode via YouTube IFrame API `infoDelivery` (`currentTime`, `duration`, `playerState`), saving progress on play start, every 10s, on pause, on end, and on close/switch.
+  - Updated `report_watch_progress` to persist full video metadata (`videos` table) so every watched video—including Search & deep-link plays—always renders in Watch History and User Stats.
+  - Updated `get_watch_history` to **always merge** local `watch_progress` videos with YouTube's `FEhistory` (never dropping locally watched videos) and automatically refresh Watch History when navigating to the tab.
+- **Upgraded AI-Generated Detection Engine (`crates/yt-core/src/ai_engine.rs`)**:
+  - Multi-signal weighted scoring engine combining: (1) User self-report overrides (video & channel, highest priority), (2) Official YouTube `howThisWasMadeSectionViewModel` / *"Made with AI"* disclosures, (3) Automatic channel reputation learning (`>= 2` confirmed AI videos), and (4) Title/description/hashtag explicit AI-tool disclosures (ElevenLabs, Runway Gen-3/4, Kling AI, Sora, Veo 2/3, Midjourney, Suno, Udio, etc.).
+  - SQLite **schema v4** migration adding `ai_score`, `ai_reasons`, `user_ai_report`, and `ai_channels`.
+  - Added 1-click **Report AI / Not AI** buttons on every `VideoCard` and in the `VideoPlayerView` toolbar, plus **Flag Channel AI** and a **Flagged AI Channels** manager in Settings.
+
+### Added
+- **Switch Video Confirmation Popup (`SwitchVideoModal.tsx`)**:
+  - Clicking a new video while another video is already playing shows a side-by-side popup comparing **Currently playing** vs **Selected video** with **`Keep Watching`**, **`Play New Video`**, and a **`Don't ask again`** option (also toggleable under Settings → Playback).
+
 ## [1.3.1] - 2026-12-24 — Fix AI-Generated Video Detection (`No AI` Filter)
 
 ### Fixed

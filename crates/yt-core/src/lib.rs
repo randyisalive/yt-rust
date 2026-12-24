@@ -1,3 +1,4 @@
+pub mod ai_engine;
 pub mod auth;
 pub mod cache;
 pub mod config;
@@ -7,13 +8,15 @@ pub mod models;
 pub mod player;
 pub mod sync;
 
+pub use ai_engine::{evaluate_ai_signals, AiEvaluation};
+
 pub use auth::{
     AuthClient, CachingSessionStore, FileSessionStore, GoogleSession, InMemorySessionStore,
     KeyringSessionStore, SessionStore,
 };
 pub use cache::{
-    CacheStats, DailyWatchBucket, Database, DbHealth, MemoryCache, ThumbnailCache,
-    ThumbnailCacheStats, TopChannelStat, UserStats,
+    CacheStats, CachedAiStatus, DailyWatchBucket, Database, DbHealth, FlaggedAiChannel,
+    MemoryCache, ThumbnailCache, ThumbnailCacheStats, TopChannelStat, UserStats,
 };
 pub use config::{is_newer_semver, ClientConfig, UpdateCheckResult};
 pub use error::{CoreError, Result};

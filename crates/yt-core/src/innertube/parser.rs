@@ -198,6 +198,13 @@ pub fn parse_video_renderer(renderer: &Value) -> Option<VideoSummary> {
         is_short,
         percent_watched,
         is_ai_generated,
+        ai_score: if is_ai_generated { 100 } else { 0 },
+        ai_reasons: if is_ai_generated {
+            Some("YouTube 'Made with AI' disclosure".to_string())
+        } else {
+            None
+        },
+        user_ai_report: 0,
         updated_at: Utc::now().timestamp(),
     })
 }
@@ -359,6 +366,13 @@ pub fn parse_lockup_view_model(vm: &Value) -> Option<VideoSummary> {
         is_short: content_type.contains("SHORT"),
         percent_watched,
         is_ai_generated,
+        ai_score: if is_ai_generated { 100 } else { 0 },
+        ai_reasons: if is_ai_generated {
+            Some("YouTube 'Made with AI' disclosure".to_string())
+        } else {
+            None
+        },
+        user_ai_report: 0,
         updated_at: Utc::now().timestamp(),
     })
 }

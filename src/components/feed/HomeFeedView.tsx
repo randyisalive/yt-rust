@@ -39,6 +39,7 @@ interface HomeFeedViewProps {
   onSelectVideo: (video: VideoSummary) => void;
   onOpenChannel: (channelId: string) => void;
   onToggleWatched: (video: VideoSummary, watched: boolean) => void;
+  onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
 }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -75,6 +76,7 @@ export function HomeFeedView({
   onSelectVideo,
   onOpenChannel,
   onToggleWatched,
+  onReportAi,
 }: HomeFeedViewProps) {
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
   const [hideShorts, setHideShorts] = useState(hideShortsDefault);
@@ -376,6 +378,7 @@ export function HomeFeedView({
                 onSelect={onSelectVideo}
                 onOpenChannel={onOpenChannel}
                 onToggleWatched={onToggleWatched}
+                onReportAi={onReportAi}
               />
             ))}
           </div>

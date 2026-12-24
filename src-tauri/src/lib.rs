@@ -176,6 +176,9 @@ pub fn run() {
             commands::system::record_video_open,
             commands::system::clear_app_cache,
             commands::system::check_videos_ai_batch,
+            commands::system::report_video_ai,
+            commands::system::flag_channel_ai,
+            commands::system::list_flagged_ai_channels,
             commands::system::check_for_updates,
         ]);
 

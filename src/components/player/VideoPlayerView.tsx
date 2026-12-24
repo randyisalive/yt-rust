@@ -10,6 +10,8 @@ import {
   PictureInPicture2,
   Play,
   Settings2,
+  ShieldAlert,
+  ShieldCheck,
   ThumbsDown,
   ThumbsUp,
   X,
@@ -39,6 +41,8 @@ interface VideoPlayerViewProps {
   onClose: () => void;
   onOpenChannel?: (channelId: string) => void;
   onReportProgress?: (watchedSeconds: number, durationSeconds: number, isFinal: boolean) => void;
+  onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  onFlagChannelAi?: (channelId: string, title: string, flagged: boolean) => void;
   onRate?: (rating: "LIKE" | "DISLIKE" | "INDIFFERENT") => void;
   onToggleComments?: () => void;
   commentsOpen?: boolean;
@@ -84,6 +88,8 @@ export function VideoPlayerView({
   onClose,
   onOpenChannel,
   onReportProgress,
+  onReportAi,
+  onFlagChannelAi,
   onRate,
   onToggleComments,
   commentsOpen,
@@ -96,6 +102,11 @@ export function VideoPlayerView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const appliedResumeRef = useRef(false);
   const pendingPipRef = useRef(false);
+  const iframeProgressRef = useRef<{ time: number; duration: number; reportedStart: boolean }>({
+    time: 0,
+    duration: 0,
+    reportedStart: false,
+  });
 
   // Lock initial start timestamp per video.id so resumeSeconds updates never reload the iframe!
   const initialStartRef = useRef<{ id: string; sec: number }>({ id: video.id, sec: resumeSeconds });
@@ -266,6 +277,107 @@ export function VideoPlayerView({
       onMinimize();
     }
   }, [engine, activeFormat, enterVideoElementPiP, isMini, onMinimize, sendIframeCommand]);
+
+  // Reset iframe progress ref on video change.
+  useEffect(() => {
+    iframeProgressRef.current = {
+      time: resumeSeconds,
+      duration: streamSet?.details.lengthSeconds ?? video.durationSeconds ?? 0,
+      reportedStart: false,
+    };
+  }, [video.id, resumeSeconds, streamSet?.details.lengthSeconds, video.durationSeconds]);
+
+  // Real-time Watch History sync for Premium Player (`iframe`) via YouTube IFrame postMessage API!
+  useEffect(() => {
+    if (engine !== "native" || !onReportProgress) return;
+
+    const sendListen = () => {
+      iframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: "listening", id: "ytp", channel: "widget" }),
+        "*",
+      );
+      iframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"] }),
+        "*",
+      );
+    };
+
+    const onMessage = (e: MessageEvent) => {
+      if (typeof e.data !== "string") return;
+      let data: { event?: string; info?: { currentTime?: number; duration?: number; playerState?: number } };
+      try {
+        data = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      if (data.event !== "infoDelivery" || !data.info) return;
+
+      const info = data.info;
+      if (typeof info.duration === "number" && info.duration > 0) {
+        iframeProgressRef.current.duration = info.duration;
+      }
+      if (typeof info.currentTime === "number" && info.currentTime >= 0) {
+        iframeProgressRef.current.time = info.currentTime;
+      }
+      if (typeof info.playerState === "number") {
+        const playing = info.playerState === 1;
+        setIsPlaying(playing);
+        // Save immediately when playback begins, pauses, or ends.
+        if (info.playerState === 1 && !iframeProgressRef.current.reportedStart) {
+          iframeProgressRef.current.reportedStart = true;
+          onReportProgress(
+            Math.max(1, Math.floor(iframeProgressRef.current.time)),
+            Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
+            false,
+          );
+        } else if (info.playerState === 2 || info.playerState === 0) {
+          onReportProgress(
+            Math.floor(iframeProgressRef.current.time),
+            Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
+            info.playerState === 0,
+          );
+        }
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    const listenPing = window.setInterval(sendListen, 1200);
+    const progressTimer = window.setInterval(() => {
+      if (iframeProgressRef.current.time > 1) {
+        onReportProgress(
+          Math.floor(iframeProgressRef.current.time),
+          Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
+          false,
+        );
+      }
+    }, 10_000);
+
+    // Record the video in Watch History shortly after opening even if iframe messages are delayed.
+    const initialSave = window.setTimeout(() => {
+      if (!iframeProgressRef.current.reportedStart) {
+        iframeProgressRef.current.reportedStart = true;
+        onReportProgress(
+          Math.max(1, Math.floor(iframeProgressRef.current.time)),
+          Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
+          false,
+        );
+      }
+    }, 3000);
+
+    return () => {
+      window.removeEventListener("message", onMessage);
+      window.clearInterval(listenPing);
+      window.clearInterval(progressTimer);
+      window.clearTimeout(initialSave);
+      if (iframeProgressRef.current.time > 1) {
+        onReportProgress(
+          Math.floor(iframeProgressRef.current.time),
+          Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
+          true,
+        );
+      }
+    };
+  }, [engine, onReportProgress, video.id, video.durationSeconds]);
 
   // Periodic watchtime progress reporting (for Direct mode).
   useEffect(() => {
@@ -738,6 +850,31 @@ export function VideoPlayerView({
                   >
                     <MessageSquare size={14} />
                     <span>Comments</span>
+                  </button>
+                )}
+
+                {onReportAi && (
+                  <button
+                    className={`chip-button ${video.isAiGenerated ? "chip-ai-flagged" : ""}`}
+                    onClick={() => onReportAi(video, video.isAiGenerated ? -1 : 1)}
+                    title={
+                      video.isAiGenerated
+                        ? `Flagged AI${video.aiReasons ? ` (${video.aiReasons})` : ""} — click to mark Not AI`
+                        : "Self-report this video as AI-generated"
+                    }
+                  >
+                    {video.isAiGenerated ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+                    <span>{video.isAiGenerated ? "Not AI" : "Report AI"}</span>
+                  </button>
+                )}
+
+                {onFlagChannelAi && channelId && (
+                  <button
+                    className="chip-button"
+                    onClick={() => onFlagChannelAi(channelId, author, true)}
+                    title="Flag this entire channel as AI-generated so all its videos are hidden"
+                  >
+                    <span>Flag Channel AI</span>
                   </button>
                 )}
 

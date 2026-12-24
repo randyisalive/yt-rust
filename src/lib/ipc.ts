@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import changelogRaw from "../../CHANGELOG.md?raw";
 import type {
+  AiCheckResult,
   AppInfo,
   AuthState,
   CacheStats,
@@ -11,6 +12,7 @@ import type {
   CommentItem,
   DbHealth,
   FeedResponse,
+  FlaggedAiChannel,
   HistoryGroup,
   PlaybackStreamSet,
   RoadmapMilestone,
@@ -120,13 +122,25 @@ export async function clearAppCache(): Promise<void> {
   return invoke<void>("clear_app_cache");
 }
 export async function checkVideosAiBatch(
-  videoIds: string[],
-): Promise<Array<{ videoId: string; isAiGenerated: boolean }>> {
-  if (!isTauriRuntime() || videoIds.length === 0) return [];
-  return invoke<Array<{ videoId: string; isAiGenerated: boolean }>>(
-    "check_videos_ai_batch",
-    { videoIds },
-  ).catch(() => []);
+  items: Array<{ videoId: string; channelId: string | null; title: string }>,
+): Promise<AiCheckResult[]> {
+  if (!isTauriRuntime() || items.length === 0) return [];
+  return invoke<AiCheckResult[]>("check_videos_ai_batch", { items }).catch(() => []);
+}
+export async function reportVideoAi(videoId: string, report: -1 | 0 | 1): Promise<AiCheckResult> {
+  return invoke<AiCheckResult>("report_video_ai", { videoId, report });
+}
+export async function flagChannelAi(
+  channelId: string,
+  title: string,
+  flagged: boolean,
+): Promise<FlaggedAiChannel[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<FlaggedAiChannel[]>("flag_channel_ai", { channelId, title, flagged });
+}
+export async function listFlaggedAiChannels(): Promise<FlaggedAiChannel[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<FlaggedAiChannel[]>("list_flagged_ai_channels").catch(() => []);
 }
 export async function getChangelog(): Promise<string> {
   if (!isTauriRuntime()) return changelogRaw;
@@ -289,6 +303,10 @@ export async function getWatchHistory(forceRefresh = false): Promise<HistoryGrou
 export async function reportWatchProgress(params: {
   videoId: string;
   channelId: string | null;
+  title?: string | null;
+  channelTitle?: string | null;
+  thumbnailUrl?: string | null;
+  durationText?: string | null;
   watchedSeconds: number;
   durationSeconds: number;
   watchtimeUrl: string | null;
@@ -364,4 +382,5 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v1.1.0", title: "UI/UX Audit & Fluid Multitasking", focus: "Mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home For You / Selected Subscriptions", status: "done" },
   { version: "v1.2.0", title: "macOS Native App Support", focus: "Overlay titlebar & vibrancy, AppKit menu bar & tray, Now Playing media keys, icon.icns, deep links & Universal DMG", status: "done" },
   { version: "v1.3.0", title: "Settings, User Stats & AI Filter", focus: "Window drag fix, Settings page, YouTube & app usage stats, and AI-generated video filter", status: "done" },
+  { version: "v1.4.0", title: "Watch Sync, AI Engine & Switch Guard", focus: "IFrame watch history sync, multi-signal AI engine + self-report, and Switch Video popup", status: "done" },
 ];

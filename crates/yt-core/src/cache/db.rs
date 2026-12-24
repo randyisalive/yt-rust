@@ -8,7 +8,24 @@ use tracing::info;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlaggedAiChannel {
+    pub channel_id: String,
+    pub title: String,
+    pub reported_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedAiStatus {
+    pub is_ai_generated: bool,
+    pub ai_score: u8,
+    pub ai_reasons: Option<String>,
+    pub user_ai_report: i8,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -344,7 +361,7 @@ impl Database {
                 v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
                 v.published_text, v.is_live, v.is_short,
                 COALESCE(wp.percent, v.percent_watched) AS merged_percent,
-                v.is_ai_generated,
+                v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report,
                 v.updated_at
              FROM feed_items fi
              INNER JOIN videos v ON v.id = fi.video_id
@@ -370,7 +387,10 @@ impl Database {
                 is_short: row.get::<_, i64>(11)? != 0,
                 percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
                 is_ai_generated: row.get::<_, i64>(13)? != 0,
-                updated_at: row.get(14)?,
+                ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                ai_reasons: row.get(15)?,
+                user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                updated_at: row.get(17)?,
             })
         })?;
 
@@ -469,7 +489,7 @@ impl Database {
                 v.channel_avatar_url, v.title, v.thumbnail_url,
                 COALESCE(v.duration_seconds, wp.duration_seconds), v.duration_text,
                 v.view_count_text, v.published_text, v.is_live, v.is_short,
-                wp.percent, v.is_ai_generated, wp.last_watched_at
+                wp.percent, v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report, wp.last_watched_at
              FROM watch_progress wp
              INNER JOIN videos v ON v.id = wp.video_id
              ORDER BY wp.last_watched_at DESC
@@ -492,7 +512,10 @@ impl Database {
                 is_short: row.get::<_, i64>(11)? != 0,
                 percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
                 is_ai_generated: row.get::<_, i64>(13)? != 0,
-                updated_at: row.get(14)?,
+                ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                ai_reasons: row.get(15)?,
+                user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                updated_at: row.get(17)?,
             })
         })?;
 
@@ -607,47 +630,174 @@ impl Database {
         Ok(next)
     }
 
-    pub fn mark_video_ai_generated(&self, video_id: &str) -> Result<()> {
-        self.set_video_ai_status(video_id, true)
+    pub fn upsert_video_metadata(&self, video: &VideoSummary) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO videos (
+                id, channel_id, channel_title, channel_avatar_url, title,
+                thumbnail_url, duration_seconds, duration_text, view_count_text,
+                published_text, is_live, is_short, percent_watched, is_ai_generated, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT(id) DO UPDATE SET
+                channel_id = COALESCE(excluded.channel_id, videos.channel_id),
+                channel_title = COALESCE(excluded.channel_title, videos.channel_title),
+                channel_avatar_url = COALESCE(excluded.channel_avatar_url, videos.channel_avatar_url),
+                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE videos.title END,
+                thumbnail_url = COALESCE(excluded.thumbnail_url, videos.thumbnail_url),
+                duration_seconds = COALESCE(excluded.duration_seconds, videos.duration_seconds),
+                duration_text = COALESCE(excluded.duration_text, videos.duration_text),
+                view_count_text = COALESCE(excluded.view_count_text, videos.view_count_text),
+                published_text = COALESCE(excluded.published_text, videos.published_text),
+                percent_watched = MAX(videos.percent_watched, excluded.percent_watched),
+                updated_at = excluded.updated_at;",
+            params![
+                video.id,
+                video.channel_id,
+                video.channel_title,
+                video.channel_avatar_url,
+                video.title,
+                video.thumbnail_url,
+                video.duration_seconds.map(|d| d as i64),
+                video.duration_text,
+                video.view_count_text,
+                video.published_text,
+                video.is_live as i64,
+                video.is_short as i64,
+                video.percent_watched as i64,
+                video.is_ai_generated as i64,
+                video.updated_at,
+            ],
+        )?;
+        Ok(())
     }
 
-    /// Persists the definitive AI-disclosure check result for a video (`ai_checked = 1`).
+    pub fn mark_video_ai_generated(&self, video_id: &str) -> Result<()> {
+        self.set_video_ai_eval(video_id, true, 100, Some("YouTube 'Made with AI' disclosure"), 0)
+    }
+
     pub fn set_video_ai_status(&self, video_id: &str, is_ai: bool) -> Result<()> {
+        self.set_video_ai_eval(video_id, is_ai, if is_ai { 100 } else { 0 }, None, 0)
+    }
+
+    pub fn set_video_ai_eval(
+        &self,
+        video_id: &str,
+        is_ai: bool,
+        score: u8,
+        reasons: Option<&str>,
+        user_override: i8,
+    ) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         let updated = conn.execute(
-            "UPDATE videos SET is_ai_generated = ?1, ai_checked = 1 WHERE id = ?2;",
-            params![is_ai as i64, video_id],
+            "UPDATE videos
+             SET is_ai_generated = ?1,
+                 ai_score = ?2,
+                 ai_reasons = ?3,
+                 user_ai_report = CASE WHEN ?4 != 0 THEN ?4 ELSE user_ai_report END,
+                 ai_checked = 1
+             WHERE id = ?5;",
+            params![is_ai as i64, score as i64, reasons, user_override as i64, video_id],
         )?;
         if updated == 0 {
             let now = chrono::Utc::now().timestamp();
             conn.execute(
-                "INSERT OR IGNORE INTO videos (id, title, is_ai_generated, ai_checked, updated_at)
-                 VALUES (?1, '', ?2, 1, ?3);",
-                params![video_id, is_ai as i64, now],
+                "INSERT OR IGNORE INTO videos (id, title, is_ai_generated, ai_score, ai_reasons, user_ai_report, ai_checked, updated_at)
+                 VALUES (?1, '', ?2, ?3, ?4, ?5, 1, ?6);",
+                params![video_id, is_ai as i64, score as i64, reasons, user_override as i64, now],
             )?;
         }
         Ok(())
     }
 
-    /// Returns cached `(video_id -> is_ai_generated)` for all videos already checked in SQLite.
     pub fn get_cached_ai_statuses(
         &self,
         video_ids: &[String],
-    ) -> Result<std::collections::HashMap<String, bool>> {
+    ) -> Result<std::collections::HashMap<String, CachedAiStatus>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         let mut out = std::collections::HashMap::new();
         let mut stmt = conn.prepare_cached(
-            "SELECT is_ai_generated FROM videos WHERE id = ?1 AND ai_checked = 1;",
+            "SELECT is_ai_generated, ai_score, ai_reasons, user_ai_report
+             FROM videos WHERE id = ?1 AND (ai_checked = 1 OR user_ai_report != 0);",
         )?;
         for id in video_ids {
-            if let Some(flag) = stmt
-                .query_row(params![id], |r| r.get::<_, i64>(0))
+            if let Some(status) = stmt
+                .query_row(params![id], |r| {
+                    Ok(CachedAiStatus {
+                        is_ai_generated: r.get::<_, i64>(0)? != 0,
+                        ai_score: r.get::<_, i64>(1)?.clamp(0, 100) as u8,
+                        ai_reasons: r.get(2)?,
+                        user_ai_report: r.get::<_, i64>(3)?.clamp(-1, 1) as i8,
+                    })
+                })
                 .optional()?
             {
-                out.insert(id.clone(), flag != 0);
+                out.insert(id.clone(), status);
             }
         }
         Ok(out)
+    }
+
+    pub fn flag_channel_ai(&self, channel_id: &str, title: &str, flagged: bool) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        if flagged {
+            let now = chrono::Utc::now().timestamp();
+            conn.execute(
+                "INSERT INTO ai_channels (channel_id, title, reported_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(channel_id) DO UPDATE SET title = excluded.title, reported_at = excluded.reported_at;",
+                params![channel_id, title, now],
+            )?;
+            conn.execute(
+                "UPDATE videos SET is_ai_generated = 1, ai_score = 100, ai_reasons = 'Channel flagged as AI by you', ai_checked = 1
+                 WHERE channel_id = ?1 AND user_ai_report != -1;",
+                params![channel_id],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM ai_channels WHERE channel_id = ?1;",
+                params![channel_id],
+            )?;
+            conn.execute(
+                "UPDATE videos SET is_ai_generated = 0, ai_score = 0, ai_reasons = NULL, ai_checked = 0
+                 WHERE channel_id = ?1 AND user_ai_report = 0;",
+                params![channel_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_flagged_ai_channels(&self) -> Result<Vec<FlaggedAiChannel>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT channel_id, title, reported_at FROM ai_channels ORDER BY reported_at DESC;",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(FlaggedAiChannel {
+                channel_id: r.get(0)?,
+                title: r.get(1)?,
+                reported_at: r.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn channel_ai_reputation(&self, channel_id: &str) -> Result<(bool, u64)> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let flagged: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM ai_channels WHERE channel_id = ?1;",
+            params![channel_id],
+            |r| r.get(0),
+        )?;
+        let confirmed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM videos WHERE channel_id = ?1 AND is_ai_generated = 1;",
+            params![channel_id],
+            |r| r.get(0),
+        )?;
+        Ok((flagged > 0, confirmed.max(0) as u64))
     }
 
     pub fn clear_feed_cache(&self) -> Result<()> {
@@ -927,6 +1077,35 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         )?;
     }
 
+    // Schema v4 migration: full AI scoring metadata, user self-report override & ai_channels table.
+    let existing_cols: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA table_info(videos);")?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        cols
+    };
+    if !existing_cols.iter().any(|n| n == "ai_score") {
+        conn.execute("ALTER TABLE videos ADD COLUMN ai_score INTEGER NOT NULL DEFAULT 0;", [])?;
+    }
+    if !existing_cols.iter().any(|n| n == "ai_reasons") {
+        conn.execute("ALTER TABLE videos ADD COLUMN ai_reasons TEXT;", [])?;
+    }
+    if !existing_cols.iter().any(|n| n == "user_ai_report") {
+        conn.execute("ALTER TABLE videos ADD COLUMN user_ai_report INTEGER NOT NULL DEFAULT 0;", [])?;
+    }
+
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS ai_channels (
+            channel_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            reported_at INTEGER NOT NULL
+        );
+        ",
+    )?;
+
     conn.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
@@ -997,6 +1176,9 @@ mod tests {
             is_short: false,
             percent_watched: 10,
             is_ai_generated: false,
+            ai_score: 0,
+            ai_reasons: None,
+            user_ai_report: 0,
             updated_at: 100,
         };
         let v2 = VideoSummary {

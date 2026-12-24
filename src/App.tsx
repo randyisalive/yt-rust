@@ -5,6 +5,7 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { TopBar } from "./components/layout/TopBar";
 import { AboutModal } from "./components/modals/AboutModal";
 import { CommandPalette } from "./components/modals/CommandPalette";
+import { SwitchVideoModal } from "./components/modals/SwitchVideoModal";
 import { OnboardingView } from "./components/onboarding/OnboardingView";
 import { VideoPlayerView } from "./components/player/VideoPlayerView";
 import { ChangelogView } from "./components/views/ChangelogView";
@@ -20,6 +21,7 @@ import { UserStatsView } from "./components/views/UserStatsView";
 import {
   checkVideosAiBatch,
   clearAppCache,
+  flagChannelAi,
   getAppInfo,
   getAuthState,
   getCacheStats,
@@ -44,6 +46,7 @@ import {
   recordVideoOpen,
   refreshAccount,
   removeHistoryItem,
+  reportVideoAi,
   reportWatchProgress,
   resolveVideoPlayer,
   searchYouTube,
@@ -96,6 +99,7 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pendingSwitchVideo, setPendingSwitchVideo] = useState<VideoSummary | null>(null);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const aiCheckedRef = useRef<Set<string>>(new Set());
@@ -189,27 +193,43 @@ export function App() {
   // disclosure (cached permanently in SQLite WAL so each video is checked at most once ever).
   const scanVideosForAi = useCallback((videos: VideoSummary[]) => {
     const unchecked = videos
-      .map((v) => v.id)
-      .filter((id) => id && !aiCheckedRef.current.has(id))
+      .filter((v) => v.id && !aiCheckedRef.current.has(v.id))
       .slice(0, 24);
     if (unchecked.length === 0) return;
 
-    for (const id of unchecked) {
-      aiCheckedRef.current.add(id);
+    for (const v of unchecked) {
+      aiCheckedRef.current.add(v.id);
     }
 
-    void checkVideosAiBatch(unchecked).then((results) => {
+    const items = unchecked.map((v) => ({
+      videoId: v.id,
+      channelId: v.channelId,
+      title: v.title,
+    }));
+
+    void checkVideosAiBatch(items).then((results) => {
       if (results.length === 0) return;
-      const flags = new Map(results.map((r) => [r.videoId, r.isAiGenerated]));
-      if (!results.some((r) => r.isAiGenerated)) return;
+      const flags = new Map(results.map((r) => [r.videoId, r]));
 
       const patchList = (list: VideoSummary[]) => {
         let changed = false;
         const next = list.map((v) => {
-          const flagged = flags.get(v.id);
-          if (flagged !== undefined && Boolean(v.isAiGenerated) !== flagged) {
+          const hit = flags.get(v.id);
+          if (!hit) return v;
+          if (
+            Boolean(v.isAiGenerated) !== hit.isAiGenerated ||
+            (v.aiScore ?? 0) !== hit.aiScore ||
+            (v.aiReasons ?? null) !== hit.aiReasons ||
+            (v.userAiReport ?? 0) !== hit.userAiReport
+          ) {
             changed = true;
-            return { ...v, isAiGenerated: flagged };
+            return {
+              ...v,
+              isAiGenerated: hit.isAiGenerated,
+              aiScore: hit.aiScore,
+              aiReasons: hit.aiReasons,
+              userAiReport: hit.userAiReport,
+            };
           }
           return v;
         });
@@ -247,6 +267,58 @@ export function App() {
         return anyChanged ? out : prev;
       });
     });
+  }, []);
+
+  const handleReportVideoAi = useCallback(async (video: VideoSummary, report: -1 | 0 | 1) => {
+    const res = await reportVideoAi(video.id, report);
+    const patch = (list: VideoSummary[]) =>
+      list.map((v) =>
+        v.id === video.id
+          ? {
+              ...v,
+              isAiGenerated: res.isAiGenerated,
+              aiScore: res.aiScore,
+              aiReasons: res.aiReasons,
+              userAiReport: res.userAiReport,
+            }
+          : v,
+      );
+
+    setHomeFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setSubsFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setChannelPage((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setSearchFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setActiveVideo((prev) =>
+      prev && prev.id === video.id
+        ? {
+            ...prev,
+            isAiGenerated: res.isAiGenerated,
+            aiScore: res.aiScore,
+            aiReasons: res.aiReasons,
+            userAiReport: res.userAiReport,
+          }
+        : prev,
+    );
+  }, []);
+
+  const handleFlagChannelAi = useCallback(async (channelId: string, title: string, flagged: boolean) => {
+    await flagChannelAi(channelId, title, flagged);
+    const patch = (list: VideoSummary[]) =>
+      list.map((v) =>
+        v.channelId === channelId && (v.userAiReport ?? 0) !== -1
+          ? {
+              ...v,
+              isAiGenerated: flagged,
+              aiScore: flagged ? 100 : 0,
+              aiReasons: flagged ? "Channel flagged as AI by you" : null,
+            }
+          : v,
+      );
+
+    setHomeFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setSubsFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setChannelPage((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setSearchFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
   }, []);
 
   useEffect(() => {
@@ -471,7 +543,7 @@ export function App() {
     [activeSection, scanVideosForAi],
   );
 
-  const openVideo = useCallback(
+  const openVideoNow = useCallback(
     async (video: VideoSummary) => {
       if (activeSection !== "player") {
         setPrevSection(activeSection);
@@ -506,6 +578,18 @@ export function App() {
       }
     },
     [activeSection, activeVideo?.id, streamSet, prefs.autoResume],
+  );
+
+  // Guard against accidental clicks while watching another video!
+  const openVideo = useCallback(
+    (video: VideoSummary) => {
+      if (activeVideo && activeVideo.id !== video.id && prefs.confirmBeforeSwitchVideo) {
+        setPendingSwitchVideo(video);
+        return;
+      }
+      void openVideoNow(video);
+    },
+    [activeVideo, prefs.confirmBeforeSwitchVideo, openVideoNow],
   );
 
   const closePlayer = useCallback(() => {
@@ -722,7 +806,7 @@ export function App() {
     (section: NavSection) => {
       navigate(section);
       if (section === "subscriptions" && !subsFeed) void fetchSubscriptions(false);
-      if (section === "history" && historyGroups.length === 0) void fetchHistory(false);
+      if (section === "history") void fetchHistory(false);
       if (section === "library" && !libraryFeed) void fetchLibrary(activePlaylist);
     },
     [
@@ -937,15 +1021,32 @@ export function App() {
               onClose={closePlayer}
               onOpenChannel={(id) => void openChannel(id)}
               onReportProgress={(watched, duration, isFinal) => {
+                const pct = duration > 0 ? Math.min(100, Math.round((watched / duration) * 100)) : 0;
+                const patchPct = (list: VideoSummary[]) =>
+                  list.map((v) =>
+                    v.id === activeVideo.id
+                      ? { ...v, percentWatched: Math.max(v.percentWatched, pct) }
+                      : v,
+                  );
+                setHomeFeed((prev) => (prev ? { ...prev, videos: patchPct(prev.videos) } : prev));
+                setSubsFeed((prev) => (prev ? { ...prev, videos: patchPct(prev.videos) } : prev));
+                setChannelPage((prev) => (prev ? { ...prev, videos: patchPct(prev.videos) } : prev));
+
                 void reportWatchProgress({
                   videoId: activeVideo.id,
-                  channelId: activeVideo.channelId,
+                  channelId: streamSet?.details.channelId ?? activeVideo.channelId,
+                  title: streamSet?.details.title ?? activeVideo.title,
+                  channelTitle: streamSet?.details.author ?? activeVideo.channelTitle,
+                  thumbnailUrl: streamSet?.details.thumbnailUrl ?? activeVideo.thumbnailUrl,
+                  durationText: activeVideo.durationText,
                   watchedSeconds: watched,
                   durationSeconds: duration,
                   watchtimeUrl: streamSet?.tracking.watchtimeUrl ?? null,
                   isFinal,
                 });
               }}
+              onReportAi={(v, r) => void handleReportVideoAi(v, r)}
+              onFlagChannelAi={(cid, t, f) => void handleFlagChannelAi(cid, t, f)}
               onRate={(rating) => void rateVideo(activeVideo.id, rating)}
               commentsOpen={commentsOpen}
               onToggleComments={() => {
@@ -1029,6 +1130,7 @@ export function App() {
               onSelectVideo={(v) => void openVideo(v)}
               onOpenChannel={(id) => void openChannel(id)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+              onReportAi={(v, r) => void handleReportVideoAi(v, r)}
             />
           )}
 
@@ -1045,6 +1147,7 @@ export function App() {
               onSelectVideo={(v) => void openVideo(v)}
               onOpenChannel={(id) => void openChannel(id)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+              onReportAi={(v, r) => void handleReportVideoAi(v, r)}
             />
           )}
 
@@ -1072,6 +1175,7 @@ export function App() {
               }}
               onSelectVideo={(v) => void openVideo(v)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+              onReportAi={(v, r) => void handleReportVideoAi(v, r)}
             />
           )}
 
@@ -1119,6 +1223,7 @@ export function App() {
               onLoadMore={() => void handleLoadMoreSearch()}
               onSelectVideo={(v) => void openVideo(v)}
               onOpenChannel={(id) => void openChannel(id)}
+              onReportAi={(v, r) => void handleReportVideoAi(v, r)}
             />
           )}
 
@@ -1180,6 +1285,22 @@ export function App() {
         onNavigate={handleSelectSection}
         onSearch={(q) => void runSearch(q)}
         onOpenChannel={(id) => void openChannel(id)}
+      />
+
+      <SwitchVideoModal
+        currentVideo={pendingSwitchVideo ? activeVideo : null}
+        nextVideo={pendingSwitchVideo}
+        onCancel={() => setPendingSwitchVideo(null)}
+        onConfirm={(dontAskAgain) => {
+          const target = pendingSwitchVideo;
+          setPendingSwitchVideo(null);
+          if (dontAskAgain) {
+            updatePrefs({ confirmBeforeSwitchVideo: false });
+          }
+          if (target) {
+            void openVideoNow(target);
+          }
+        }}
       />
     </div>
   );
