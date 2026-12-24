@@ -48,6 +48,11 @@ const SECTION_DESCRIPTIONS: Record<NavSection, { title: string; subtitle: string
     subtitle: "Authenticated Premium streams served via localhost Rust range proxy.",
     eta: "Shipped in v0.4.0",
   },
+  changelog: {
+    title: "Changelog",
+    subtitle: "Full release notes embedded directly from CHANGELOG.md.",
+    eta: "Shipped in v1.0.3",
+  },
   system: {
     title: "System Telemetry & Roadmap",
     subtitle: "Live IPC round-trip latency, L1 moka / L2 SQLite WAL cache health, and v1.0.0 milestone progress.",

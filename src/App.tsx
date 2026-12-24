@@ -7,6 +7,7 @@ import { CommandPalette } from "./components/modals/CommandPalette";
 import { OnboardingView } from "./components/onboarding/OnboardingView";
 import { VideoPlayerView } from "./components/player/VideoPlayerView";
 import { ChannelView } from "./components/views/ChannelView";
+import { ChangelogView } from "./components/views/ChangelogView";
 import { FoundationHome } from "./components/views/FoundationHome";
 import { HistoryView } from "./components/views/HistoryView";
 import { LibraryView } from "./components/views/LibraryView";
@@ -593,6 +594,8 @@ export function App() {
             />
           )}
 
+          {activeSection === "changelog" && <ChangelogView appInfo={appInfo} />}
+
           {activeSection === "system" && (
             <FoundationHome
               activeSection="system"
@@ -613,6 +616,7 @@ export function App() {
         appInfo={appInfo}
         dbHealth={dbHealth}
         cacheStats={cacheStats}
+        onOpenChangelog={() => handleSelectSection("changelog")}
       />
 
       <CommandPalette

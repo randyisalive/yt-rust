@@ -114,6 +114,7 @@ pub fn run() {
             commands::app::get_app_info,
             commands::app::get_db_health,
             commands::app::get_cache_stats,
+            commands::app::get_changelog,
             commands::auth::get_auth_state,
             commands::auth::start_google_sign_in,
             commands::auth::refresh_account,

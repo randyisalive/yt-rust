@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import changelogRaw from "../../CHANGELOG.md?raw";
 import type {
   AppInfo,
   AuthState,
@@ -79,6 +80,10 @@ export async function getDbHealth(): Promise<DbHealth> {
 export async function getCacheStats(): Promise<CacheStats> {
   if (!isTauriRuntime()) return PREVIEW_CACHE_STATS;
   return invoke<CacheStats>("get_cache_stats");
+}
+export async function getChangelog(): Promise<string> {
+  if (!isTauriRuntime()) return changelogRaw;
+  return invoke<string>("get_changelog");
 }
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {

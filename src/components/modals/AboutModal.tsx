@@ -9,9 +9,17 @@ interface AboutModalProps {
   appInfo: AppInfo | null;
   dbHealth: DbHealth | null;
   cacheStats: CacheStats | null;
+  onOpenChangelog?: () => void;
 }
 
-export function AboutModal({ open, onClose, appInfo, dbHealth, cacheStats }: AboutModalProps) {
+export function AboutModal({
+  open,
+  onClose,
+  appInfo,
+  dbHealth,
+  cacheStats,
+  onOpenChangelog,
+}: AboutModalProps) {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
 
@@ -54,6 +62,17 @@ export function AboutModal({ open, onClose, appInfo, dbHealth, cacheStats }: Abo
               <RefreshCw size={13} className={checkingUpdate ? "spin" : ""} />
               <span>{checkingUpdate ? "Checking..." : "Check for Updates"}</span>
             </button>
+            {onOpenChangelog && (
+              <button
+                className="ghost-toolbar-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenChangelog();
+                }}
+              >
+                View Changelog
+              </button>
+            )}
             {updateInfo && (
               <span className="muted-text">
                 {updateInfo.hasUpdate

@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-24 — In-App Changelog Page
+
+### Added
+- `get_changelog` Tauri command embedding the root `CHANGELOG.md` at compile time (`include_str!`) so release notes never drift from the repo.
+- Dedicated **Changelog** page (`ChangelogView.tsx`) accessible from the sidebar, `Cmd+K` Command Palette, and `AboutModal`.
+- Live search filter across versions and release notes, `Current` badge highlighting the running app version, color-coded `Added` / `Fixed` / `Removed` section badges, and inline `` `code` `` / **bold** rendering.
+
 ## [1.0.2] - 2026-12-24 — Fix Playback 403s & Home/Subscriptions Feed Parsing
 
 ### Fixed

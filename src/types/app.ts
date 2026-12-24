@@ -200,6 +200,7 @@ export type NavSection =
   | "search"
   | "channel"
   | "player"
+  | "changelog"
   | "system";
 
 export type MilestoneStatus = "done" | "in_progress" | "planned";

@@ -38,3 +38,8 @@ pub fn get_db_health(state: State<'_, AppState>) -> Result<DbHealth, String> {
 pub async fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
     Ok(state.cache.stats().await)
 }
+
+#[tauri::command]
+pub fn get_changelog() -> String {
+    include_str!("../../../CHANGELOG.md").to_string()
+}

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Activity,
+  FileText,
   History,
   Home,
   Library,
@@ -27,6 +28,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
   { id: "subscriptions", label: "Subscriptions", icon: TvMinimalPlay },
   { id: "history", label: "History", icon: History },
   { id: "library", label: "Library", icon: Library },
+  { id: "changelog", label: "Changelog", icon: FileText },
   { id: "system", label: "Roadmap & Status", icon: Activity },
 ];
 
