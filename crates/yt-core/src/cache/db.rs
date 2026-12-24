@@ -8,7 +8,15 @@ use tracing::info;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MutedTopic {
+    pub topic: String,
+    pub source_video_id: Option<String>,
+    pub created_at: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -879,6 +887,53 @@ impl Database {
         Ok(out)
     }
 
+    pub fn add_muted_topic(&self, topic: &str, source_video_id: Option<&str>) -> Result<()> {
+        let normalized = topic.trim().to_lowercase();
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO muted_topics (topic, source_video_id, created_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(topic) DO UPDATE SET
+                source_video_id = COALESCE(excluded.source_video_id, muted_topics.source_video_id),
+                created_at = excluded.created_at;",
+            params![normalized, source_video_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_muted_topic(&self, topic: &str) -> Result<()> {
+        let normalized = topic.trim().to_lowercase();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "DELETE FROM muted_topics WHERE topic = ?1;",
+            params![normalized],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_muted_topics(&self) -> Result<Vec<MutedTopic>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT topic, source_video_id, created_at FROM muted_topics ORDER BY created_at DESC;",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(MutedTopic {
+                topic: row.get(0)?,
+                source_video_id: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn clear_feed_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         conn.execute_batch(
@@ -1188,6 +1243,13 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             added_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_want_to_watch_added ON want_to_watch(added_at DESC);
+
+        CREATE TABLE IF NOT EXISTS muted_topics (
+            topic TEXT PRIMARY KEY,
+            source_video_id TEXT,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_muted_topics_created ON muted_topics(created_at DESC);
         ",
     )?;
 
@@ -1333,5 +1395,20 @@ mod tests {
         db.set_want_to_watch(&sample, false).expect("untag");
         assert!(db.list_want_to_watch_ids().unwrap().is_empty());
         assert!(db.list_want_to_watch(50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn manages_muted_topics() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        db.add_muted_topic("  Drama Podcast  ", Some("vid99"))
+            .expect("add topic");
+        let list = db.list_muted_topics().expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].topic, "drama podcast");
+        assert_eq!(list[0].source_video_id.as_deref(), Some("vid99"));
+
+        db.remove_muted_topic("DRAMA PODCAST")
+            .expect("remove topic");
+        assert!(db.list_muted_topics().expect("list after").is_empty());
     }
 }

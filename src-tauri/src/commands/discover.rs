@@ -139,3 +139,63 @@ pub fn get_want_to_watch_ids(state: State<'_, AppState>) -> Result<Vec<String>, 
         .list_want_to_watch_ids()
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub async fn get_video_recommendations(
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<Vec<yt_core::VideoSummary>, String> {
+    let session = state.session_store.load().ok().flatten();
+    let mut videos = state
+        .innertube
+        .fetch_recommendations(session.as_ref(), &video_id)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Overlay local watch progress & cached AI flags immediately.
+    let ids: Vec<String> = videos.iter().map(|v| v.id.clone()).collect();
+    if let Ok(ai_map) = state.db.get_cached_ai_statuses(&ids) {
+        for v in &mut videos {
+            if let Some(s) = ai_map.get(&v.id) {
+                v.is_ai_generated = s.is_ai_generated;
+                v.ai_score = s.ai_score;
+                v.ai_reasons = s.ai_reasons.clone();
+                v.user_ai_report = s.user_ai_report;
+            }
+            if let Ok(Some(p)) = state.db.get_watch_progress(&v.id) {
+                v.percent_watched = v.percent_watched.max(p.percent);
+            }
+        }
+    }
+    Ok(videos)
+}
+
+#[tauri::command]
+pub fn add_muted_topic(
+    state: State<'_, AppState>,
+    topic: String,
+    source_video_id: Option<String>,
+) -> Result<Vec<yt_core::MutedTopic>, String> {
+    state
+        .db
+        .add_muted_topic(&topic, source_video_id.as_deref())
+        .map_err(|e| e.to_string())?;
+    state.db.list_muted_topics().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn remove_muted_topic(
+    state: State<'_, AppState>,
+    topic: String,
+) -> Result<Vec<yt_core::MutedTopic>, String> {
+    state
+        .db
+        .remove_muted_topic(&topic)
+        .map_err(|e| e.to_string())?;
+    state.db.list_muted_topics().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_muted_topics(state: State<'_, AppState>) -> Result<Vec<yt_core::MutedTopic>, String> {
+    state.db.list_muted_topics().map_err(|e| e.to_string())
+}

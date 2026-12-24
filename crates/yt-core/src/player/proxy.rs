@@ -15,11 +15,11 @@ use tracing::{debug, info, warn};
 /// allowing sub-range slicing, instant seeks, and lookahead prefetching from RAM.
 const CHUNK_SIZE_BYTES: u64 = 1024 * 1024;
 
-/// Number of sequential 1 MiB chunks prefetched ahead in the background while streaming.
-const LOOKAHEAD_CHUNKS: u64 = 3;
+/// Number of sequential 1 MiB chunks prefetched ahead during active streaming playback.
+const LOOKAHEAD_CHUNKS: u64 = 2;
 
-/// Maximum RAM budget for the in-memory media chunk cache (96 MiB).
-const MAX_CACHE_BYTES: u64 = 96 * 1024 * 1024;
+/// Maximum RAM budget for the in-memory media chunk cache (128 MiB).
+const MAX_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Max request header size read from localhost WebView connections.
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -474,7 +474,45 @@ async fn handle_connection(mut socket: TcpStream, state: ProxyInner) -> std::io:
             chunk_start,
         };
 
-        // Fetch aligned 1 MiB chunk from RAM cache (or coalesced upstream fetch).
+        // Fast path: check RAM cache first (<0.2ms hit with exact sub-range slicing).
+        let is_tiny_probe = req_start == 0 && req_end_opt.map(|e| e < 65536).unwrap_or(false);
+        if let Some(chunk) = state.chunk_cache.get(&chunk_key).await {
+            state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+            if method == "GET" && !is_tiny_probe {
+                spawn_lookahead_prefetch(&state, token, &stream, chunk.start, chunk.total_length);
+            }
+            if !write_sliced_chunk(&mut socket, &state, method, raw_range.is_some(), req_start, req_end_opt, &chunk, &stream, conn_hdr).await? {
+                break;
+            }
+            if wants_close {
+                break;
+            }
+            continue;
+        }
+
+        // Foreground live-stream path: stream bytes straight from Googlevideo to WKWebView as
+        // each network packet arrives (dramatically lower TTFB & zero chunk-wait lag!), while
+        // accumulating into RAM cache for instant seeks/replays.
+        if method == "GET" && !is_tiny_probe {
+            match stream_and_cache_chunk(&mut socket, &state, &chunk_key, &stream, req_start, req_end_opt, raw_range.is_some(), conn_hdr).await {
+                Ok(Some(total_len)) => {
+                    spawn_lookahead_prefetch(&state, token, &stream, chunk_start, total_len);
+                    if wants_close {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(None) => {
+                    // Connection closed by client or upstream already written.
+                    break;
+                }
+                Err(_) => {
+                    // Fall through to coalesced cached fetch (handles in-flight contention).
+                }
+            }
+        }
+
+        // Coalesced fetch fallback (used for HEAD, tiny probes, or contended chunks).
         let chunk = match fetch_or_get_chunk(&state, &chunk_key, &stream, false).await {
             Ok(c) => c,
             Err((status_code, reason, err_msg)) => {
@@ -494,77 +532,270 @@ async fn handle_connection(mut socket: TcpStream, state: ProxyInner) -> std::io:
             }
         };
 
-        // Schedule background lookahead prefetching for the next sequential chunks!
-        if method == "GET" {
+        if method == "GET" && !is_tiny_probe {
             spawn_lookahead_prefetch(&state, token, &stream, chunk.start, chunk.total_length);
         }
 
-        // Slice the exact requested sub-range out of the 1 MiB cached chunk.
-        let chunk_len = chunk.data.len() as u64;
-        if chunk_len == 0 || req_start < chunk.start || req_start >= chunk.start + chunk_len {
-            let total_str = chunk
-                .total_length
-                .map(|t| t.to_string())
-                .unwrap_or_else(|| "*".to_string());
-            let resp = format!(
-                "HTTP/1.1 416 Range Not Satisfiable\r\nAccess-Control-Allow-Origin: *\r\nContent-Range: bytes */{total_str}\r\nContent-Length: 0\r\nConnection: {conn_hdr}\r\n\r\n"
-            );
-            socket.write_all(resp.as_bytes()).await?;
-            let _ = socket.flush().await;
-            if wants_close {
-                break;
-            }
-            continue;
+        if !write_sliced_chunk(&mut socket, &state, method, raw_range.is_some(), req_start, req_end_opt, &chunk, &stream, conn_hdr).await? {
+            break;
         }
-
-        let rel_start = (req_start - chunk.start) as usize;
-        let max_slice_end = chunk.start + chunk_len - 1;
-        let slice_end = req_end_opt.unwrap_or(max_slice_end).min(max_slice_end);
-        let rel_end = (slice_end - chunk.start) as usize + 1;
-        let payload = &chunk.data[rel_start..rel_end];
-
-        let total_str = chunk
-            .total_length
-            .or(stream.content_length)
-            .map(|t| t.to_string())
-            .unwrap_or_else(|| "*".to_string());
-
-        let status_line = if raw_range.is_some() {
-            "HTTP/1.1 206 Partial Content"
-        } else {
-            "HTTP/1.1 200 OK"
-        };
-
-        let header_out = format!(
-            "{status_line}\r\n\
-             Access-Control-Allow-Origin: *\r\n\
-             Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n\
-             Accept-Ranges: bytes\r\n\
-             Content-Type: {}\r\n\
-             Content-Length: {}\r\n\
-             Content-Range: bytes {req_start}-{slice_end}/{total_str}\r\n\
-             Cache-Control: private, max-age=300\r\n\
-             Connection: {conn_hdr}\r\n\r\n",
-            chunk.content_type,
-            payload.len(),
-        );
-
-        socket.write_all(header_out.as_bytes()).await?;
-        if method != "HEAD" {
-            socket.write_all(payload).await?;
-            state
-                .metrics
-                .bytes_served
-                .fetch_add(payload.len() as u64, Ordering::Relaxed);
-        }
-        let _ = socket.flush().await;
-
         if wants_close {
             break;
         }
     }
 
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_sliced_chunk(
+    socket: &mut TcpStream,
+    state: &ProxyInner,
+    method: &str,
+    has_range: bool,
+    req_start: u64,
+    req_end_opt: Option<u64>,
+    chunk: &CachedChunk,
+    stream: &RegisteredStream,
+    conn_hdr: &str,
+) -> std::io::Result<bool> {
+    let chunk_len = chunk.data.len() as u64;
+    if chunk_len == 0 || req_start < chunk.start || req_start >= chunk.start + chunk_len {
+        let total_str = chunk
+            .total_length
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "*".to_string());
+        let resp = format!(
+            "HTTP/1.1 416 Range Not Satisfiable\r\nAccess-Control-Allow-Origin: *\r\nContent-Range: bytes */{total_str}\r\nContent-Length: 0\r\nConnection: {conn_hdr}\r\n\r\n"
+        );
+        socket.write_all(resp.as_bytes()).await?;
+        let _ = socket.flush().await;
+        return Ok(true);
+    }
+
+    let rel_start = (req_start - chunk.start) as usize;
+    let max_slice_end = chunk.start + chunk_len - 1;
+    let slice_end = req_end_opt.unwrap_or(max_slice_end).min(max_slice_end);
+    let rel_end = (slice_end - chunk.start) as usize + 1;
+    let payload = &chunk.data[rel_start..rel_end];
+
+    let total_str = chunk
+        .total_length
+        .or(stream.content_length)
+        .map(|t| t.to_string())
+        .unwrap_or_else(|| "*".to_string());
+
+    let status_line = if has_range {
+        "HTTP/1.1 206 Partial Content"
+    } else {
+        "HTTP/1.1 200 OK"
+    };
+
+    let header_out = format!(
+        "{status_line}\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n\
+         Accept-Ranges: bytes\r\n\
+         Content-Type: {}\r\n\
+         Content-Length: {}\r\n\
+         Content-Range: bytes {req_start}-{slice_end}/{total_str}\r\n\
+         Cache-Control: private, max-age=300\r\n\
+         Connection: {conn_hdr}\r\n\r\n",
+        chunk.content_type,
+        payload.len(),
+    );
+
+    socket.write_all(header_out.as_bytes()).await?;
+    if method != "HEAD" {
+        socket.write_all(payload).await?;
+        state
+            .metrics
+            .bytes_served
+            .fetch_add(payload.len() as u64, Ordering::Relaxed);
+    }
+    let _ = socket.flush().await;
+    Ok(true)
+}
+
+/// Streams a requested byte slice directly from Googlevideo to the client socket with zero full-chunk
+/// buffering delay (ultra-low TTFB), only for exact aligned chunk starts when not already in-flight.
+#[allow(clippy::too_many_arguments)]
+async fn stream_and_cache_chunk(
+    socket: &mut TcpStream,
+    state: &ProxyInner,
+    key: &ChunkKey,
+    stream: &RegisteredStream,
+    req_start: u64,
+    req_end_opt: Option<u64>,
+    has_range: bool,
+    conn_hdr: &str,
+) -> Result<Option<Option<u64>>, ()> {
+    // Only use direct passthrough when the request starts at the chunk boundary and isn't in flight.
+    if req_start != key.chunk_start {
+        return Err(());
+    }
+    let mut chunk_end = key.chunk_start.saturating_add(CHUNK_SIZE_BYTES - 1);
+    if let Some(total) = stream.content_length {
+        if total > 0 {
+            if key.chunk_start >= total {
+                return Err(());
+            }
+            chunk_end = chunk_end.min(total - 1);
+        }
+    }
+    let slice_end = req_end_opt.unwrap_or(chunk_end).min(chunk_end);
+    // If client asks for an exact full/aligned tail chunk, stream AND cache it!
+    let should_cache = slice_end == chunk_end;
+    {
+        let mut inflight = state.in_flight.lock().map_err(|_| ())?;
+        if inflight.contains(key) {
+            return Err(());
+        }
+        if should_cache {
+            inflight.insert(key.clone());
+        }
+    }
+
+    let range_header = format!("bytes={req_start}-{slice_end}");
+    let mut req = state.http.get(&stream.remote_url).header("Range", &range_header);
+    if let Some(ua) = stream.user_agent.as_deref() {
+        req = req.header("User-Agent", ua);
+    }
+
+    let mut resp = match req.send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => {
+            if should_cache {
+                if let Ok(mut inflight) = state.in_flight.lock() {
+                    inflight.remove(key);
+                }
+                state.notify.notify_waiters();
+            }
+            return Err(());
+        }
+    };
+
+    state.metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
+
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let content_len = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(slice_end - req_start + 1);
+    let content_range = resp
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let total_length = content_range
+        .as_deref()
+        .and_then(parse_content_range_total)
+        .or(stream.content_length);
+
+    let status_line = if has_range {
+        "HTTP/1.1 206 Partial Content"
+    } else {
+        "HTTP/1.1 200 OK"
+    };
+    let range_line = match content_range {
+        Some(cr) => format!("Content-Range: {cr}\r\n"),
+        None => match total_length {
+            Some(t) => format!("Content-Range: bytes {req_start}-{slice_end}/{t}\r\n"),
+            None => String::new(),
+        },
+    };
+    let header_out = format!(
+        "{status_line}\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n\
+         Accept-Ranges: bytes\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {content_len}\r\n\
+         {range_line}\
+         Cache-Control: private, max-age=300\r\n\
+         Connection: {conn_hdr}\r\n\r\n"
+    );
+
+    if socket.write_all(header_out.as_bytes()).await.is_err() {
+        if should_cache {
+            if let Ok(mut inflight) = state.in_flight.lock() {
+                inflight.remove(key);
+            }
+            state.notify.notify_waiters();
+        }
+        return Ok(None);
+    }
+
+    let mut accum = if should_cache {
+        Vec::with_capacity(content_len.min(CHUNK_SIZE_BYTES) as usize)
+    } else {
+        Vec::new()
+    };
+    let mut write_ok = true;
+    let mut got_all = true;
+
+    loop {
+        match resp.chunk().await {
+            Ok(Some(piece)) => {
+                if write_ok && socket.write_all(&piece).await.is_err() {
+                    write_ok = false;
+                }
+                if should_cache {
+                    accum.extend_from_slice(&piece);
+                }
+                state
+                    .metrics
+                    .bytes_served
+                    .fetch_add(piece.len() as u64, Ordering::Relaxed);
+                if !write_ok && !should_cache {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                got_all = false;
+                break;
+            }
+        }
+    }
+
+    if write_ok {
+        let _ = socket.flush().await;
+    }
+
+    if should_cache {
+        if got_all && !accum.is_empty() {
+            state
+                .chunk_cache
+                .insert(
+                    key.clone(),
+                    CachedChunk {
+                        data: Arc::from(accum.as_slice()),
+                        start: key.chunk_start,
+                        content_type,
+                        total_length,
+                    },
+                )
+                .await;
+        }
+        if let Ok(mut inflight) = state.in_flight.lock() {
+            inflight.remove(key);
+        }
+        state.notify.notify_waiters();
+    }
+
+    if write_ok {
+        Ok(Some(total_length))
+    } else {
+        Ok(None)
+    }
 }
 
 async fn fetch_or_get_chunk(

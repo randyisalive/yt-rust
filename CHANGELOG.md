@@ -5,6 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-24 — Clean Hover Preview, Lag-Free Synced Player, Topic Mute & Recommendations
+
+### Fixed & Performance
+- **Spotless Control-Free Hover Video Preview (`VideoCard.tsx`, `get_preview_stream_url`)**:
+  - Replaced YouTube `<iframe>` hover previews (which showed title bars, logo, share, and controls) with a pure native muted HTML5 `<video>` element streamed directly from the local Rust proxy (`controls={false}`, `loop`, `object-fit: cover`).
+  - Removed the `Preview` pill and hide corner badges while previewing for a completely clean video preview.
+- **Rust Proxy Lag & A/V Desync Fix (`crates/yt-core/src/player/proxy.rs`, `VideoPlayerView.tsx`)**:
+  - Implemented **live TTFB streaming** on foreground cache misses (`resp.chunk().await` forwarded directly to WKWebView as packets arrive while caching into 128 MiB `moka` RAM cache).
+  - Gated sequential lookahead prefetch (`LOOKAHEAD_CHUNKS = 2`) so tiny MP4 header probes (`< 64 KiB` at byte 0) never trigger wasted parallel downloads.
+  - Defaulted **Rust Proxy** mode to muxed single-clock progressive MP4 (`720p Synced MP4` when available) for zero A/V desync out of the box, while keeping adaptive `1080p`/`4K` selectable.
+  - Upgraded adaptive dual-stream sync with a **dual `waiting`/`canplay` barrier** on both `<video>` and `<audio>` plus a `requestAnimationFrame` hard-clock drift check (`> 120ms`, zero pitch-warping).
+
+### Added
+- **Don't Recommend This Topic (`MuteTopicModal.tsx`, `src/lib/topicFilter.ts`, SQLite schema v6)**:
+  - Added `muted_topics` SQLite table with `add_muted_topic`, `remove_muted_topic`, and `list_muted_topics` IPC commands + unit test.
+  - Added **Ban / Don't Recommend** button on every `VideoCard` and in the `VideoPlayerView` toolbar, with smart English + Indonesian topic suggestions and custom phrase entry.
+  - Filters muted topics live across Home, Subscriptions, Channel, Search, and Watch Recommendations, with a **Muted Topics** manager in Settings.
+- **Watch Page Recommendations (`get_video_recommendations`)**:
+  - Added real YouTube `/youtubei/v1/next` related videos grid below the player description & comments drawer (with instant cached fallback, `No AI` + muted topic filtering, clean hover preview, Want to Watch, AI Flag, and Topic Mute).
+
 ## [1.6.0] - 2026-12-24 — Hover Preview, AI Flag Popup, Smooth Scrolling & Turbo Rust Proxy
 
 ### Added

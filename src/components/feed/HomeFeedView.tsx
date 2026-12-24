@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Check, Compass, Filter, RefreshCw, ShieldBan, Sparkles, TvMinimalPlay, Users, X, Zap } from "lucide-react";
 import { filterOutAiVideos } from "../../lib/aiFilter";
+import { filterOutMutedTopics } from "../../lib/topicFilter";
 import type {
   Channel,
   FeedResponse,
@@ -33,6 +34,8 @@ interface HomeFeedViewProps {
   hoverPreviewEnabled: boolean;
   showLatencyPill: boolean;
   onToggleHideAi: () => void;
+  mutedTopics: string[];
+  onMuteTopic: (video: VideoSummary) => void;
   onRefresh: () => void;
   onLoadMore: () => void;
   onSignIn: () => void;
@@ -73,6 +76,8 @@ export function HomeFeedView({
   hoverPreviewEnabled,
   showLatencyPill,
   onToggleHideAi,
+  mutedTopics,
+  onMuteTopic,
   onRefresh,
   onLoadMore,
   onSignIn,
@@ -124,8 +129,10 @@ export function HomeFeedView({
       if (watchedFilter === "watched" && v.percentWatched < 85) return false;
       return true;
     });
-    return filterOutAiVideos(base, hideAiVideos, strictAiKeywords);
-  }, [rawVideos, hideShorts, liveOnly, watchedFilter, hideAiVideos, strictAiKeywords]);
+    const afterAi = filterOutAiVideos(base, hideAiVideos, strictAiKeywords);
+    const afterTopics = filterOutMutedTopics(afterAi.visible, mutedTopics);
+    return { visible: afterTopics.visible, hiddenCount: afterAi.hiddenCount };
+  }, [rawVideos, hideShorts, liveOnly, watchedFilter, hideAiVideos, strictAiKeywords, mutedTopics]);
 
   const isBusy = mode === "selected_channels" ? selectedChannelsLoading : loading;
   const hasMore =
@@ -385,6 +392,7 @@ export function HomeFeedView({
                 onOpenChannel={onOpenChannel}
                 onToggleWatched={onToggleWatched}
                 onReportAi={onReportAi}
+                onMuteTopic={onMuteTopic}
                 isWantToWatch={wantToWatchIds.has(video.id)}
                 onToggleWantToWatch={onToggleWantToWatch}
                 hoverPreviewEnabled={hoverPreviewEnabled}

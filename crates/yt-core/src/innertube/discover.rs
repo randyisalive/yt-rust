@@ -225,6 +225,52 @@ impl InnerTubeClient {
         ))
     }
 
+    /// Fetches related / recommended videos shown on YouTube's watch sidebar via `/youtubei/v1/next`.
+    pub async fn fetch_recommendations(
+        &self,
+        session: Option<&GoogleSession>,
+        video_id: &str,
+    ) -> Result<Vec<crate::models::VideoSummary>> {
+        let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/next?prettyPrint=false");
+        let body = json!({
+            "videoId": video_id,
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+
+        let mut req = self.http_client().post(&url).json(&body);
+        if let Some(sess) = session {
+            req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
+        }
+        let payload: Value = req
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Recommendations next request failed: {e}")))?
+            .json()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Invalid recommendations JSON: {e}")))?;
+
+        let target = payload
+            .pointer("/contents/twoColumnWatchNextResults/secondaryResults/secondaryResults")
+            .unwrap_or(&payload);
+
+        let (mut videos, _) = parse_browse_feed(target);
+        if videos.is_empty() && !std::ptr::eq(target, &payload) {
+            let (fallback, _) = parse_browse_feed(&payload);
+            videos = fallback;
+        }
+        videos.retain(|v| v.id != video_id);
+        videos.truncate(24);
+        info!(video_id = %video_id, count = videos.len(), "Fetched watch recommendations");
+        Ok(videos)
+    }
+
     /// Lazy-loads top-level comments for a video via `/youtubei/v1/next`.
     pub async fn fetch_comments(
         &self,

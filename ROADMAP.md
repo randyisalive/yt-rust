@@ -38,6 +38,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v1.4.0** | Watch Sync, AI Engine & Switch Guard | Watch history sync fix, multi-signal AI engine + user self-report, and Switch Video confirmation popup | `[x]` | `v1.4.0` |
 | **v1.5.0** | Want to Watch Tagging | 1-click bookmark tagging across feeds & player with dedicated Library tab | `[x]` | `v1.5.0` |
 | **v1.6.0** | Hover Preview, AI Modal & Turbo Proxy | AI flag confirmation popup, muted hover video preview, smooth scrolling, Keep-Alive RAM-cached lookahead Rust proxy & player telemetry | `[x]` | `v1.6.0` |
+| **v1.7.0** | Clean Preview, Sync Engine, Topic Mute & Up Next | Control-free native `<video>` hover preview, live TTFB Rust proxy + A/V barrier sync, Don't Recommend Topic filter & Watch recommendations | `[x]` | `v1.7.0` |
 
 ---
 

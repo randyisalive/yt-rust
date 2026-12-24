@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import { RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
+import { Ban, RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
 import { flagChannelAi, listFlaggedAiChannels } from "../../lib/ipc";
-import type { FlaggedAiChannel, HomeFeedMode, UserPreferences } from "../../types/app";
+import type { FlaggedAiChannel, HomeFeedMode, MutedTopic, UserPreferences } from "../../types/app";
 
 interface SettingsViewProps {
   prefs: UserPreferences;
+  mutedTopics: MutedTopic[];
+  onAddMutedTopic: (topic: string) => void;
+  onRemoveMutedTopic: (topic: string) => void;
   onUpdate: (patch: Partial<UserPreferences>) => void;
   onReset: () => void;
   onClearCache: () => Promise<void>;
@@ -16,6 +19,9 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 export function SettingsView({
   prefs,
+  mutedTopics,
+  onAddMutedTopic,
+  onRemoveMutedTopic,
   onUpdate,
   onReset,
   onClearCache,
@@ -25,6 +31,7 @@ export function SettingsView({
   const [clearing, setClearing] = useState(false);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
   const [flaggedChannels, setFlaggedChannels] = useState<FlaggedAiChannel[]>([]);
+  const [newTopic, setNewTopic] = useState("");
 
   useEffect(() => {
     void listFlaggedAiChannels().then(setFlaggedChannels);
@@ -179,6 +186,58 @@ export function SettingsView({
             </div>
           </div>
         )}
+
+        <div className="settings-row settings-row-col">
+          <div className="settings-label">
+            <Ban size={13} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+            Muted Topics ({mutedTopics.length})
+          </div>
+          <div className="settings-desc">
+            Videos matching any muted topic phrase are hidden across Home, Subscriptions,
+            Channels, Search, and Watch recommendations.
+          </div>
+          <div className="topic-custom-row">
+            <input
+              className="filter-input topic-custom-input"
+              placeholder="Add a topic to hide (e.g. drama, politics)..."
+              value={newTopic}
+              onChange={(e) => setNewTopic(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && newTopic.trim()) {
+                  onAddMutedTopic(newTopic.trim());
+                  setNewTopic("");
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="ghost-toolbar-btn"
+              disabled={!newTopic.trim()}
+              onClick={() => {
+                onAddMutedTopic(newTopic.trim());
+                setNewTopic("");
+              }}
+            >
+              Add Topic
+            </button>
+          </div>
+          {mutedTopics.length > 0 && (
+            <div className="flagged-channels-list">
+              {mutedTopics.map((item) => (
+                <div key={item.topic} className="flagged-channel-item">
+                  <span>{item.topic}</span>
+                  <button
+                    type="button"
+                    className="ghost-toolbar-btn compact-clear-btn"
+                    onClick={() => onRemoveMutedTopic(item.topic)}
+                  >
+                    Unmute
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Playback */}

@@ -269,6 +269,12 @@ export interface FlaggedAiChannel {
   reportedAt: number;
 }
 
+export interface MutedTopic {
+  topic: string;
+  sourceVideoId: string | null;
+  createdAt: number;
+}
+
 export interface AiCheckResult {
   videoId: string;
   isAiGenerated: boolean;

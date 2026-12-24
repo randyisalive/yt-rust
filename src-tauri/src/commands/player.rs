@@ -56,6 +56,57 @@ pub fn get_proxy_stats(state: State<'_, AppState>) -> ProxyStats {
     state.stream_proxy.stats()
 }
 
+/// Returns a single lightweight H.264/MP4 stream URL routed through the local Rust proxy
+/// for spotless, control-free muted `<video>` hover previews on feed cards.
+#[tauri::command]
+pub async fn get_preview_stream_url(
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<Option<String>, String> {
+    let key = cache_key(&video_id);
+    let stream_set = if let Some(raw) = state.cache.get_player_json(&key).await {
+        if let Ok(cached) = serde_json::from_str::<PlaybackStreamSet>(&raw) {
+            cached
+        } else {
+            resolve_and_cache(&state, &video_id).await?
+        }
+    } else {
+        resolve_and_cache(&state, &video_id).await?
+    };
+
+    // Prefer lightest progressive MP4 (itag 18 360p) -> 720p progressive -> <=480p H.264 video-only.
+    let pick = stream_set
+        .progressive_formats
+        .iter()
+        .filter(|f| f.mime_type.starts_with("video/mp4") && (f.height.unwrap_or(0) <= 720))
+        .min_by_key(|f| f.height.unwrap_or(9999))
+        .or_else(|| {
+            stream_set
+                .video_formats
+                .iter()
+                .filter(|f| {
+                    f.mime_type.starts_with("video/mp4")
+                        && f.codec.starts_with("avc1")
+                        && f.height.unwrap_or(9999) <= 480
+                })
+                .min_by_key(|f| f.bitrate)
+        })
+        .or_else(|| stream_set.progressive_formats.first());
+
+    let Some(fmt) = pick else {
+        return Ok(None);
+    };
+
+    let url = state.stream_proxy.register_stream(
+        &video_id,
+        fmt.itag,
+        fmt.url.clone(),
+        fmt.user_agent.clone(),
+        fmt.content_length,
+    );
+    Ok(Some(url))
+}
+
 async fn resolve_and_cache(state: &AppState, video_id: &str) -> Result<PlaybackStreamSet, String> {
     let session = state.session_store.load().ok().flatten();
     let stream_set = state

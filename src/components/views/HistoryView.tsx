@@ -11,6 +11,7 @@ interface HistoryViewProps {
   onOpenChannel: (channelId: string) => void;
   onRemoveItem: (video: VideoSummary) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  onMuteTopic: (video: VideoSummary) => void;
   hoverPreviewEnabled: boolean;
 }
 
@@ -22,6 +23,7 @@ export function HistoryView({
   onOpenChannel,
   onRemoveItem,
   onReportAi,
+  onMuteTopic,
   hoverPreviewEnabled,
 }: HistoryViewProps) {
   const [search, setSearch] = useState("");
@@ -82,6 +84,7 @@ export function HistoryView({
                   onOpenChannel={onOpenChannel}
                   onRemove={onRemoveItem}
                   onReportAi={onReportAi}
+                  onMuteTopic={onMuteTopic}
                   hoverPreviewEnabled={hoverPreviewEnabled}
                 />
               ))}

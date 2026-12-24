@@ -14,6 +14,7 @@ import type {
   FeedResponse,
   FlaggedAiChannel,
   HistoryGroup,
+  MutedTopic,
   PlaybackStreamSet,
   ProxyStats,
   RoadmapMilestone,
@@ -30,15 +31,15 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "1.6.0",
-  displayVersion: "v1.6.0-preview",
+  version: "1.7.0",
+  displayVersion: "v1.7.0-preview",
   gitSha: "browser",
   buildProfile: "preview",
   buildDate: "Web preview mode",
   target: "web-preview",
   dataDir: "(launch Tauri shell for native app data dir)",
   logDir: "(launch Tauri shell for rolling log files)",
-  schemaVersion: 5,
+  schemaVersion: 6,
 };
 
 const PREVIEW_DB_HEALTH: DbHealth = {
@@ -286,6 +287,11 @@ export async function getProxyStats(): Promise<ProxyStats | null> {
   return invoke<ProxyStats>("get_proxy_stats").catch(() => null);
 }
 
+export async function getPreviewStreamUrl(videoId: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string | null>("get_preview_stream_url", { videoId }).catch(() => null);
+}
+
 // Subscriptions & Channels (v0.5.0)
 export async function getSubscriptionsFeed(forceRefresh = false): Promise<FeedResponse> {
   if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
@@ -401,6 +407,28 @@ export async function getWantToWatchIds(): Promise<string[]> {
   if (!isTauriRuntime()) return [];
   return invoke<string[]>("get_want_to_watch_ids").catch(() => []);
 }
+export async function getVideoRecommendations(videoId: string): Promise<VideoSummary[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<VideoSummary[]>("get_video_recommendations", { videoId }).catch(() => []);
+}
+export async function addMutedTopic(
+  topic: string,
+  sourceVideoId?: string | null,
+): Promise<MutedTopic[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<MutedTopic[]>("add_muted_topic", {
+    topic,
+    sourceVideoId: sourceVideoId ?? null,
+  });
+}
+export async function removeMutedTopic(topic: string): Promise<MutedTopic[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<MutedTopic[]>("remove_muted_topic", { topic });
+}
+export async function listMutedTopics(): Promise<MutedTopic[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<MutedTopic[]>("list_muted_topics").catch(() => []);
+}
 
 export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.1.0", title: "Foundation & Versioning", focus: "Tauri v2 + Rust workspace + React TS + L1 moka / L2 SQLite WAL + live version badge", status: "done" },
@@ -419,4 +447,5 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v1.4.0", title: "Watch Sync, AI Engine & Switch Guard", focus: "IFrame watch history sync, multi-signal AI engine + self-report, and Switch Video popup", status: "done" },
   { version: "v1.5.0", title: "Want to Watch Tagging", focus: "1-click bookmark tagging across feeds & player with dedicated Library tab", status: "done" },
   { version: "v1.6.0", title: "Hover Preview, AI Modal & Turbo Proxy", focus: "AI flag confirmation popup, muted hover video preview, silky smooth scrolling, Keep-Alive RAM-cached lookahead Rust proxy", status: "done" },
+  { version: "v1.7.0", title: "Clean Preview, Sync Engine, Topic Mute & Up Next", focus: "Control-free native <video> hover preview, live TTFB Rust proxy + A/V barrier sync, Don't Recommend Topic filter & Watch recommendations", status: "done" },
 ];

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ShieldBan } from "lucide-react";
 import { filterOutAiVideos } from "../../lib/aiFilter";
+import { filterOutMutedTopics } from "../../lib/topicFilter";
 import type { FeedResponse, VideoSummary } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
@@ -19,6 +20,8 @@ interface SearchViewProps {
   onSelectVideo: (video: VideoSummary) => void;
   onOpenChannel: (channelId: string) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  mutedTopics: string[];
+  onMuteTopic: (video: VideoSummary) => void;
   wantToWatchIds: Set<string>;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
   hoverPreviewEnabled: boolean;
@@ -45,15 +48,18 @@ export function SearchView({
   onSelectVideo,
   onOpenChannel,
   onReportAi,
+  mutedTopics,
+  onMuteTopic,
   wantToWatchIds,
   onToggleWantToWatch,
   hoverPreviewEnabled,
 }: SearchViewProps) {
   const [activeFilterLabel, setActiveFilterLabel] = useState("All");
-  const { visible: videos, hiddenCount: aiHiddenCount } = useMemo(
-    () => filterOutAiVideos(feed?.videos ?? [], hideAiVideos, strictAiKeywords),
-    [feed?.videos, hideAiVideos, strictAiKeywords],
-  );
+  const { visible: videos, hiddenCount: aiHiddenCount } = useMemo(() => {
+    const afterAi = filterOutAiVideos(feed?.videos ?? [], hideAiVideos, strictAiKeywords);
+    const afterTopics = filterOutMutedTopics(afterAi.visible, mutedTopics);
+    return { visible: afterTopics.visible, hiddenCount: afterAi.hiddenCount };
+  }, [feed?.videos, hideAiVideos, strictAiKeywords, mutedTopics]);
 
   return (
     <div className="feed-container">
@@ -102,6 +108,7 @@ export function SearchView({
                 onSelect={onSelectVideo}
                 onOpenChannel={onOpenChannel}
                 onReportAi={onReportAi}
+                onMuteTopic={onMuteTopic}
                 isWantToWatch={wantToWatchIds.has(video.id)}
                 onToggleWantToWatch={onToggleWantToWatch}
                 hoverPreviewEnabled={hoverPreviewEnabled}

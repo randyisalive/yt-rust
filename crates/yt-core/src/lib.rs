@@ -16,7 +16,7 @@ pub use auth::{
 };
 pub use cache::{
     CacheStats, CachedAiStatus, DailyWatchBucket, Database, DbHealth, FlaggedAiChannel,
-    MemoryCache, ThumbnailCache, ThumbnailCacheStats, TopChannelStat, UserStats,
+    MemoryCache, MutedTopic, ThumbnailCache, ThumbnailCacheStats, TopChannelStat, UserStats,
 };
 pub use config::{is_newer_semver, ClientConfig, UpdateCheckResult};
 pub use error::{CoreError, Result};

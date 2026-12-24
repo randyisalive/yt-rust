@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Ban,
   Bookmark,
   ChevronDown,
   Crown,
@@ -47,12 +48,14 @@ interface VideoPlayerViewProps {
   onReportProgress?: (watchedSeconds: number, durationSeconds: number, isFinal: boolean) => void;
   onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
   onFlagChannelAi?: (channelId: string, title: string, flagged: boolean) => void;
+  onMuteTopic?: (video: VideoSummary) => void;
   isWantToWatch?: boolean;
   onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
   onRate?: (rating: "LIKE" | "DISLIKE" | "INDIFFERENT") => void;
   onToggleComments?: () => void;
   commentsOpen?: boolean;
   commentsSlot?: React.ReactNode;
+  recommendationsSlot?: React.ReactNode;
 }
 
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
@@ -96,12 +99,14 @@ export function VideoPlayerView({
   onReportProgress,
   onReportAi,
   onFlagChannelAi,
+  onMuteTopic,
   isWantToWatch = false,
   onToggleWantToWatch,
   onRate,
   onToggleComments,
   commentsOpen,
   commentsSlot,
+  recommendationsSlot,
 }: VideoPlayerViewProps) {
   const isMini = mode === "mini";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -110,6 +115,8 @@ export function VideoPlayerView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const appliedResumeRef = useRef(false);
   const pendingPipRef = useRef(false);
+  const videoWaitingRef = useRef(false);
+  const audioWaitingRef = useRef(false);
   const iframeProgressRef = useRef<{ time: number; duration: number; reportedStart: boolean }>({
     time: 0,
     duration: 0,
@@ -181,6 +188,17 @@ export function VideoPlayerView({
       const match = availableFormats.find((f) => f.itag === selectedItag);
       if (match) return match;
     }
+    // Prefer single muxed progressive H.264 MP4 (e.g. 720p itag 22) by default in Rust Proxy mode:
+    // ONE decoder, ONE clock, ZERO A/V desync, ZERO dual-stream buffering lag!
+    // Users can still switch to adaptive 1080p/4K manually in the Quality menu.
+    const bestProgressiveHd = streamSet.progressiveFormats.find(
+      (f) => f.mimeType.startsWith("video/mp4") && (f.height ?? 0) >= 720,
+    );
+    if (bestProgressiveHd) return bestProgressiveHd;
+    const anyProgressive = streamSet.progressiveFormats.find((f) =>
+      f.mimeType.startsWith("video/mp4"),
+    );
+    if (anyProgressive) return anyProgressive;
     const bestAvc1080 = streamSet.videoFormats.find(
       (f) =>
         f.mimeType.startsWith("video/mp4") &&
@@ -214,30 +232,47 @@ export function VideoPlayerView({
     if (audioRef.current) audioRef.current.playbackRate = playbackRate;
   }, [playbackRate, activeFormat]);
 
-  // Smooth drift-free A/V sync: gently nudge audio playbackRate for tiny jitter (<0.35s)
-  // instead of hard-seeking, eliminating audible micro-stutters!
+  // Hard-clock sync helper (no pitch/rate warping!) for adaptive video+audio streams.
   const syncAudioTime = useCallback(
     (forceSeek = false) => {
       const vid = videoRef.current;
       const aud = audioRef.current;
       if (!companionAudio || !vid || !aud) return;
-
-      const drift = vid.currentTime - aud.currentTime;
-      const absDrift = Math.abs(drift);
-
-      if (forceSeek || absDrift > 0.35) {
+      const drift = Math.abs(vid.currentTime - aud.currentTime);
+      if (forceSeek || drift > 0.12) {
         aud.currentTime = vid.currentTime;
-        if (aud.playbackRate !== playbackRate) aud.playbackRate = playbackRate;
-      } else if (absDrift > 0.06 && !vid.paused) {
-        // Nudge +/- 4% to smoothly re-lock audio without clicks or drops.
-        const nudge = drift > 0 ? 1.04 : 0.96;
-        aud.playbackRate = +(playbackRate * nudge).toFixed(3);
-      } else if (aud.playbackRate !== playbackRate) {
-        aud.playbackRate = playbackRate;
+      }
+      if (aud.playbackRate !== vid.playbackRate) {
+        aud.playbackRate = vid.playbackRate;
       }
     },
-    [companionAudio, playbackRate],
+    [companionAudio],
   );
+
+  // Frame-accurate rAF sync monitor for adaptive streams (zero React re-renders!).
+  useEffect(() => {
+    if (engine !== "direct" || !companionAudio) return;
+    let rafId = 0;
+    let lastCheck = 0;
+    const tick = (now: number) => {
+      if (now - lastCheck >= 150) {
+        lastCheck = now;
+        const vid = videoRef.current;
+        const aud = audioRef.current;
+        if (vid && aud && !vid.paused && !videoWaitingRef.current && !audioWaitingRef.current) {
+          if (Math.abs(vid.currentTime - aud.currentTime) > 0.12) {
+            aud.currentTime = vid.currentTime;
+          }
+          if (aud.paused) {
+            void aud.play().catch(() => {});
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [engine, companionAudio, activeFormat?.itag]);
 
   // Sample live buffer-ahead seconds & Rust proxy RAM cache stats when Rust Proxy settings are open.
   useEffect(() => {
@@ -747,21 +782,26 @@ export function VideoPlayerView({
                     }}
                     onPlay={() => {
                       setIsPlaying(true);
-                      if (companionAudio && audioRef.current) {
+                      if (companionAudio && audioRef.current && !audioWaitingRef.current) {
                         syncAudioTime(true);
                         void audioRef.current.play().catch(() => {});
                       }
                     }}
                     onPlaying={() => {
+                      videoWaitingRef.current = false;
                       setIsPlaying(true);
-                      if (companionAudio && audioRef.current) {
-                        syncAudioTime(false);
+                      if (companionAudio && audioRef.current && !audioWaitingRef.current) {
+                        syncAudioTime(true);
                         if (audioRef.current.paused) {
                           void audioRef.current.play().catch(() => {});
                         }
                       }
                     }}
                     onWaiting={() => {
+                      videoWaitingRef.current = true;
+                      audioRef.current?.pause();
+                    }}
+                    onSeeking={() => {
                       audioRef.current?.pause();
                     }}
                     onPause={(e) => {
@@ -775,7 +815,13 @@ export function VideoPlayerView({
                         );
                       }
                     }}
-                    onSeeked={() => syncAudioTime(true)}
+                    onSeeked={() => {
+                      videoWaitingRef.current = false;
+                      syncAudioTime(true);
+                      if (videoRef.current && !videoRef.current.paused && audioRef.current) {
+                        void audioRef.current.play().catch(() => {});
+                      }
+                    }}
                     onTimeUpdate={() => syncAudioTime(false)}
                     onVolumeChange={(e) => {
                       if (audioRef.current) {
@@ -804,6 +850,21 @@ export function VideoPlayerView({
                       ref={audioRef}
                       src={companionAudio.url}
                       preload="auto"
+                      onWaiting={() => {
+                        audioWaitingRef.current = true;
+                        videoRef.current?.pause();
+                      }}
+                      onCanPlay={() => {
+                        if (!audioWaitingRef.current) return;
+                        audioWaitingRef.current = false;
+                        const vid = videoRef.current;
+                        const aud = audioRef.current;
+                        if (vid && aud && !videoWaitingRef.current) {
+                          aud.currentTime = vid.currentTime;
+                          void vid.play().catch(() => {});
+                          void aud.play().catch(() => {});
+                        }
+                      }}
                     />
                   )}
                 </>
@@ -957,6 +1018,17 @@ export function VideoPlayerView({
                   </button>
                 )}
 
+                {onMuteTopic && (
+                  <button
+                    className="chip-button"
+                    onClick={() => onMuteTopic(video)}
+                    title="Don't recommend videos about this topic"
+                  >
+                    <Ban size={14} />
+                    <span>Don&apos;t Recommend</span>
+                  </button>
+                )}
+
                 {onFlagChannelAi && channelId && (
                   <button
                     className="chip-button"
@@ -1027,7 +1099,7 @@ export function VideoPlayerView({
                                 {f.qualityLabel ?? `${f.height ?? "?"}p`}
                                 {f.isPremiumBitrate ? " ★" : ""}
                                 {f.fps && f.fps > 30 ? ` ${f.fps}fps` : ""} (
-                                {f.isProgressive ? "MP4" : f.codec.split(".")[0]})
+                                {f.isProgressive ? "Synced MP4" : f.codec.split(".")[0]})
                               </option>
                             ))}
                           </select>
@@ -1110,6 +1182,7 @@ export function VideoPlayerView({
           </div>
 
           {commentsOpen && commentsSlot}
+          {recommendationsSlot}
         </>
       )}
     </div>

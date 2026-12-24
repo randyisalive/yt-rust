@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
+import { VideoCard } from "./components/feed/VideoCard";
 import { HomeFeedView } from "./components/feed/HomeFeedView";
 import { MobileBottomNav } from "./components/layout/MobileBottomNav";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -7,6 +8,7 @@ import { TopBar } from "./components/layout/TopBar";
 import { AboutModal } from "./components/modals/AboutModal";
 import { CommandPalette } from "./components/modals/CommandPalette";
 import { FlagAiModal, type FlagAiRequest } from "./components/modals/FlagAiModal";
+import { MuteTopicModal } from "./components/modals/MuteTopicModal";
 import { SwitchVideoModal } from "./components/modals/SwitchVideoModal";
 import { OnboardingView } from "./components/onboarding/OnboardingView";
 import { VideoPlayerView } from "./components/player/VideoPlayerView";
@@ -21,6 +23,7 @@ import { SettingsView } from "./components/views/SettingsView";
 import { SubscriptionsView } from "./components/views/SubscriptionsView";
 import { UserStatsView } from "./components/views/UserStatsView";
 import {
+  addMutedTopic,
   checkVideosAiBatch,
   clearAppCache,
   flagChannelAi,
@@ -35,10 +38,12 @@ import {
   getSubscriptionsFeed,
   getVideoComments,
   getVideoProgress,
+  getVideoRecommendations,
   getWantToWatch,
   getWantToWatchIds,
   getWatchHistory,
   isMacDesktop,
+  listMutedTopics,
   loadMoreHomeFeed,
   loadMoreSubscriptionsFeed,
   markVideoWatched,
@@ -50,6 +55,7 @@ import {
   recordVideoOpen,
   refreshAccount,
   removeHistoryItem,
+  removeMutedTopic,
   reportVideoAi,
   reportWatchProgress,
   resolveVideoPlayer,
@@ -59,6 +65,8 @@ import {
   signOut,
   startGoogleSignIn,
 } from "./lib/ipc";
+import { filterOutAiVideos } from "./lib/aiFilter";
+import { filterOutMutedTopics } from "./lib/topicFilter";
 import {
   DEFAULT_PREFERENCES,
   type AppInfo,
@@ -71,6 +79,7 @@ import {
   type FeedResponse,
   type HistoryGroup,
   type HomeFeedMode,
+  type MutedTopic,
   type NavSection,
   type PlaybackStreamSet,
   type UserPreferences,
@@ -106,6 +115,10 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pendingSwitchVideo, setPendingSwitchVideo] = useState<VideoSummary | null>(null);
   const [pendingFlagAi, setPendingFlagAi] = useState<FlagAiRequest | null>(null);
+  const [pendingMuteTopicVideo, setPendingMuteTopicVideo] = useState<VideoSummary | null>(null);
+  const [mutedTopics, setMutedTopics] = useState<MutedTopic[]>([]);
+  const [recommendations, setRecommendations] = useState<VideoSummary[]>([]);
+  const [recsLoading, setRecsLoading] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -265,6 +278,7 @@ export function App() {
         const next = patchList(prev.videos);
         return next === prev.videos ? prev : { ...prev, videos: next };
       });
+      setRecommendations((prev) => patchList(prev));
       setSelectedChannelCache((prev) => {
         let anyChanged = false;
         const out: Record<string, VideoSummary[]> = {};
@@ -297,6 +311,7 @@ export function App() {
     setSubsFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
     setChannelPage((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
     setSearchFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setRecommendations((prev) => patch(prev));
     setActiveVideo((prev) =>
       prev && prev.id === video.id
         ? {
@@ -328,6 +343,22 @@ export function App() {
     setSubsFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
     setChannelPage((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
     setSearchFeed((prev) => (prev ? { ...prev, videos: patch(prev.videos) } : prev));
+    setRecommendations((prev) => patch(prev));
+  }, []);
+
+  const mutedTopicStrings = useMemo(() => mutedTopics.map((t) => t.topic), [mutedTopics]);
+
+  const handleAddMutedTopics = useCallback(async (topics: string[], sourceVideoId?: string | null) => {
+    let latest: MutedTopic[] = [];
+    for (const topic of topics) {
+      latest = await addMutedTopic(topic, sourceVideoId ?? null);
+    }
+    setMutedTopics(latest);
+  }, []);
+
+  const handleRemoveMutedTopic = useCallback(async (topic: string) => {
+    const latest = await removeMutedTopic(topic);
+    setMutedTopics(latest);
   }, []);
 
   const requestReportVideoAi = useCallback((video: VideoSummary, report: -1 | 0 | 1) => {
@@ -664,8 +695,18 @@ export function App() {
       setPlayerError(null);
       setCommentsOpen(false);
       setComments([]);
+      setRecommendations([]);
+      setRecsLoading(true);
       setPlayerLoading(true);
       void recordVideoOpen();
+
+      // Load real YouTube recommendations in parallel so Up Next appears quickly below the player.
+      void getVideoRecommendations(video.id)
+        .then((recs) => {
+          setRecommendations(recs);
+          scanVideosForAi(recs);
+        })
+        .finally(() => setRecsLoading(false));
 
       try {
         const [resolved, progress] = await Promise.all([
@@ -874,6 +915,7 @@ export function App() {
     void getGuideChannels(false).then(setGuideChannels).catch(() => {});
     void getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids)));
     void getWantToWatch().then(setWantToWatchVideos);
+    void listMutedTopics().then(setMutedTopics);
 
     let unlistenAuth: (() => void) | undefined;
     let unlistenFeed: (() => void) | undefined;
@@ -1065,6 +1107,30 @@ export function App() {
     );
   }
 
+  const filteredRecommendations = useMemo(() => {
+    const base = recommendations.length > 0
+      ? recommendations
+      : [...(homeFeed?.videos ?? []), ...(subsFeed?.videos ?? [])].filter(
+          (v) => v.id !== activeVideo?.id,
+        );
+    const seen = new Set<string>();
+    const unique = base.filter((v) => {
+      if (!v.id || v.id === activeVideo?.id || seen.has(v.id)) return false;
+      seen.add(v.id);
+      return true;
+    });
+    const afterAi = filterOutAiVideos(unique, prefs.hideAiVideos, prefs.strictAiKeywords).visible;
+    return filterOutMutedTopics(afterAi, mutedTopicStrings).visible.slice(0, 16);
+  }, [
+    recommendations,
+    homeFeed?.videos,
+    subsFeed?.videos,
+    activeVideo?.id,
+    prefs.hideAiVideos,
+    prefs.strictAiKeywords,
+    mutedTopicStrings,
+  ]);
+
   const hasMiniPlayer = Boolean(activeVideo) && activeSection !== "player";
 
   return (
@@ -1132,6 +1198,7 @@ export function App() {
               onReportProgress={handleReportProgress}
               onReportAi={requestReportVideoAi}
               onFlagChannelAi={requestFlagChannelAi}
+              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
               isWantToWatch={wantToWatchIds.has(activeVideo.id)}
               onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
               onRate={(rating) => void rateVideo(activeVideo.id, rating)}
@@ -1170,6 +1237,38 @@ export function App() {
                   )}
                 </div>
               }
+              recommendationsSlot={
+                <section className="player-recommendations">
+                  <div className="player-recs-header">
+                    <h2>Recommended Videos</h2>
+                    {recsLoading && <span className="muted-text">Loading up next…</span>}
+                  </div>
+                  {filteredRecommendations.length === 0 ? (
+                    <p className="muted-text">
+                      {recsLoading
+                        ? "Fetching related videos from YouTube…"
+                        : "No matching recommendations right now."}
+                    </p>
+                  ) : (
+                    <div className="video-grid player-recs-grid">
+                      {filteredRecommendations.map((rec) => (
+                        <VideoCard
+                          key={rec.id}
+                          video={rec}
+                          onSelect={(v) => void openVideo(v)}
+                          onOpenChannel={(id) => void openChannel(id)}
+                          onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+                          onReportAi={requestReportVideoAi}
+                          onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+                          isWantToWatch={wantToWatchIds.has(rec.id)}
+                          onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+                          hoverPreviewEnabled={prefs.hoverVideoPreview}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              }
             />
           )}
 
@@ -1201,6 +1300,8 @@ export function App() {
               hoverPreviewEnabled={prefs.hoverVideoPreview}
               showLatencyPill={prefs.showLatencyPill}
               onToggleHideAi={toggleHideAi}
+              mutedTopics={mutedTopicStrings}
+              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
               onRefresh={() => {
                 if (homeMode === "for_you") void fetchHome(true);
                 else if (homeMode === "subscriptions") void fetchSubscriptions(true);
@@ -1238,6 +1339,8 @@ export function App() {
               onOpenChannel={(id) => void openChannel(id)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
               onReportAi={requestReportVideoAi}
+              mutedTopics={mutedTopicStrings}
+              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
               wantToWatchIds={wantToWatchIds}
               onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
@@ -1269,6 +1372,8 @@ export function App() {
               onSelectVideo={(v) => void openVideo(v)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
               onReportAi={requestReportVideoAi}
+              mutedTopics={mutedTopicStrings}
+              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
               wantToWatchIds={wantToWatchIds}
               onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
@@ -1292,6 +1397,7 @@ export function App() {
                 });
               }}
               onReportAi={requestReportVideoAi}
+              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1309,6 +1415,7 @@ export function App() {
               onOpenChannel={(id) => void openChannel(id)}
               onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
               onReportAi={requestReportVideoAi}
+              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1327,6 +1434,8 @@ export function App() {
               onSelectVideo={(v) => void openVideo(v)}
               onOpenChannel={(id) => void openChannel(id)}
               onReportAi={requestReportVideoAi}
+              mutedTopics={mutedTopicStrings}
+              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
               wantToWatchIds={wantToWatchIds}
               onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
@@ -1344,6 +1453,9 @@ export function App() {
           {activeSection === "settings" && (
             <SettingsView
               prefs={prefs}
+              mutedTopics={mutedTopics}
+              onAddMutedTopic={(t) => void handleAddMutedTopics([t])}
+              onRemoveMutedTopic={(t) => void handleRemoveMutedTopic(t)}
               onUpdate={updatePrefs}
               onReset={() => setPrefs(DEFAULT_PREFERENCES)}
               onClearCache={async () => {
@@ -1413,6 +1525,15 @@ export function App() {
         request={pendingFlagAi}
         onCancel={() => setPendingFlagAi(null)}
         onConfirm={(req, alsoFlagChannel) => void handleConfirmFlagAi(req, alsoFlagChannel)}
+      />
+
+      <MuteTopicModal
+        video={pendingMuteTopicVideo}
+        onCancel={() => setPendingMuteTopicVideo(null)}
+        onConfirm={(topics, sourceId) => {
+          setPendingMuteTopicVideo(null);
+          void handleAddMutedTopics(topics, sourceId);
+        }}
       />
 
       {showBackToTop && (

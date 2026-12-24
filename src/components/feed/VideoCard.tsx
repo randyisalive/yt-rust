@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Bookmark, Check, Eye, EyeOff, Radio, ShieldAlert, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Ban, Bookmark, Check, Eye, EyeOff, Radio, ShieldAlert, Trash2 } from "lucide-react";
 import {
   canHoverPreview,
   setActiveHoverPreview,
   subscribeHoverPreview,
 } from "../../lib/hoverPreview";
-import { getProxyBaseUrl, isTauriRuntime, prefetchVideo } from "../../lib/ipc";
+import { getPreviewStreamUrl, isTauriRuntime, prefetchVideo } from "../../lib/ipc";
 import type { VideoSummary } from "../../types/app";
 
 interface VideoCardProps {
@@ -14,6 +14,7 @@ interface VideoCardProps {
   onOpenChannel?: (channelId: string) => void;
   onToggleWatched?: (video: VideoSummary, watched: boolean) => void;
   onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  onMuteTopic?: (video: VideoSummary) => void;
   isWantToWatch?: boolean;
   onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
   onRemove?: (video: VideoSummary) => void;
@@ -27,6 +28,7 @@ export function VideoCard({
   onOpenChannel,
   onToggleWatched,
   onReportAi,
+  onMuteTopic,
   isWantToWatch = false,
   onToggleWantToWatch,
   onRemove,
@@ -35,67 +37,37 @@ export function VideoCard({
 }: VideoCardProps) {
   const prefetchTimerRef = useRef<number | null>(null);
   const previewTimerRef = useRef<number | null>(null);
-  const [previewActive, setPreviewActive] = useState(false);
-  const [previewLoaded, setPreviewLoaded] = useState(false);
-  const [proxyBaseUrl, setProxyBaseUrl] = useState<string | null>(null);
+  const hoverTokenRef = useRef(0);
+  const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
+  const [previewReady, setPreviewReady] = useState(false);
 
   const metaParts = [video.viewCountText, video.publishedText].filter(Boolean);
   const isWatched = video.percentWatched >= 85;
 
-  // Subscribe to the global single-preview slot so only one preview ever plays at once,
-  // and scrolling immediately tears down active previews for buttery 120fps scrolling.
+  // Global single-slot coordinator: only one preview ever plays at once,
+  // and scrolling immediately clears it for 120fps scrolling.
   useEffect(() => {
     return subscribeHoverPreview((activeId) => {
       if (activeId !== video.id) {
-        setPreviewActive(false);
-        setPreviewLoaded(false);
+        hoverTokenRef.current += 1;
+        setPreviewSrc(null);
+        setPreviewReady(false);
       }
     });
   }, [video.id]);
 
-  // Clean up pending timers on unmount.
+  // Clean up timers on unmount.
   useEffect(() => {
     return () => {
+      hoverTokenRef.current += 1;
       if (prefetchTimerRef.current !== null) window.clearTimeout(prefetchTimerRef.current);
       if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
     };
   }, []);
 
-  const previewUrl = useMemo(() => {
-    if (!previewActive) return null;
-    if (isTauriRuntime()) {
-      if (!proxyBaseUrl) return null;
-      return `${proxyBaseUrl}/embed/${encodeURIComponent(video.id)}?preview=1`;
-    }
-    return `https://www.youtube.com/embed/${encodeURIComponent(video.id)}?autoplay=1&mute=1&controls=0&rel=0&playsinline=1&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0&loop=1&playlist=${encodeURIComponent(video.id)}`;
-  }, [previewActive, proxyBaseUrl, video.id]);
-
-  const handleMouseEnter = () => {
-    // 1. Hover-to-Prefetch: pre-resolve player metadata after 180ms hover.
-    prefetchTimerRef.current = window.setTimeout(() => {
-      void prefetchVideo(video.id);
-    }, 180);
-
-    // 2. Hover Video Preview: start muted inline preview after 550ms deliberate hover.
-    if (hoverPreviewEnabled && canHoverPreview()) {
-      previewTimerRef.current = window.setTimeout(() => {
-        if (isTauriRuntime()) {
-          void getProxyBaseUrl().then((url) => {
-            if (url) {
-              setProxyBaseUrl(url);
-              setActiveHoverPreview(video.id);
-              setPreviewActive(true);
-            }
-          });
-        } else {
-          setActiveHoverPreview(video.id);
-          setPreviewActive(true);
-        }
-      }, 550);
-    }
-  };
-
-  const handleMouseLeave = () => {
+  const stopPreview = () => {
+    hoverTokenRef.current += 1;
     if (prefetchTimerRef.current !== null) {
       window.clearTimeout(prefetchTimerRef.current);
       prefetchTimerRef.current = null;
@@ -104,10 +76,34 @@ export function VideoCard({
       window.clearTimeout(previewTimerRef.current);
       previewTimerRef.current = null;
     }
-    if (previewActive) {
-      setPreviewActive(false);
-      setPreviewLoaded(false);
+    if (videoPreviewRef.current) {
+      videoPreviewRef.current.pause();
+    }
+    if (previewSrc !== null) {
+      setPreviewSrc(null);
+      setPreviewReady(false);
       setActiveHoverPreview(null);
+    }
+  };
+
+  const handleMouseEnter = () => {
+    const token = ++hoverTokenRef.current;
+
+    // 1. Hover-to-Prefetch: pre-resolve player metadata after 160ms hover.
+    prefetchTimerRef.current = window.setTimeout(() => {
+      void prefetchVideo(video.id);
+    }, 160);
+
+    // 2. Spotless Control-Free Hover Video Preview: native muted <video> served from Rust proxy.
+    if (hoverPreviewEnabled && canHoverPreview() && isTauriRuntime()) {
+      previewTimerRef.current = window.setTimeout(() => {
+        void getPreviewStreamUrl(video.id).then((url) => {
+          if (!url || hoverTokenRef.current !== token) return;
+          setActiveHoverPreview(video.id);
+          setPreviewReady(false);
+          setPreviewSrc(url);
+        });
+      }, 420);
     }
   };
 
@@ -115,17 +111,17 @@ export function VideoCard({
     <article
       className={`video-card ${layout === "list" ? "video-card-list" : ""}`}
       onClick={() => {
-        handleMouseLeave();
+        stopPreview();
         onSelect?.(video);
       }}
       onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      onMouseLeave={stopPreview}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          handleMouseLeave();
+          stopPreview();
           onSelect?.(video);
         }
       }}
@@ -143,44 +139,42 @@ export function VideoCard({
           <div className="video-thumb video-thumb-placeholder" />
         )}
 
-        {previewUrl && (
-          <iframe
-            className={`video-hover-preview ${previewLoaded ? "video-hover-preview-ready" : ""}`}
-            src={previewUrl}
-            title={`Preview: ${video.title}`}
-            allow="autoplay; encrypted-media"
-            referrerPolicy="strict-origin-when-cross-origin"
-            tabIndex={-1}
+        {previewSrc && (
+          <video
+            ref={videoPreviewRef}
+            className={`video-hover-preview ${previewReady ? "video-hover-preview-ready" : ""}`}
+            src={previewSrc}
+            muted
+            autoPlay
+            loop
+            playsInline
+            controls={false}
+            disablePictureInPicture
+            preload="auto"
             aria-hidden="true"
-            onLoad={() => {
-              // Give the YouTube player a brief beat to paint the first video frame before fading in.
-              window.setTimeout(() => setPreviewLoaded(true), 260);
+            onPlaying={() => setPreviewReady(true)}
+            onError={() => {
+              setPreviewSrc(null);
+              setPreviewReady(false);
             }}
           />
         )}
 
-        {previewActive && (
-          <span className="video-preview-pill">
-            <span className="preview-pulse-dot" />
-            Preview
-          </span>
-        )}
-
-        {isWatched && (
+        {isWatched && !previewReady && (
           <span className="video-watched-badge" title="Watched">
             <Check size={11} />
             Watched
           </span>
         )}
 
-        {isWantToWatch && !isWatched && (
+        {isWantToWatch && !isWatched && !previewReady && (
           <span className="video-saved-badge" title="Tagged Want to Watch">
             <Bookmark size={10} fill="currentColor" />
             Saved
           </span>
         )}
 
-        {video.isAiGenerated && (
+        {video.isAiGenerated && !previewReady && (
           <span
             className="video-ai-badge"
             title={`AI Generated${video.aiScore ? ` (${video.aiScore}%)` : ""}${video.aiReasons ? ` — ${video.aiReasons}` : ""}`}
@@ -189,14 +183,15 @@ export function VideoCard({
           </span>
         )}
 
-        {video.isLive ? (
-          <span className="video-duration video-duration-live">
-            <Radio size={11} />
-            LIVE
-          </span>
-        ) : (
-          video.durationText && <span className="video-duration">{video.durationText}</span>
-        )}
+        {!previewReady &&
+          (video.isLive ? (
+            <span className="video-duration video-duration-live">
+              <Radio size={11} />
+              LIVE
+            </span>
+          ) : (
+            video.durationText && <span className="video-duration">{video.durationText}</span>
+          ))}
 
         {video.percentWatched > 0 && (
           <div className="video-progress-track" title={`${video.percentWatched}% watched`}>
@@ -258,6 +253,15 @@ export function VideoCard({
               onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
             >
               <Bookmark size={13} fill={isWantToWatch ? "currentColor" : "none"} />
+            </button>
+          )}
+          {onMuteTopic && (
+            <button
+              className="icon-button-xs"
+              title="Don't recommend this video topic"
+              onClick={() => onMuteTopic(video)}
+            >
+              <Ban size={13} />
             </button>
           )}
           {onToggleWatched && (

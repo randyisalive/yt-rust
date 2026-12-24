@@ -3,8 +3,8 @@ pub mod memory;
 pub mod thumbnails;
 
 pub use db::{
-    CachedAiStatus, DailyWatchBucket, Database, DbHealth, FlaggedAiChannel, TopChannelStat,
-    UserStats,
+    CachedAiStatus, DailyWatchBucket, Database, DbHealth, FlaggedAiChannel, MutedTopic,
+    TopChannelStat, UserStats,
 };
 pub use memory::{CacheStats, MemoryCache};
 pub use thumbnails::{ThumbnailCache, ThumbnailCacheStats};
