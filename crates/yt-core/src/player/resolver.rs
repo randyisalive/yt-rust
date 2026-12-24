@@ -1,12 +1,15 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::Client;
 use serde_json::{json, Value};
-use tracing::info;
+use tracing::{debug, info, warn};
 
 use crate::auth::session::GoogleSession;
-use crate::auth::signer::{build_auth_headers, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT_VERSION};
+use crate::auth::signer::{
+    build_auth_headers, DEFAULT_USER_AGENT, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT_VERSION,
+};
 use crate::error::{CoreError, Result};
 use crate::player::models::{
     CaptionTrack, PlaybackStreamSet, PlaybackTracking, StreamFormat, VideoDetails,
@@ -15,7 +18,72 @@ use crate::player::models::{
 /// Enhanced bitrate YouTube Premium `itag` values (e.g. 1080p Premium VP9 / AVC / AV1).
 const PREMIUM_ITAGS: &[u32] = &[616, 356, 721];
 
-/// Authenticated `/youtubei/v1/player` resolver unlocking YouTube Premium bitrates & ad-free streams.
+const ANDROID_CLIENT_VERSION: &str = "20.10.38";
+const ANDROID_USER_AGENT: &str =
+    "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
+
+const IOS_CLIENT_VERSION: &str = "20.10.4";
+const IOS_USER_AGENT: &str =
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+#[derive(Clone, Copy)]
+enum PlayerClientProfile {
+    Android,
+    Ios,
+    Web,
+}
+
+impl PlayerClientProfile {
+    fn name(&self) -> &'static str {
+        match self {
+            PlayerClientProfile::Android => "ANDROID",
+            PlayerClientProfile::Ios => "IOS",
+            PlayerClientProfile::Web => "WEB",
+        }
+    }
+
+    fn user_agent(&self) -> &'static str {
+        match self {
+            PlayerClientProfile::Android => ANDROID_USER_AGENT,
+            PlayerClientProfile::Ios => IOS_USER_AGENT,
+            PlayerClientProfile::Web => DEFAULT_USER_AGENT,
+        }
+    }
+
+    fn client_context(&self) -> Value {
+        match self {
+            PlayerClientProfile::Android => json!({
+                "clientName": "ANDROID",
+                "clientVersion": ANDROID_CLIENT_VERSION,
+                "androidSdkVersion": 34,
+                "osName": "Android",
+                "osVersion": "14",
+                "hl": "en",
+                "gl": "US"
+            }),
+            PlayerClientProfile::Ios => json!({
+                "clientName": "IOS",
+                "clientVersion": IOS_CLIENT_VERSION,
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.0.22D63",
+                "hl": "en",
+                "gl": "US"
+            }),
+            PlayerClientProfile::Web => json!({
+                "clientName": "WEB",
+                "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
+                "hl": "en",
+                "gl": "US"
+            }),
+        }
+    }
+}
+
+/// Multi-client `/youtubei/v1/player` resolver.
+/// Uses `ANDROID` -> `IOS` -> authenticated `WEB` fallback so direct `HTTP 206` playable URLs
+/// up to 4K + AAC `140` audio always work reliably without `signatureCipher` / SABR blocks.
 #[derive(Clone)]
 pub struct PlayerResolver {
     http: Client,
@@ -49,24 +117,82 @@ impl PlayerResolver {
         session: Option<&GoogleSession>,
         video_id: &str,
     ) -> Result<PlaybackStreamSet> {
+        let profiles = [
+            PlayerClientProfile::Android,
+            PlayerClientProfile::Ios,
+            PlayerClientProfile::Web,
+        ];
+
+        let mut last_err: Option<CoreError> = None;
+
+        for profile in profiles {
+            match self.resolve_with_profile(profile, session, video_id).await {
+                Ok(set) => {
+                    let has_playable =
+                        !set.video_formats.is_empty() || !set.progressive_formats.is_empty();
+                    if has_playable {
+                        info!(
+                            video_id = %video_id,
+                            client = profile.name(),
+                            progressive = set.progressive_formats.len(),
+                            adaptive_video = set.video_formats.len(),
+                            adaptive_audio = set.audio_formats.len(),
+                            premium = set.has_premium_quality,
+                            "Resolved playable streams"
+                        );
+                        return Ok(set);
+                    }
+                    debug!(
+                        video_id = %video_id,
+                        client = profile.name(),
+                        "Player profile returned zero direct stream URLs; trying fallback"
+                    );
+                }
+                Err(err) => {
+                    warn!(
+                        video_id = %video_id,
+                        client = profile.name(),
+                        error = %err,
+                        "Player profile failed; trying fallback"
+                    );
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            CoreError::Internal("No playable stream URLs returned by YouTube".to_string())
+        }))
+    }
+
+    async fn resolve_with_profile(
+        &self,
+        profile: PlayerClientProfile,
+        session: Option<&GoogleSession>,
+        video_id: &str,
+    ) -> Result<PlaybackStreamSet> {
         let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/player?prettyPrint=false");
         let body = json!({
             "videoId": video_id,
             "contentCheckOk": true,
             "racyCheckOk": true,
             "context": {
-                "client": {
-                    "clientName": "WEB",
-                    "clientVersion": YOUTUBE_WEB_CLIENT_VERSION,
-                    "hl": "en",
-                    "gl": "US"
-                }
+                "client": profile.client_context()
             }
         });
 
-        let mut req = self.http.post(&url).json(&body);
-        if let Some(sess) = session {
-            req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
+        let mut req = self
+            .http
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", profile.user_agent())
+            .json(&body);
+
+        // Attach Google cookies only on WEB profile (mobile client endpoints reject WEB cookies).
+        if matches!(profile, PlayerClientProfile::Web) {
+            if let Some(sess) = session {
+                req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
+            }
         }
 
         let response = req
@@ -76,7 +202,8 @@ impl PlayerResolver {
 
         if !response.status().is_success() {
             return Err(CoreError::Internal(format!(
-                "YouTube player returned HTTP {}",
+                "YouTube player ({}) returned HTTP {}",
+                profile.name(),
                 response.status()
             )));
         }
@@ -86,21 +213,20 @@ impl PlayerResolver {
             .await
             .map_err(|e| CoreError::Internal(format!("Invalid player JSON: {e}")))?;
 
-        let stream_set = parse_player_response(&payload, video_id)?;
-        info!(
-            video_id = %video_id,
-            progressive = stream_set.progressive_formats.len(),
-            adaptive_video = stream_set.video_formats.len(),
-            adaptive_audio = stream_set.audio_formats.len(),
-            premium = stream_set.has_premium_quality,
-            "Resolved player streams"
-        );
-        Ok(stream_set)
+        parse_player_response_with_ua(&payload, video_id, Some(profile.user_agent()))
     }
 }
 
 /// Parses InnerTube `/youtubei/v1/player` JSON into structured formats, captions, details, and tracking URLs.
 pub fn parse_player_response(payload: &Value, fallback_video_id: &str) -> Result<PlaybackStreamSet> {
+    parse_player_response_with_ua(payload, fallback_video_id, None)
+}
+
+pub fn parse_player_response_with_ua(
+    payload: &Value,
+    fallback_video_id: &str,
+    user_agent: Option<&str>,
+) -> Result<PlaybackStreamSet> {
     let playability = payload
         .pointer("/playabilityStatus/status")
         .and_then(|v| v.as_str())
@@ -111,7 +237,9 @@ pub fn parse_player_response(payload: &Value, fallback_video_id: &str) -> Result
             .pointer("/playabilityStatus/reason")
             .and_then(|v| v.as_str())
             .unwrap_or("Video unavailable");
-        return Err(CoreError::Internal(format!("Unplayable ({playability}): {reason}")));
+        return Err(CoreError::Internal(format!(
+            "Unplayable ({playability}): {reason}"
+        )));
     }
 
     let vd = payload.get("videoDetails").unwrap_or(&Value::Null);
@@ -131,7 +259,10 @@ pub fn parse_player_response(payload: &Value, fallback_video_id: &str) -> Result
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown Channel")
             .to_string(),
-        channel_id: vd.get("channelId").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        channel_id: vd
+            .get("channelId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
         length_seconds: vd
             .get("lengthSeconds")
             .and_then(|v| v.as_str())
@@ -160,6 +291,8 @@ pub fn parse_player_response(payload: &Value, fallback_video_id: &str) -> Result
     let mut progressive_formats = Vec::new();
     let mut video_formats = Vec::new();
     let mut audio_formats = Vec::new();
+    let mut seen_video_itags = HashSet::new();
+    let mut seen_audio_itags = HashSet::new();
     let mut has_premium_quality = false;
 
     if let Some(arr) = payload
@@ -167,7 +300,7 @@ pub fn parse_player_response(payload: &Value, fallback_video_id: &str) -> Result
         .and_then(|v| v.as_array())
     {
         for f in arr {
-            if let Some(fmt) = parse_format(f, true) {
+            if let Some(fmt) = parse_format(f, true, user_agent) {
                 progressive_formats.push(fmt);
             }
         }
@@ -178,28 +311,45 @@ pub fn parse_player_response(payload: &Value, fallback_video_id: &str) -> Result
         .and_then(|v| v.as_array())
     {
         for f in arr {
-            if let Some(fmt) = parse_format(f, false) {
+            if let Some(fmt) = parse_format(f, false, user_agent) {
                 if fmt.is_premium_bitrate {
                     has_premium_quality = true;
                 }
                 if fmt.is_audio_only {
-                    audio_formats.push(fmt);
-                } else {
+                    // Prefer first (default/original language) track per itag.
+                    if seen_audio_itags.insert(fmt.itag) {
+                        audio_formats.push(fmt);
+                    }
+                } else if seen_video_itags.insert(fmt.itag) {
                     video_formats.push(fmt);
                 }
             }
         }
     }
 
-    progressive_formats.sort_by(|a, b| b.height.unwrap_or(0).cmp(&a.height.unwrap_or(0)).then(b.bitrate.cmp(&a.bitrate)));
+    progressive_formats.sort_by(|a, b| {
+        b.height
+            .unwrap_or(0)
+            .cmp(&a.height.unwrap_or(0))
+            .then(b.bitrate.cmp(&a.bitrate))
+    });
     video_formats.sort_by(|a, b| {
+        // Prefer highest resolution, then H.264/MP4 compatibility for native WKWebView decoding.
+        let a_avc = a.mime_type.starts_with("video/mp4") && a.codec.starts_with("avc1");
+        let b_avc = b.mime_type.starts_with("video/mp4") && b.codec.starts_with("avc1");
         b.height
             .unwrap_or(0)
             .cmp(&a.height.unwrap_or(0))
             .then(b.is_premium_bitrate.cmp(&a.is_premium_bitrate))
+            .then(b_avc.cmp(&a_avc))
             .then(b.bitrate.cmp(&a.bitrate))
     });
-    audio_formats.sort_by_key(|a| std::cmp::Reverse(a.bitrate));
+    audio_formats.sort_by(|a, b| {
+        // Prefer audio/mp4 (AAC itag 140) for universal WKWebView / Safari playback.
+        let a_mp4 = a.mime_type.starts_with("audio/mp4");
+        let b_mp4 = b.mime_type.starts_with("audio/mp4");
+        b_mp4.cmp(&a_mp4).then(b.bitrate.cmp(&a.bitrate))
+    });
 
     let captions = parse_captions(payload);
     let tracking = PlaybackTracking {
@@ -231,14 +381,21 @@ pub fn parse_player_response(payload: &Value, fallback_video_id: &str) -> Result
     })
 }
 
-fn parse_format(f: &Value, is_progressive: bool) -> Option<StreamFormat> {
+fn parse_format(f: &Value, is_progressive: bool, user_agent: Option<&str>) -> Option<StreamFormat> {
     let url = f.get("url").and_then(|v| v.as_str())?;
     let itag = f.get("itag").and_then(|v| v.as_u64())? as u32;
-    let mime_type = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mime_type = f
+        .get("mimeType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let is_audio_only = mime_type.starts_with("audio/");
     let is_video_only = !is_progressive && !is_audio_only;
 
-    let raw_label = f.get("qualityLabel").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let raw_label = f
+        .get("qualityLabel")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let is_premium_bitrate = PREMIUM_ITAGS.contains(&itag)
         || raw_label
             .as_deref()
@@ -280,6 +437,7 @@ fn parse_format(f: &Value, is_progressive: bool) -> Option<StreamFormat> {
         is_progressive,
         is_premium_bitrate,
         codec,
+        user_agent: user_agent.map(|s| s.to_string()),
     })
 }
 
@@ -368,6 +526,12 @@ mod tests {
                         "url": "https://rr1---sn-test.googlevideo.com/videoplayback?itag=251",
                         "mimeType": "audio/webm; codecs=\"opus\"",
                         "bitrate": 160000
+                    },
+                    {
+                        "itag": 140,
+                        "url": "https://rr1---sn-test.googlevideo.com/videoplayback?itag=140",
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "bitrate": 130000
                     }
                 ]
             },
@@ -380,8 +544,12 @@ mod tests {
         let parsed = parse_player_response(&sample, "vidPremium1").expect("parse");
         assert!(parsed.has_premium_quality);
         assert_eq!(parsed.progressive_formats.len(), 1);
-        assert_eq!(parsed.video_formats[0].quality_label.as_deref(), Some("1080p Premium"));
-        assert_eq!(parsed.audio_formats[0].itag, 251);
+        assert_eq!(
+            parsed.video_formats[0].quality_label.as_deref(),
+            Some("1080p Premium")
+        );
+        // AAC audio/mp4 (itag 140) is prioritized first for universal WKWebView compatibility.
+        assert_eq!(parsed.audio_formats[0].itag, 140);
         assert!(parsed.tracking.watchtime_url.is_some());
     }
 }

@@ -7,6 +7,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{debug, info, warn};
 
+#[derive(Clone)]
+struct RegisteredStream {
+    remote_url: String,
+    user_agent: Option<String>,
+}
+
 /// Strict SSRF guard: the local stream proxy only forwards requests to official Googlevideo CDN hosts.
 pub fn is_allowed_media_host(url: &str) -> bool {
     let parsed = match url::Url::parse(url) {
@@ -23,11 +29,11 @@ pub fn is_allowed_media_host(url: &str) -> bool {
 }
 
 /// Lightweight localhost HTTP Range proxy (`127.0.0.1:<port>`) backed by pooled HTTP/2 `reqwest`.
-/// Eliminates CORS issues and maps short opaque tokens -> signed Googlevideo URLs.
+/// Eliminates CORS issues, forwards exact matching client User-Agent, and supports HTTP 206 seeking.
 #[derive(Clone)]
 pub struct StreamProxy {
     base_url: String,
-    tokens: Arc<Mutex<HashMap<String, String>>>,
+    tokens: Arc<Mutex<HashMap<String, RegisteredStream>>>,
 }
 
 impl StreamProxy {
@@ -36,7 +42,8 @@ impl StreamProxy {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let base_url = format!("http://127.0.0.1:{port}");
-        let tokens: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let tokens: Arc<Mutex<HashMap<String, RegisteredStream>>> =
+            Arc::new(Mutex::new(HashMap::new()));
         let tokens_bg = tokens.clone();
 
         info!(base_url = %base_url, "Localhost Rust media range proxy started");
@@ -69,13 +76,25 @@ impl StreamProxy {
     }
 
     /// Registers a Googlevideo URL and returns a local `http://127.0.0.1:<port>/stream/<token>` URL.
-    pub fn register_stream(&self, video_id: &str, itag: u32, remote_url: String) -> String {
+    pub fn register_stream(
+        &self,
+        video_id: &str,
+        itag: u32,
+        remote_url: String,
+        user_agent: Option<String>,
+    ) -> String {
         let token = format!("{video_id}_{itag}");
         if let Ok(mut map) = self.tokens.lock() {
             if map.len() > 256 {
                 map.clear();
             }
-            map.insert(token.clone(), remote_url);
+            map.insert(
+                token.clone(),
+                RegisteredStream {
+                    remote_url,
+                    user_agent,
+                },
+            );
         }
         format!("{}/stream/{token}", self.base_url)
     }
@@ -84,7 +103,7 @@ impl StreamProxy {
 async fn handle_connection(
     mut socket: TcpStream,
     http: Client,
-    tokens: Arc<Mutex<HashMap<String, String>>>,
+    tokens: Arc<Mutex<HashMap<String, RegisteredStream>>>,
 ) -> std::io::Result<()> {
     let mut buf = vec![0u8; 8192];
     let n = socket.read(&mut buf).await?;
@@ -102,23 +121,27 @@ async fn handle_connection(
     if method == "OPTIONS" {
         let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nConnection: close\r\n\r\n";
         socket.write_all(resp.as_bytes()).await?;
+        let _ = socket.flush().await;
         return Ok(());
     }
 
-    let Some(token) = path.strip_prefix("/stream/").map(|s| s.split('?').next().unwrap_or(s)) else {
+    let Some(token) = path
+        .strip_prefix("/stream/")
+        .map(|s| s.split('?').next().unwrap_or(s))
+    else {
         let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found";
         socket.write_all(resp.as_bytes()).await?;
         return Ok(());
     };
 
-    let target_url = tokens.lock().ok().and_then(|m| m.get(token).cloned());
-    let Some(remote_url) = target_url else {
+    let entry = tokens.lock().ok().and_then(|m| m.get(token).cloned());
+    let Some(stream) = entry else {
         let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 14\r\nConnection: close\r\n\r\nUnknown stream";
         socket.write_all(resp.as_bytes()).await?;
         return Ok(());
     };
 
-    if !is_allowed_media_host(&remote_url) {
+    if !is_allowed_media_host(&stream.remote_url) {
         let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
         socket.write_all(resp.as_bytes()).await?;
         return Ok(());
@@ -134,14 +157,18 @@ async fn handle_connection(
         }
     }
 
-    let mut upstream_req = http.get(&remote_url);
-    if let Some(range) = range_header {
+    let mut upstream_req = http.get(&stream.remote_url);
+    if let Some(ua) = stream.user_agent.as_deref() {
+        upstream_req = upstream_req.header("User-Agent", ua);
+    }
+    if let Some(range) = range_header.as_deref() {
         upstream_req = upstream_req.header("Range", range);
     }
 
     let mut upstream = match upstream_req.send().await {
         Ok(r) => r,
         Err(err) => {
+            warn!(token = %token, error = %err, "Proxy upstream request failed");
             let body = format!("Upstream error: {err}");
             let header = format!(
                 "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -154,22 +181,31 @@ async fn handle_connection(
     };
 
     let status = upstream.status();
-    let status_line = format!(
+    if !status.is_success() {
+        warn!(token = %token, status = %status, range = ?range_header, "Googlevideo returned non-2xx status");
+    }
+
+    let mut header_out = format!(
         "HTTP/1.1 {} {}\r\n",
         status.as_u16(),
         status.canonical_reason().unwrap_or("OK")
     );
-    let mut header_out = status_line;
     header_out.push_str("Access-Control-Allow-Origin: *\r\n");
+    header_out.push_str("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n");
     header_out.push_str("Accept-Ranges: bytes\r\n");
 
-    for name in ["content-type", "content-length", "content-range"] {
-        if let Some(val) = upstream.headers().get(name).and_then(|v| v.to_str().ok()) {
-            header_out.push_str(&format!("{name}: {val}\r\n"));
+    for (lower, canonical) in [
+        ("content-type", "Content-Type"),
+        ("content-length", "Content-Length"),
+        ("content-range", "Content-Range"),
+    ] {
+        if let Some(val) = upstream.headers().get(lower).and_then(|v| v.to_str().ok()) {
+            header_out.push_str(&format!("{canonical}: {val}\r\n"));
         }
     }
     header_out.push_str("Connection: close\r\n\r\n");
     socket.write_all(header_out.as_bytes()).await?;
+    let _ = socket.flush().await;
 
     if method == "HEAD" {
         return Ok(());
@@ -180,6 +216,7 @@ async fn handle_connection(
             break;
         }
     }
+    let _ = socket.flush().await;
 
     Ok(())
 }
@@ -190,9 +227,15 @@ mod tests {
 
     #[test]
     fn enforces_googlevideo_host_allowlist() {
-        assert!(is_allowed_media_host("https://rr2---sn-4g5ednsl.googlevideo.com/videoplayback?x=1"));
-        assert!(!is_allowed_media_host("http://rr2.googlevideo.com/videoplayback"));
+        assert!(is_allowed_media_host(
+            "https://rr2---sn-4g5ednsl.googlevideo.com/videoplayback?x=1"
+        ));
+        assert!(!is_allowed_media_host(
+            "http://rr2.googlevideo.com/videoplayback"
+        ));
         assert!(!is_allowed_media_host("https://127.0.0.1:8080/secret"));
-        assert!(!is_allowed_media_host("https://evil.example.com/googlevideo.com"));
+        assert!(!is_allowed_media_host(
+            "https://evil.example.com/googlevideo.com"
+        ));
     }
 }

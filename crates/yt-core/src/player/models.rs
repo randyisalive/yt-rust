@@ -17,6 +17,8 @@ pub struct StreamFormat {
     pub is_progressive: bool,
     pub is_premium_bitrate: bool,
     pub codec: String,
+    #[serde(default)]
+    pub user_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-24 — Fix Video Playback on macOS WKWebView
+
+### Fixed
+- Switched `PlayerResolver` to a multi-client fallback chain (`ANDROID` `20.10.38` -> `IOS` `20.10.4` -> authenticated `WEB`) because YouTube's `WEB` client returned `UNPLAYABLE` or ciphered/blocked `360p`-only streams without adaptive video/audio URLs.
+- Forwarded the exact matching client `User-Agent` through `StreamProxy`, normalized canonical response headers (`Content-Type`, `Content-Length`, `Content-Range`), added `flush()` and non-2xx upstream warning logs.
+- Deduplicated adaptive tracks per `itag` (keeping original/default language) and prioritized H.264 (`avc1`) MP4 + AAC (`mp4a` `140`) for native hardware decoding in macOS `WKWebView`.
+- Bumped player cache key to `v2:{video_id}` so stale `WEB`-only entries aren't reused.
+- Added explicit `MediaError` display overlay and tighter audio/video sync (`waiting`/`playing`/`timeupdate`/`ratechange`) in `VideoPlayerView`.
+
 ## [1.0.0] - 2026-12-24 — Stable Production Release
 
 ### Added

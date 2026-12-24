@@ -3,12 +3,12 @@ import {
   ArrowLeft,
   Crown,
   Maximize2,
+  MessageSquare,
   Minimize2,
   PictureInPicture2,
   Settings2,
   ThumbsDown,
   ThumbsUp,
-  MessageSquare,
 } from "lucide-react";
 import type { PlaybackStreamSet, StreamFormat, VideoSummary } from "../../types/app";
 
@@ -28,6 +28,22 @@ interface VideoPlayerViewProps {
 }
 
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+
+function formatMediaError(err: MediaError | null): string {
+  if (!err) return "Playback failed in WebView.";
+  switch (err.code) {
+    case MediaError.MEDIA_ERR_ABORTED:
+      return "Playback aborted.";
+    case MediaError.MEDIA_ERR_NETWORK:
+      return "Network error while streaming video chunks.";
+    case MediaError.MEDIA_ERR_DECODE:
+      return "Decoder error — try switching to an H.264 (MP4) quality in the gear menu.";
+    case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
+      return "Format/codec not supported by WKWebView — try switching to H.264 (MP4) in the quality menu.";
+    default:
+      return err.message || "Unknown playback error.";
+  }
+}
 
 export function VideoPlayerView({
   video,
@@ -52,9 +68,10 @@ export function VideoPlayerView({
   const [selectedItag, setSelectedItag] = useState<number | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [showSettings, setShowSettings] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");
 
-  // Prefer progressive formats for instant single-element playback; expose adaptive/Premium video options with synced audio track.
+  // Prefer H.264 MP4 formats first so macOS WKWebView uses hardware decoding with zero codec errors.
   const availableFormats = useMemo<StreamFormat[]>(() => {
     if (!streamSet) return [];
     const seen = new Set<number>();
@@ -74,14 +91,37 @@ export function VideoPlayerView({
       const match = availableFormats.find((f) => f.itag === selectedItag);
       if (match) return match;
     }
-    // Auto-select progressive MP4 first for guaranteed audio+video playback in WebView, otherwise highest video format.
-    return streamSet.progressiveFormats[0] ?? streamSet.videoFormats[0] ?? null;
+    // 1. Prefer H.264 (avc1) adaptive MP4 up to 1080p for instant native macOS WKWebView playback.
+    const bestAvc1080 = streamSet.videoFormats.find(
+      (f) =>
+        f.mimeType.startsWith("video/mp4") &&
+        f.codec.startsWith("avc1") &&
+        (f.height ?? 0) <= 1080,
+    );
+    if (bestAvc1080) return bestAvc1080;
+
+    // 2. Fallback to any H.264 MP4 or progressive MP4.
+    const anyAvc = streamSet.videoFormats.find(
+      (f) => f.mimeType.startsWith("video/mp4") && f.codec.startsWith("avc1"),
+    );
+    return anyAvc ?? streamSet.progressiveFormats[0] ?? streamSet.videoFormats[0] ?? null;
   }, [streamSet, availableFormats, selectedItag]);
 
   const companionAudio = useMemo<StreamFormat | null>(() => {
     if (!streamSet || !activeFormat || activeFormat.isProgressive) return null;
-    return streamSet.audioFormats[0] ?? null;
+    // Prefer audio/mp4 (AAC itag 140) for universal WebKit compatibility.
+    return (
+      streamSet.audioFormats.find((f) => f.mimeType.startsWith("audio/mp4")) ??
+      streamSet.audioFormats[0] ??
+      null
+    );
   }, [streamSet, activeFormat]);
+
+  // Clear local error & resume flag when switching videos or formats.
+  useEffect(() => {
+    setMediaError(null);
+    appliedResumeRef.current = false;
+  }, [video.id, activeFormat?.itag]);
 
   // Apply playback rate changes to video and companion audio.
   useEffect(() => {
@@ -89,12 +129,6 @@ export function VideoPlayerView({
     if (audioRef.current) audioRef.current.playbackRate = playbackRate;
   }, [playbackRate, activeFormat]);
 
-  // Reset resume flag when switching videos.
-  useEffect(() => {
-    appliedResumeRef.current = false;
-  }, [video.id]);
-
-  // Keep companion adaptive audio synced with video element.
   const syncAudioTime = useCallback(() => {
     if (!companionAudio || !videoRef.current || !audioRef.current) return;
     if (Math.abs(audioRef.current.currentTime - videoRef.current.currentTime) > 0.25) {
@@ -120,7 +154,7 @@ export function VideoPlayerView({
     };
   }, [onReportProgress, video.id]);
 
-  // Keyboard shortcuts (Space/K, J/L, M, F, T, 0-9).
+  // Keyboard shortcuts (Space/K, J/L, M, F, T, ,/., 0-9).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -204,22 +238,29 @@ export function VideoPlayerView({
 
       <div className="player-stage" ref={containerRef}>
         {loading && !activeFormat && (
-          <div className="player-loading">Resolving authenticated stream via Rust proxy...</div>
+          <div className="player-loading">Resolving playable stream via Rust proxy...</div>
         )}
-        {error && <div className="player-error">{error}</div>}
+        {(error || mediaError) && (
+          <div className="player-error">{error ?? mediaError}</div>
+        )}
 
         {activeFormat && (
           <>
             <video
+              key={activeFormat.url}
               ref={videoRef}
               className="player-video"
               src={activeFormat.url}
               controls
               autoPlay
               playsInline
-              muted={Boolean(companionAudio)}
+              preload="auto"
               onLoadedMetadata={(e) => {
-                if (!appliedResumeRef.current && resumeSeconds > 5 && e.currentTarget.duration > resumeSeconds + 5) {
+                if (
+                  !appliedResumeRef.current &&
+                  resumeSeconds > 5 &&
+                  e.currentTarget.duration > resumeSeconds + 5
+                ) {
                   e.currentTarget.currentTime = resumeSeconds;
                   appliedResumeRef.current = true;
                   syncAudioTime();
@@ -228,8 +269,19 @@ export function VideoPlayerView({
               onPlay={() => {
                 if (companionAudio && audioRef.current) {
                   syncAudioTime();
-                  void audioRef.current.play();
+                  void audioRef.current.play().catch(() => {});
                 }
+              }}
+              onPlaying={() => {
+                if (companionAudio && audioRef.current) {
+                  syncAudioTime();
+                  if (audioRef.current.paused) {
+                    void audioRef.current.play().catch(() => {});
+                  }
+                }
+              }}
+              onWaiting={() => {
+                audioRef.current?.pause();
               }}
               onPause={(e) => {
                 audioRef.current?.pause();
@@ -242,11 +294,16 @@ export function VideoPlayerView({
                 }
               }}
               onSeeked={syncAudioTime}
+              onTimeUpdate={syncAudioTime}
               onVolumeChange={(e) => {
                 if (audioRef.current) {
                   audioRef.current.volume = e.currentTarget.volume;
                   audioRef.current.muted = e.currentTarget.muted;
                 }
+              }}
+              onError={(e) => {
+                const msg = formatMediaError(e.currentTarget.error);
+                setMediaError(msg);
               }}
             >
               {streamSet?.captions.map((track) => (
@@ -260,7 +317,12 @@ export function VideoPlayerView({
               ))}
             </video>
             {companionAudio && (
-              <audio ref={audioRef} src={companionAudio.url} preload="auto" />
+              <audio
+                key={companionAudio.url}
+                ref={audioRef}
+                src={companionAudio.url}
+                preload="auto"
+              />
             )}
           </>
         )}
@@ -366,7 +428,8 @@ export function VideoPlayerView({
                         <option key={f.itag} value={f.itag}>
                           {f.qualityLabel ?? `${f.height ?? "?"}p`}
                           {f.isPremiumBitrate ? " ★" : ""}
-                          {f.fps && f.fps > 30 ? ` ${f.fps}fps` : ""} ({f.isProgressive ? "MP4" : f.codec.split(".")[0]})
+                          {f.fps && f.fps > 30 ? ` ${f.fps}fps` : ""} (
+                          {f.isProgressive ? "MP4" : f.codec.split(".")[0]})
                         </option>
                       ))}
                     </select>
@@ -392,7 +455,8 @@ export function VideoPlayerView({
         </div>
 
         <p className="player-description">
-          {streamSet?.details.description || "Shortcuts: Space/K play-pause • J/L -/+10s • M mute • F fullscreen • T theater • ,/. speed • 0–9 seek"}
+          {streamSet?.details.description ||
+            "Shortcuts: Space/K play-pause • J/L -/+10s • M mute • F fullscreen • T theater • ,/. speed • 0–9 seek"}
         </p>
       </div>
 

@@ -3,14 +3,19 @@ use yt_core::{PlaybackStreamSet, StreamFormat};
 
 use crate::AppState;
 
+fn cache_key(video_id: &str) -> String {
+    format!("v2:{video_id}")
+}
+
 #[tauri::command]
 pub async fn resolve_video_player(
     state: State<'_, AppState>,
     video_id: String,
     force_refresh: bool,
 ) -> Result<PlaybackStreamSet, String> {
+    let key = cache_key(&video_id);
     let mut stream_set = if !force_refresh {
-        if let Some(raw) = state.cache.get_player_json(&video_id).await {
+        if let Some(raw) = state.cache.get_player_json(&key).await {
             if let Ok(cached) = serde_json::from_str::<PlaybackStreamSet>(&raw) {
                 cached
             } else {
@@ -23,7 +28,7 @@ pub async fn resolve_video_player(
         resolve_and_cache(&state, &video_id).await?
     };
 
-    // Rewrite googlevideo URLs to local Rust proxy URLs to eliminate CORS and enable pooled HTTP/2 streaming.
+    // Rewrite googlevideo URLs to local Rust proxy URLs with matching client User-Agent.
     rewrite_formats_through_proxy(&state, &video_id, &mut stream_set.progressive_formats);
     rewrite_formats_through_proxy(&state, &video_id, &mut stream_set.video_formats);
     rewrite_formats_through_proxy(&state, &video_id, &mut stream_set.audio_formats);
@@ -33,7 +38,8 @@ pub async fn resolve_video_player(
 
 #[tauri::command]
 pub async fn prefetch_video(state: State<'_, AppState>, video_id: String) -> Result<bool, String> {
-    if state.cache.get_player_json(&video_id).await.is_some() {
+    let key = cache_key(&video_id);
+    if state.cache.get_player_json(&key).await.is_some() {
         return Ok(false);
     }
     let _ = resolve_and_cache(&state, &video_id).await?;
@@ -56,7 +62,7 @@ async fn resolve_and_cache(state: &AppState, video_id: &str) -> Result<PlaybackS
     if let Ok(json) = serde_json::to_string(&stream_set) {
         state
             .cache
-            .insert_player_json(video_id.to_string(), json)
+            .insert_player_json(cache_key(video_id), json)
             .await;
     }
 
@@ -70,9 +76,12 @@ fn rewrite_formats_through_proxy(
 ) {
     for fmt in formats.iter_mut() {
         if fmt.url.starts_with("https://") {
-            fmt.url = state
-                .stream_proxy
-                .register_stream(video_id, fmt.itag, fmt.url.clone());
+            fmt.url = state.stream_proxy.register_stream(
+                video_id,
+                fmt.itag,
+                fmt.url.clone(),
+                fmt.user_agent.clone(),
+            );
         }
     }
 }
