@@ -37,9 +37,9 @@ function formatMediaError(err: MediaError | null): string {
     case MediaError.MEDIA_ERR_NETWORK:
       return "Network error while streaming video chunks.";
     case MediaError.MEDIA_ERR_DECODE:
-      return "Decoder error — try switching to an H.264 (MP4) quality in the gear menu.";
+      return "Decoder error — switch to YouTube Native mode or an H.264 quality.";
     case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
-      return "Format/codec not supported by WKWebView — try switching to H.264 (MP4) in the quality menu.";
+      return "Stream blocked or unsupported — switch to YouTube Native mode for ad-free Premium playback.";
     default:
       return err.message || "Unknown playback error.";
   }
@@ -64,6 +64,10 @@ export function VideoPlayerView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const appliedResumeRef = useRef(false);
 
+  // Default to "native" (authenticated YouTube player reusing the user's Premium WKWebView cookies)
+  // so every video plays at full 1080p Premium / 4K with zero 403 / PO-Token blocks, while keeping
+  // "direct" (Rust chunked range proxy) one click away.
+  const [engine, setEngine] = useState<"native" | "direct">("native");
   const [theaterMode, setTheaterMode] = useState(false);
   const [selectedItag, setSelectedItag] = useState<number | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -71,7 +75,11 @@ export function VideoPlayerView({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");
 
-  // Prefer H.264 MP4 formats first so macOS WKWebView uses hardware decoding with zero codec errors.
+  const embedUrl = useMemo(() => {
+    const startParam = resumeSeconds > 5 ? `&start=${Math.floor(resumeSeconds)}` : "";
+    return `https://www.youtube.com/embed/${encodeURIComponent(video.id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1${startParam}`;
+  }, [video.id, resumeSeconds]);
+
   const availableFormats = useMemo<StreamFormat[]>(() => {
     if (!streamSet) return [];
     const seen = new Set<number>();
@@ -91,7 +99,6 @@ export function VideoPlayerView({
       const match = availableFormats.find((f) => f.itag === selectedItag);
       if (match) return match;
     }
-    // 1. Prefer H.264 (avc1) adaptive MP4 up to 1080p for instant native macOS WKWebView playback.
     const bestAvc1080 = streamSet.videoFormats.find(
       (f) =>
         f.mimeType.startsWith("video/mp4") &&
@@ -99,8 +106,6 @@ export function VideoPlayerView({
         (f.height ?? 0) <= 1080,
     );
     if (bestAvc1080) return bestAvc1080;
-
-    // 2. Fallback to any H.264 MP4 or progressive MP4.
     const anyAvc = streamSet.videoFormats.find(
       (f) => f.mimeType.startsWith("video/mp4") && f.codec.startsWith("avc1"),
     );
@@ -109,7 +114,6 @@ export function VideoPlayerView({
 
   const companionAudio = useMemo<StreamFormat | null>(() => {
     if (!streamSet || !activeFormat || activeFormat.isProgressive) return null;
-    // Prefer audio/mp4 (AAC itag 140) for universal WebKit compatibility.
     return (
       streamSet.audioFormats.find((f) => f.mimeType.startsWith("audio/mp4")) ??
       streamSet.audioFormats[0] ??
@@ -117,13 +121,11 @@ export function VideoPlayerView({
     );
   }, [streamSet, activeFormat]);
 
-  // Clear local error & resume flag when switching videos or formats.
   useEffect(() => {
     setMediaError(null);
     appliedResumeRef.current = false;
-  }, [video.id, activeFormat?.itag]);
+  }, [video.id, activeFormat?.itag, engine]);
 
-  // Apply playback rate changes to video and companion audio.
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
     if (audioRef.current) audioRef.current.playbackRate = playbackRate;
@@ -136,9 +138,9 @@ export function VideoPlayerView({
     }
   }, [companionAudio]);
 
-  // Periodic watchtime progress reporting (v0.6.0).
+  // Periodic watchtime progress reporting (for Direct mode).
   useEffect(() => {
-    if (!onReportProgress) return;
+    if (engine !== "direct" || !onReportProgress) return;
     const timer = window.setInterval(() => {
       const el = videoRef.current;
       if (el && !el.paused && el.duration > 0) {
@@ -152,17 +154,29 @@ export function VideoPlayerView({
         onReportProgress(Math.floor(el.currentTime), Math.floor(el.duration), true);
       }
     };
-  }, [onReportProgress, video.id]);
+  }, [engine, onReportProgress, video.id]);
 
-  // Keyboard shortcuts (Space/K, J/L, M, F, T, ,/., 0-9).
+  // Keyboard shortcuts (Direct mode + Theater/Fullscreen everywhere).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const el = videoRef.current;
-      if (!el) return;
+      const key = e.key.toLowerCase();
 
-      switch (e.key.toLowerCase()) {
+      if (key === "t") {
+        setTheaterMode((v) => !v);
+        return;
+      }
+      if (key === "f") {
+        if (document.fullscreenElement) void document.exitFullscreen();
+        else void containerRef.current?.requestFullscreen();
+        return;
+      }
+
+      const el = videoRef.current;
+      if (!el || engine !== "direct") return;
+
+      switch (key) {
         case " ":
         case "k":
           e.preventDefault();
@@ -183,13 +197,6 @@ export function VideoPlayerView({
           el.muted = !el.muted;
           if (audioRef.current) audioRef.current.muted = el.muted;
           break;
-        case "f":
-          if (document.fullscreenElement) void document.exitFullscreen();
-          else void containerRef.current?.requestFullscreen();
-          break;
-        case "t":
-          setTheaterMode((v) => !v);
-          break;
         case ",":
           setPlaybackRate((r) => Math.max(0.25, +(r - 0.25).toFixed(2)));
           break;
@@ -205,7 +212,7 @@ export function VideoPlayerView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [syncAudioTime]);
+  }, [engine, syncAudioTime]);
 
   const handleTogglePiP = async () => {
     const el = videoRef.current;
@@ -228,101 +235,133 @@ export function VideoPlayerView({
           <ArrowLeft size={15} />
           <span>Back</span>
         </button>
-        {streamSet?.hasPremiumQuality && (
-          <span className="premium-badge">
-            <Crown size={11} />
-            1080p Premium Available
-          </span>
-        )}
+
+        <div className="player-topbar-right">
+          {streamSet?.hasPremiumQuality && (
+            <span className="premium-badge">
+              <Crown size={11} />
+              1080p Premium
+            </span>
+          )}
+          <div className="engine-toggle" role="group" aria-label="Player engine">
+            <button
+              className={`engine-btn ${engine === "native" ? "engine-btn-active" : ""}`}
+              onClick={() => setEngine("native")}
+              title="Authenticated YouTube player (uses your Premium session, full 1080p/4K, zero 403s)"
+            >
+              Premium Player
+            </button>
+            <button
+              className={`engine-btn ${engine === "direct" ? "engine-btn-active" : ""}`}
+              onClick={() => setEngine("direct")}
+              title="Direct Rust chunked range proxy"
+            >
+              Rust Proxy
+            </button>
+          </div>
+        </div>
       </div>
 
       <div className="player-stage" ref={containerRef}>
-        {loading && !activeFormat && (
-          <div className="player-loading">Resolving playable stream via Rust proxy...</div>
-        )}
-        {(error || mediaError) && (
-          <div className="player-error">{error ?? mediaError}</div>
-        )}
-
-        {activeFormat && (
+        {engine === "native" ? (
+          <iframe
+            key={embedUrl}
+            className="player-iframe"
+            src={embedUrl}
+            title={title}
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+            allowFullScreen
+            referrerPolicy="strict-origin-when-cross-origin"
+          />
+        ) : (
           <>
-            <video
-              key={activeFormat.url}
-              ref={videoRef}
-              className="player-video"
-              src={activeFormat.url}
-              controls
-              autoPlay
-              playsInline
-              preload="auto"
-              onLoadedMetadata={(e) => {
-                if (
-                  !appliedResumeRef.current &&
-                  resumeSeconds > 5 &&
-                  e.currentTarget.duration > resumeSeconds + 5
-                ) {
-                  e.currentTarget.currentTime = resumeSeconds;
-                  appliedResumeRef.current = true;
-                  syncAudioTime();
-                }
-              }}
-              onPlay={() => {
-                if (companionAudio && audioRef.current) {
-                  syncAudioTime();
-                  void audioRef.current.play().catch(() => {});
-                }
-              }}
-              onPlaying={() => {
-                if (companionAudio && audioRef.current) {
-                  syncAudioTime();
-                  if (audioRef.current.paused) {
-                    void audioRef.current.play().catch(() => {});
-                  }
-                }
-              }}
-              onWaiting={() => {
-                audioRef.current?.pause();
-              }}
-              onPause={(e) => {
-                audioRef.current?.pause();
-                if (onReportProgress && e.currentTarget.duration > 0) {
-                  onReportProgress(
-                    Math.floor(e.currentTarget.currentTime),
-                    Math.floor(e.currentTarget.duration),
-                    false,
-                  );
-                }
-              }}
-              onSeeked={syncAudioTime}
-              onTimeUpdate={syncAudioTime}
-              onVolumeChange={(e) => {
-                if (audioRef.current) {
-                  audioRef.current.volume = e.currentTarget.volume;
-                  audioRef.current.muted = e.currentTarget.muted;
-                }
-              }}
-              onError={(e) => {
-                const msg = formatMediaError(e.currentTarget.error);
-                setMediaError(msg);
-              }}
-            >
-              {streamSet?.captions.map((track) => (
-                <track
-                  key={`${track.languageCode}-${track.isAutoGenerated ? "asr" : "cc"}`}
-                  kind="subtitles"
-                  src={track.baseUrl}
-                  srcLang={track.languageCode}
-                  label={track.name}
-                />
-              ))}
-            </video>
-            {companionAudio && (
-              <audio
-                key={companionAudio.url}
-                ref={audioRef}
-                src={companionAudio.url}
-                preload="auto"
-              />
+            {loading && !activeFormat && (
+              <div className="player-loading">Resolving playable stream via Rust proxy...</div>
+            )}
+            {(error || mediaError) && (
+              <div className="player-error">{error ?? mediaError}</div>
+            )}
+
+            {activeFormat && (
+              <>
+                <video
+                  key={activeFormat.url}
+                  ref={videoRef}
+                  className="player-video"
+                  src={activeFormat.url}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="auto"
+                  onLoadedMetadata={(e) => {
+                    if (
+                      !appliedResumeRef.current &&
+                      resumeSeconds > 5 &&
+                      e.currentTarget.duration > resumeSeconds + 5
+                    ) {
+                      e.currentTarget.currentTime = resumeSeconds;
+                      appliedResumeRef.current = true;
+                      syncAudioTime();
+                    }
+                  }}
+                  onPlay={() => {
+                    if (companionAudio && audioRef.current) {
+                      syncAudioTime();
+                      void audioRef.current.play().catch(() => {});
+                    }
+                  }}
+                  onPlaying={() => {
+                    if (companionAudio && audioRef.current) {
+                      syncAudioTime();
+                      if (audioRef.current.paused) {
+                        void audioRef.current.play().catch(() => {});
+                      }
+                    }
+                  }}
+                  onWaiting={() => {
+                    audioRef.current?.pause();
+                  }}
+                  onPause={(e) => {
+                    audioRef.current?.pause();
+                    if (onReportProgress && e.currentTarget.duration > 0) {
+                      onReportProgress(
+                        Math.floor(e.currentTarget.currentTime),
+                        Math.floor(e.currentTarget.duration),
+                        false,
+                      );
+                    }
+                  }}
+                  onSeeked={syncAudioTime}
+                  onTimeUpdate={syncAudioTime}
+                  onVolumeChange={(e) => {
+                    if (audioRef.current) {
+                      audioRef.current.volume = e.currentTarget.volume;
+                      audioRef.current.muted = e.currentTarget.muted;
+                    }
+                  }}
+                  onError={(e) => {
+                    setMediaError(formatMediaError(e.currentTarget.error));
+                  }}
+                >
+                  {streamSet?.captions.map((track) => (
+                    <track
+                      key={`${track.languageCode}-${track.isAutoGenerated ? "asr" : "cc"}`}
+                      kind="subtitles"
+                      src={track.baseUrl}
+                      srcLang={track.languageCode}
+                      label={track.name}
+                    />
+                  ))}
+                </video>
+                {companionAudio && (
+                  <audio
+                    key={companionAudio.url}
+                    ref={audioRef}
+                    src={companionAudio.url}
+                    preload="auto"
+                  />
+                )}
+              </>
             )}
           </>
         )}
@@ -396,67 +435,71 @@ export function VideoPlayerView({
               <span>Theater</span>
             </button>
 
-            <button
-              className="chip-button"
-              onClick={() => void handleTogglePiP()}
-              title="Picture-in-Picture"
-            >
-              <PictureInPicture2 size={14} />
-              <span>PiP</span>
-            </button>
+            {engine === "direct" && (
+              <>
+                <button
+                  className="chip-button"
+                  onClick={() => void handleTogglePiP()}
+                  title="Picture-in-Picture"
+                >
+                  <PictureInPicture2 size={14} />
+                  <span>PiP</span>
+                </button>
 
-            <div className="settings-popover-wrap">
-              <button
-                className="chip-button"
-                onClick={() => setShowSettings((v) => !v)}
-              >
-                <Settings2 size={14} />
-                <span>
-                  {activeFormat?.qualityLabel ?? "Auto"} · {playbackRate}x
-                </span>
-              </button>
+                <div className="settings-popover-wrap">
+                  <button
+                    className="chip-button"
+                    onClick={() => setShowSettings((v) => !v)}
+                  >
+                    <Settings2 size={14} />
+                    <span>
+                      {activeFormat?.qualityLabel ?? "Auto"} · {playbackRate}x
+                    </span>
+                  </button>
 
-              {showSettings && (
-                <div className="settings-popover">
-                  <div className="settings-group">
-                    <label>Quality</label>
-                    <select
-                      value={activeFormat?.itag ?? ""}
-                      onChange={(e) => setSelectedItag(Number(e.target.value))}
-                    >
-                      {availableFormats.map((f) => (
-                        <option key={f.itag} value={f.itag}>
-                          {f.qualityLabel ?? `${f.height ?? "?"}p`}
-                          {f.isPremiumBitrate ? " ★" : ""}
-                          {f.fps && f.fps > 30 ? ` ${f.fps}fps` : ""} (
-                          {f.isProgressive ? "MP4" : f.codec.split(".")[0]})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {showSettings && (
+                    <div className="settings-popover">
+                      <div className="settings-group">
+                        <label>Quality</label>
+                        <select
+                          value={activeFormat?.itag ?? ""}
+                          onChange={(e) => setSelectedItag(Number(e.target.value))}
+                        >
+                          {availableFormats.map((f) => (
+                            <option key={f.itag} value={f.itag}>
+                              {f.qualityLabel ?? `${f.height ?? "?"}p`}
+                              {f.isPremiumBitrate ? " ★" : ""}
+                              {f.fps && f.fps > 30 ? ` ${f.fps}fps` : ""} (
+                              {f.isProgressive ? "MP4" : f.codec.split(".")[0]})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
-                  <div className="settings-group">
-                    <label>Speed</label>
-                    <select
-                      value={playbackRate}
-                      onChange={(e) => setPlaybackRate(Number(e.target.value))}
-                    >
-                      {SPEED_OPTIONS.map((s) => (
-                        <option key={s} value={s}>
-                          {s}x
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                      <div className="settings-group">
+                        <label>Speed</label>
+                        <select
+                          value={playbackRate}
+                          onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                        >
+                          {SPEED_OPTIONS.map((s) => (
+                            <option key={s} value={s}>
+                              {s}x
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              </>
+            )}
           </div>
         </div>
 
         <p className="player-description">
           {streamSet?.details.description ||
-            "Shortcuts: Space/K play-pause • J/L -/+10s • M mute • F fullscreen • T theater • ,/. speed • 0–9 seek"}
+            "Shortcuts: T theater • F fullscreen • Space/K play-pause • J/L -/+10s • M mute"}
         </p>
       </div>
 

@@ -81,6 +81,7 @@ fn rewrite_formats_through_proxy(
                 fmt.itag,
                 fmt.url.clone(),
                 fmt.user_agent.clone(),
+                fmt.content_length,
             );
         }
     }

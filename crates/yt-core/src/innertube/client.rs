@@ -73,6 +73,12 @@ impl InnerTubeClient {
         let (videos, next_continuation) = parse_browse_feed(&payload);
         let fetched_at = Utc::now().timestamp();
 
+        if videos.is_empty() {
+            let mut keys = Vec::new();
+            collect_sample_renderer_keys(&payload, &mut keys, 0);
+            tracing::warn!(sample_keys = ?keys, "Home browse parsed 0 videos");
+        }
+
         info!(
             count = videos.len(),
             has_more = next_continuation.is_some(),
@@ -148,5 +154,34 @@ impl InnerTubeClient {
             .json::<Value>()
             .await
             .map_err(|e| CoreError::Internal(format!("Invalid browse JSON: {e}")))
+    }
+}
+
+pub(crate) fn collect_sample_renderer_keys(
+    node: &Value,
+    out: &mut Vec<String>,
+    depth: usize,
+) {
+    if depth > 12 || out.len() >= 25 {
+        return;
+    }
+    match node {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if (k.ends_with("Renderer") || k.ends_with("ViewModel"))
+                    && !out.contains(k)
+                    && out.len() < 25
+                {
+                    out.push(k.clone());
+                }
+                collect_sample_renderer_keys(v, out, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter().take(5) {
+                collect_sample_renderer_keys(item, out, depth + 1);
+            }
+        }
+        _ => {}
     }
 }

@@ -1472,10 +1472,42 @@ body,
   justify-content: center;
 }
 
-.player-video {
+.player-video,
+.player-iframe {
   width: 100%;
   height: 100%;
+  border: none;
   background: #000;
+}
+
+.player-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.engine-toggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.engine-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.engine-btn-active {
+  background: var(--text);
+  color: #0f0f0f;
 }
 
 .player-loading,

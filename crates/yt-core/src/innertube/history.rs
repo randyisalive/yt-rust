@@ -70,6 +70,10 @@ pub fn parse_history_groups(payload: &Value) -> Vec<HistoryGroup> {
                     if let Some(v) = parse_video_renderer(vr) {
                         videos.push(v);
                     }
+                } else if let Some(lockup) = item.get("lockupViewModel") {
+                    if let Some(v) = crate::innertube::parser::parse_lockup_view_model(lockup) {
+                        videos.push(v);
+                    }
                 }
             }
         }

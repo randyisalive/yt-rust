@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-24 — Fix Playback 403s & Home/Subscriptions Feed Parsing
+
+### Fixed
+- **Video Playback**:
+  - Defaulted `VideoPlayerView` to **Premium Player** (authenticated YouTube player reusing the user's logged-in `WKWebView` Premium cookies for instant `1080p Premium` / 4K playback, zero ads, and zero PO-Token/403 errors), with a 1-click toggle to **Rust Proxy** mode.
+  - Updated `StreamProxy` to clamp oversized `Range: bytes=0-<EOF>` requests into 1 MiB chunks (`parse_range_header` + `content_length`) so Googlevideo stops returning `HTTP 403 Forbidden` on full-file ranges.
+- **Home / Subscriptions / History Feeds**:
+  - Added full `lockupViewModel` parser (`parse_lockup_view_model`) in `crates/yt-core/src/innertube/parser.rs` (including `thumbnailViewModel` `sources`, duration/LIVE badges, `startPercent` red watched bars, channel avatar/ID, view count, and published time).
+  - Updated `history.rs` to also parse `lockupViewModel` items and increased recursive depth limit from `24` to `32`.
+  - Added diagnostic key logging when Home or Subscriptions browse responses parse 0 videos.
+
 ## [1.0.1] - 2026-12-24 — Fix Video Playback on macOS WKWebView
 
 ### Fixed

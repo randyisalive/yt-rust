@@ -3,10 +3,13 @@ use serde_json::Value;
 
 use crate::models::VideoSummary;
 
-/// Extracts a human-readable string from InnerTube's `simpleText` or `runs` text objects.
+/// Extracts a human-readable string from InnerTube's `simpleText`, `content`, or `runs` text objects.
 pub fn extract_text(val: Option<&Value>) -> Option<String> {
     let val = val?;
     if let Some(s) = val.get("simpleText").and_then(|v| v.as_str()) {
+        return Some(s.to_string());
+    }
+    if let Some(s) = val.get("content").and_then(|v| v.as_str()) {
         return Some(s.to_string());
     }
     if let Some(runs) = val.get("runs").and_then(|v| v.as_array()) {
@@ -21,10 +24,14 @@ pub fn extract_text(val: Option<&Value>) -> Option<String> {
     None
 }
 
-/// Picks the best-fit thumbnail URL from an InnerTube `thumbnails` array.
-/// Uses the largest thumbnail up to a reasonable display resolution.
+/// Picks the best-fit thumbnail URL from an InnerTube `thumbnails` or `sources` array.
 pub fn pick_thumbnail(val: Option<&Value>) -> Option<String> {
-    let arr = val?.get("thumbnails")?.as_array()?;
+    let val = val?;
+    let arr = val
+        .get("thumbnails")
+        .or_else(|| val.get("sources"))
+        .and_then(|v| v.as_array())?;
+
     let chosen = arr
         .iter()
         .filter_map(|item| {
@@ -33,7 +40,6 @@ pub fn pick_thumbnail(val: Option<&Value>) -> Option<String> {
             Some((width, url))
         })
         .min_by_key(|(width, _)| {
-            // Prefer ~480–720px wide thumbnails to stay sharp while minimizing memory.
             if *width == 0 {
                 5000
             } else if *width >= 480 {
@@ -173,8 +179,166 @@ pub fn parse_video_renderer(renderer: &Value) -> Option<VideoSummary> {
     })
 }
 
-/// Recursively walks an InnerTube JSON payload to collect videos from `richGridRenderer`,
-/// `sectionListRenderer`, `itemSectionRenderer`, and continuation responses.
+/// Parses YouTube's newer `lockupViewModel` renderer used on authenticated Home, Subscriptions, and History feeds.
+pub fn parse_lockup_view_model(vm: &Value) -> Option<VideoSummary> {
+    let content_type = vm
+        .get("contentType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("LOCKUP_CONTENT_TYPE_VIDEO");
+    if content_type.contains("PLAYLIST") || content_type.contains("MIX") {
+        return None;
+    }
+
+    let video_id = vm
+        .get("contentId")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            vm.pointer("/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/videoId")
+                .and_then(|v| v.as_str())
+        })?
+        .to_string();
+
+    if video_id.len() != 11 {
+        return None;
+    }
+
+    let meta = vm
+        .pointer("/metadata/lockupMetadataViewModel")
+        .unwrap_or(&Value::Null);
+    let title = extract_text(meta.get("title"))?;
+
+    let thumbnail_vm = vm.pointer("/contentImage/thumbnailViewModel");
+    let thumbnail_url = thumbnail_vm
+        .and_then(|tv| pick_thumbnail(tv.get("image")))
+        .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
+
+    // Extract duration badge, live badge, and watched progress bar from thumbnailViewModel overlays.
+    let mut duration_text: Option<String> = None;
+    let mut is_live = false;
+    let mut percent_watched: u8 = 0;
+
+    if let Some(overlays) = thumbnail_vm
+        .and_then(|tv| tv.get("overlays"))
+        .and_then(|v| v.as_array())
+    {
+        for ov in overlays {
+            if let Some(badges) = ov
+                .pointer("/thumbnailOverlayBadgeViewModel/thumbnailBadges")
+                .and_then(|v| v.as_array())
+            {
+                for b in badges {
+                    if let Some(badge) = b.get("thumbnailBadgeViewModel") {
+                        let txt = badge.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        let style = badge
+                            .get("badgeStyle")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if style.contains("LIVE") || txt.eq_ignore_ascii_case("LIVE") {
+                            is_live = true;
+                        } else if !txt.is_empty() && duration_text.is_none() {
+                            duration_text = Some(txt.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(pct) = ov
+                .pointer("/thumbnailBottomOverlayViewModel/progressBar/thumbnailOverlayProgressBarViewModel/startPercent")
+                .and_then(|v| v.as_u64())
+            {
+                percent_watched = pct.clamp(0, 100) as u8;
+            }
+            // Some variants nest badges directly under thumbnailBottomOverlayViewModel.
+            if let Some(badges) = ov
+                .pointer("/thumbnailBottomOverlayViewModel/badges")
+                .and_then(|v| v.as_array())
+            {
+                for b in badges {
+                    if let Some(badge) = b.get("thumbnailBadgeViewModel") {
+                        let txt = badge.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        let style = badge
+                            .get("badgeStyle")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if style.contains("LIVE") || txt.eq_ignore_ascii_case("LIVE") {
+                            is_live = true;
+                        } else if !txt.is_empty() && duration_text.is_none() {
+                            duration_text = Some(txt.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let duration_seconds = duration_text.as_deref().and_then(parse_duration_seconds);
+
+    // Extract channel name, view count, and published time from contentMetadataViewModel rows.
+    let mut channel_title: Option<String> = None;
+    let mut view_count_text: Option<String> = None;
+    let mut published_text: Option<String> = None;
+    let mut channel_id: Option<String> = meta
+        .pointer("/image/decoratedAvatarViewModel/rendererContext/commandContext/onTap/innertubeCommand/browseEndpoint/browseId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let channel_avatar_url = meta
+        .pointer("/image/decoratedAvatarViewModel/avatar/avatarViewModel/image")
+        .and_then(|img| pick_thumbnail(Some(img)));
+
+    if let Some(rows) = meta
+        .pointer("/metadata/contentMetadataViewModel/metadataRows")
+        .and_then(|v| v.as_array())
+    {
+        for (idx, row) in rows.iter().enumerate() {
+            let Some(parts) = row.get("metadataParts").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            if idx == 0 && channel_title.is_none() {
+                if let Some(first) = parts.first() {
+                    channel_title = extract_text(first.get("text"));
+                    if channel_id.is_none() {
+                        channel_id = first
+                            .pointer("/text/commandRuns/0/onTap/innertubeCommand/browseEndpoint/browseId")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                    }
+                }
+            } else {
+                for part in parts {
+                    if let Some(txt) = extract_text(part.get("text")) {
+                        if txt.contains("view") || txt.contains("watching") {
+                            if view_count_text.is_none() {
+                                view_count_text = Some(txt);
+                            }
+                        } else if published_text.is_none() {
+                            published_text = Some(txt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Some(VideoSummary {
+        id: video_id,
+        channel_id,
+        channel_title,
+        channel_avatar_url,
+        title,
+        thumbnail_url,
+        duration_seconds,
+        duration_text,
+        view_count_text,
+        published_text,
+        is_live,
+        is_short: content_type.contains("SHORT"),
+        percent_watched,
+        updated_at: Utc::now().timestamp(),
+    })
+}
+
+/// Recursively walks an InnerTube JSON payload to collect videos from `videoRenderer`,
+/// `gridVideoRenderer`, `compactVideoRenderer`, `lockupViewModel`, and continuation tokens.
 pub fn parse_browse_feed(payload: &Value) -> (Vec<VideoSummary>, Option<String>) {
     let mut videos = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -197,7 +361,7 @@ fn collect_videos_and_continuation(
     continuation: &mut Option<String>,
     depth: usize,
 ) {
-    if depth > 24 {
+    if depth > 32 {
         return;
     }
 
@@ -214,15 +378,20 @@ fn collect_videos_and_continuation(
                 }
             }
 
-            // Capture the first valid bottom-of-feed continuation token.
+            if let Some(lockup) = map.get("lockupViewModel") {
+                if let Some(video) = parse_lockup_view_model(lockup) {
+                    if seen.insert(video.id.clone()) {
+                        videos.push(video);
+                    }
+                }
+                return;
+            }
+
             if continuation.is_none() {
-                if let Some(token) = map
-                    .get("continuationItemRenderer")
-                    .and_then(|ci| {
-                        ci.pointer("/continuationEndpoint/continuationCommand/token")
-                            .and_then(|v| v.as_str())
-                    })
-                {
+                if let Some(token) = map.get("continuationItemRenderer").and_then(|ci| {
+                    ci.pointer("/continuationEndpoint/continuationCommand/token")
+                        .and_then(|v| v.as_str())
+                }) {
                     *continuation = Some(token.to_string());
                 }
             }
@@ -312,10 +481,100 @@ mod tests {
         assert_eq!(v.title, "Rust Async Deep Dive");
         assert_eq!(v.channel_id.as_deref(), Some("UCsystems01"));
         assert_eq!(v.channel_title.as_deref(), Some("Systems Lab"));
-        assert_eq!(v.thumbnail_url.as_deref(), Some("https://i.ytimg.com/hq720.jpg"));
+        assert_eq!(
+            v.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/hq720.jpg")
+        );
         assert_eq!(v.duration_seconds, Some(18 * 60 + 42));
         assert_eq!(v.percent_watched, 67);
         assert_eq!(cont.as_deref(), Some("CONT_TOKEN_99"));
+    }
+
+    #[test]
+    fn parses_lockup_view_model_for_home_and_subscriptions() {
+        let payload = json!({
+            "richItemRenderer": {
+                "content": {
+                    "lockupViewModel": {
+                        "contentId": "dQw4w9WgXcQ",
+                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                        "contentImage": {
+                            "thumbnailViewModel": {
+                                "image": {
+                                    "sources": [
+                                        { "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg", "width": 720 }
+                                    ]
+                                },
+                                "overlays": [
+                                    {
+                                        "thumbnailBottomOverlayViewModel": {
+                                            "badges": [
+                                                { "thumbnailBadgeViewModel": { "text": "3:33" } }
+                                            ],
+                                            "progressBar": {
+                                                "thumbnailOverlayProgressBarViewModel": {
+                                                    "startPercent": 52
+                                                }
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        "metadata": {
+                            "lockupMetadataViewModel": {
+                                "title": { "content": "Never Gonna Give You Up" },
+                                "image": {
+                                    "decoratedAvatarViewModel": {
+                                        "avatar": {
+                                            "avatarViewModel": {
+                                                "image": {
+                                                    "sources": [{ "url": "https://yt3.ggpht.com/rick.jpg", "width": 68 }]
+                                                }
+                                            }
+                                        },
+                                        "rendererContext": {
+                                            "commandContext": {
+                                                "onTap": {
+                                                    "innertubeCommand": {
+                                                        "browseEndpoint": { "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "metadata": {
+                                    "contentMetadataViewModel": {
+                                        "metadataRows": [
+                                            { "metadataParts": [{ "text": { "content": "Rick Astley" } }] },
+                                            {
+                                                "metadataParts": [
+                                                    { "text": { "content": "1.6B views" } },
+                                                    { "text": { "content": "15 years ago" } }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let (videos, _) = parse_browse_feed(&payload);
+        assert_eq!(videos.len(), 1);
+        let v = &videos[0];
+        assert_eq!(v.id, "dQw4w9WgXcQ");
+        assert_eq!(v.title, "Never Gonna Give You Up");
+        assert_eq!(v.channel_title.as_deref(), Some("Rick Astley"));
+        assert_eq!(v.channel_id.as_deref(), Some("UCuAXFkgsw1L7xaCfnd5JJOw"));
+        assert_eq!(v.duration_text.as_deref(), Some("3:33"));
+        assert_eq!(v.percent_watched, 52);
+        assert_eq!(v.view_count_text.as_deref(), Some("1.6B views"));
+        assert_eq!(v.published_text.as_deref(), Some("15 years ago"));
     }
 
     #[test]

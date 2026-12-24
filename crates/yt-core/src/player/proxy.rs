@@ -7,10 +7,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{debug, info, warn};
 
+/// Cap single upstream Googlevideo range fetches to 1 MiB to avoid HTTP 403 on full-file ranges.
+const MAX_PROXY_CHUNK_BYTES: u64 = 1024 * 1024;
+
 #[derive(Clone)]
 struct RegisteredStream {
     remote_url: String,
     user_agent: Option<String>,
+    content_length: Option<u64>,
 }
 
 /// Strict SSRF guard: the local stream proxy only forwards requests to official Googlevideo CDN hosts.
@@ -28,8 +32,22 @@ pub fn is_allowed_media_host(url: &str) -> bool {
     }
 }
 
+/// Parses an HTTP `Range: bytes=start-end` header into `(start, Option<end>)`.
+fn parse_range_header(header: &str) -> Option<(u64, Option<u64>)> {
+    let rest = header.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = rest.split_once('-')?;
+    let start = start_s.trim().parse::<u64>().ok()?;
+    let end = if end_s.trim().is_empty() {
+        None
+    } else {
+        end_s.trim().parse::<u64>().ok()
+    };
+    Some((start, end))
+}
+
 /// Lightweight localhost HTTP Range proxy (`127.0.0.1:<port>`) backed by pooled HTTP/2 `reqwest`.
-/// Eliminates CORS issues, forwards exact matching client User-Agent, and supports HTTP 206 seeking.
+/// Automatically clamps oversized `Range: bytes=0-<EOF>` requests to 1 MiB chunks so Googlevideo
+/// returns HTTP 206/200 cleanly instead of HTTP 403 Forbidden.
 #[derive(Clone)]
 pub struct StreamProxy {
     base_url: String,
@@ -37,7 +55,6 @@ pub struct StreamProxy {
 }
 
 impl StreamProxy {
-    /// Starts the proxy on an ephemeral localhost port (`127.0.0.1:0`).
     pub async fn start(http: Client) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
@@ -75,13 +92,13 @@ impl StreamProxy {
         &self.base_url
     }
 
-    /// Registers a Googlevideo URL and returns a local `http://127.0.0.1:<port>/stream/<token>` URL.
     pub fn register_stream(
         &self,
         video_id: &str,
         itag: u32,
         remote_url: String,
         user_agent: Option<String>,
+        content_length: Option<u64>,
     ) -> String {
         let token = format!("{video_id}_{itag}");
         if let Ok(mut map) = self.tokens.lock() {
@@ -93,6 +110,7 @@ impl StreamProxy {
                 RegisteredStream {
                     remote_url,
                     user_agent,
+                    content_length,
                 },
             );
         }
@@ -147,22 +165,39 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let mut range_header: Option<String> = None;
+    let mut raw_range: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("range") {
-                range_header = Some(v.trim().to_string());
+                raw_range = Some(v.trim().to_string());
                 break;
             }
         }
     }
 
-    let mut upstream_req = http.get(&stream.remote_url);
+    // Clamp oversized ranges (e.g. WKWebView's bytes=0-<EOF>) to 1 MiB chunks.
+    let (clamped_start, clamped_end) = match raw_range.as_deref().and_then(parse_range_header) {
+        Some((start, Some(end))) => {
+            let max_end = start.saturating_add(MAX_PROXY_CHUNK_BYTES - 1);
+            (start, Some(end.min(max_end)))
+        }
+        Some((start, None)) => (start, Some(start.saturating_add(MAX_PROXY_CHUNK_BYTES - 1))),
+        None => (0, Some(MAX_PROXY_CHUNK_BYTES - 1)),
+    };
+
+    let mut final_end = clamped_end.unwrap_or(clamped_start + MAX_PROXY_CHUNK_BYTES - 1);
+    if let Some(total) = stream.content_length {
+        if total > 0 {
+            final_end = final_end.min(total - 1);
+        }
+    }
+    let clamped_range = format!("bytes={clamped_start}-{final_end}");
+
+    let mut upstream_req = http
+        .get(&stream.remote_url)
+        .header("Range", &clamped_range);
     if let Some(ua) = stream.user_agent.as_deref() {
         upstream_req = upstream_req.header("User-Agent", ua);
-    }
-    if let Some(range) = range_header.as_deref() {
-        upstream_req = upstream_req.header("Range", range);
     }
 
     let mut upstream = match upstream_req.send().await {
@@ -182,7 +217,7 @@ async fn handle_connection(
 
     let status = upstream.status();
     if !status.is_success() {
-        warn!(token = %token, status = %status, range = ?range_header, "Googlevideo returned non-2xx status");
+        warn!(token = %token, status = %status, range = %clamped_range, "Googlevideo returned non-2xx status");
     }
 
     let mut header_out = format!(
@@ -237,5 +272,12 @@ mod tests {
         assert!(!is_allowed_media_host(
             "https://evil.example.com/googlevideo.com"
         ));
+    }
+
+    #[test]
+    fn parses_range_headers() {
+        assert_eq!(parse_range_header("bytes=0-1344927709"), Some((0, Some(1344927709))));
+        assert_eq!(parse_range_header("bytes=1024-"), Some((1024, None)));
+        assert_eq!(parse_range_header("items=0-5"), None);
     }
 }

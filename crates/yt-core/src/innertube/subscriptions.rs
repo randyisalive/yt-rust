@@ -29,6 +29,11 @@ impl InnerTubeClient {
     ) -> Result<FeedPage> {
         let payload = self.browse(session, "FEsubscriptions", continuation).await?;
         let (videos, next_continuation) = parse_browse_feed(&payload);
+        if videos.is_empty() {
+            let mut keys = Vec::new();
+            crate::innertube::client::collect_sample_renderer_keys(&payload, &mut keys, 0);
+            tracing::warn!(sample_keys = ?keys, "Subscriptions browse parsed 0 videos");
+        }
         info!(count = videos.len(), "Fetched Subscriptions feed");
         Ok(FeedPage {
             videos,
