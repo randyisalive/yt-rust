@@ -107,3 +107,35 @@ pub async fn get_video_comments(
         .await
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub fn set_want_to_watch(
+    state: State<'_, AppState>,
+    video: yt_core::VideoSummary,
+    want: bool,
+) -> Result<Vec<String>, String> {
+    state
+        .db
+        .set_want_to_watch(&video, want)
+        .map_err(|e| e.to_string())?;
+    state
+        .db
+        .list_want_to_watch_ids()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_want_to_watch(state: State<'_, AppState>) -> Result<Vec<yt_core::VideoSummary>, String> {
+    state
+        .db
+        .list_want_to_watch(200)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_want_to_watch_ids(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    state
+        .db
+        .list_want_to_watch_ids()
+        .map_err(|e| e.to_string())
+}

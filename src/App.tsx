@@ -13,7 +13,7 @@ import { ChannelView } from "./components/views/ChannelView";
 import { CodeStatsView } from "./components/views/CodeStatsView";
 import { FoundationHome } from "./components/views/FoundationHome";
 import { HistoryView } from "./components/views/HistoryView";
-import { LibraryView } from "./components/views/LibraryView";
+import { LibraryView, type LibraryTab } from "./components/views/LibraryView";
 import { SearchView } from "./components/views/SearchView";
 import { SettingsView } from "./components/views/SettingsView";
 import { SubscriptionsView } from "./components/views/SubscriptionsView";
@@ -33,6 +33,8 @@ import {
   getSubscriptionsFeed,
   getVideoComments,
   getVideoProgress,
+  getWantToWatch,
+  getWantToWatchIds,
   getWatchHistory,
   isMacDesktop,
   loadMoreHomeFeed,
@@ -51,6 +53,7 @@ import {
   resolveVideoPlayer,
   searchYouTube,
   setChannelSubscription,
+  setWantToWatch,
   signOut,
   startGoogleSignIn,
 } from "./lib/ipc";
@@ -164,9 +167,11 @@ export function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
 
   // Library & Search
-  const [activePlaylist, setActivePlaylist] = useState<"WL" | "LL">("WL");
+  const [activePlaylist, setActivePlaylist] = useState<LibraryTab>("WTW");
   const [libraryFeed, setLibraryFeed] = useState<FeedResponse | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(false);
+  const [wantToWatchIds, setWantToWatchIds] = useState<Set<string>>(new Set());
+  const [wantToWatchVideos, setWantToWatchVideos] = useState<VideoSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFilterParams, setSearchFilterParams] = useState<string | null>(null);
   const [searchFeed, setSearchFeed] = useState<FeedResponse | null>(null);
@@ -513,14 +518,40 @@ export function App() {
     }
   }, []);
 
-  const fetchLibrary = useCallback(async (playlistId: "WL" | "LL") => {
-    setActivePlaylist(playlistId);
+  const fetchLibrary = useCallback(async (tab: LibraryTab) => {
+    setActivePlaylist(tab);
     setLibraryLoading(true);
     try {
-      const feed = await getLibraryPlaylist(playlistId);
-      setLibraryFeed(feed);
+      if (tab === "WTW") {
+        const list = await getWantToWatch();
+        setWantToWatchVideos(list);
+        setWantToWatchIds(new Set(list.map((v) => v.id)));
+      } else {
+        const feed = await getLibraryPlaylist(tab);
+        setLibraryFeed(feed);
+      }
     } finally {
       setLibraryLoading(false);
+    }
+  }, []);
+
+  const handleToggleWantToWatch = useCallback(async (video: VideoSummary, want: boolean) => {
+    // Optimistic instant UI feedback.
+    setWantToWatchIds((prev) => {
+      const next = new Set(prev);
+      if (want) next.add(video.id);
+      else next.delete(video.id);
+      return next;
+    });
+    if (want) {
+      setWantToWatchVideos((prev) => [video, ...prev.filter((v) => v.id !== video.id)]);
+    } else {
+      setWantToWatchVideos((prev) => prev.filter((v) => v.id !== video.id));
+    }
+
+    const updatedIds = await setWantToWatch(video, want);
+    if (updatedIds.length > 0 || !want) {
+      setWantToWatchIds(new Set(updatedIds));
     }
   }, []);
 
@@ -769,6 +800,8 @@ export function App() {
     void refreshDiagnostics();
     void fetchHome(false);
     void getGuideChannels(false).then(setGuideChannels).catch(() => {});
+    void getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids)));
+    void getWantToWatch().then(setWantToWatchVideos);
 
     let unlistenAuth: (() => void) | undefined;
     let unlistenFeed: (() => void) | undefined;
@@ -807,7 +840,7 @@ export function App() {
       navigate(section);
       if (section === "subscriptions" && !subsFeed) void fetchSubscriptions(false);
       if (section === "history") void fetchHistory(false);
-      if (section === "library" && !libraryFeed) void fetchLibrary(activePlaylist);
+      if (section === "library") void fetchLibrary(activePlaylist);
     },
     [
       navigate,
@@ -1047,6 +1080,8 @@ export function App() {
               }}
               onReportAi={(v, r) => void handleReportVideoAi(v, r)}
               onFlagChannelAi={(cid, t, f) => void handleFlagChannelAi(cid, t, f)}
+              isWantToWatch={wantToWatchIds.has(activeVideo.id)}
+              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
               onRate={(rating) => void rateVideo(activeVideo.id, rating)}
               commentsOpen={commentsOpen}
               onToggleComments={() => {
@@ -1131,6 +1166,8 @@ export function App() {
               onOpenChannel={(id) => void openChannel(id)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
               onReportAi={(v, r) => void handleReportVideoAi(v, r)}
+              wantToWatchIds={wantToWatchIds}
+              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
             />
           )}
 
@@ -1148,6 +1185,8 @@ export function App() {
               onOpenChannel={(id) => void openChannel(id)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
               onReportAi={(v, r) => void handleReportVideoAi(v, r)}
+              wantToWatchIds={wantToWatchIds}
+              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
             />
           )}
 
@@ -1176,6 +1215,8 @@ export function App() {
               onSelectVideo={(v) => void openVideo(v)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
               onReportAi={(v, r) => void handleReportVideoAi(v, r)}
+              wantToWatchIds={wantToWatchIds}
+              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
             />
           )}
 
@@ -1203,10 +1244,14 @@ export function App() {
               activePlaylist={activePlaylist}
               onChangePlaylist={(id) => void fetchLibrary(id)}
               feed={libraryFeed}
+              wantToWatchVideos={wantToWatchVideos}
+              wantToWatchIds={wantToWatchIds}
               loading={libraryLoading}
               onRefresh={() => void fetchLibrary(activePlaylist)}
               onSelectVideo={(v) => void openVideo(v)}
               onOpenChannel={(id) => void openChannel(id)}
+              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+              onReportAi={(v, r) => void handleReportVideoAi(v, r)}
             />
           )}
 
@@ -1224,6 +1269,8 @@ export function App() {
               onSelectVideo={(v) => void openVideo(v)}
               onOpenChannel={(id) => void openChannel(id)}
               onReportAi={(v, r) => void handleReportVideoAi(v, r)}
+              wantToWatchIds={wantToWatchIds}
+              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
             />
           )}
 

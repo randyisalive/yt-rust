@@ -19,6 +19,8 @@ interface SubscriptionsViewProps {
   onOpenChannel: (channelId: string) => void;
   onToggleWatched: (video: VideoSummary, watched: boolean) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  wantToWatchIds: Set<string>;
+  onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
 }
 
 export function SubscriptionsView({
@@ -34,6 +36,8 @@ export function SubscriptionsView({
   onOpenChannel,
   onToggleWatched,
   onReportAi,
+  wantToWatchIds,
+  onToggleWantToWatch,
 }: SubscriptionsViewProps) {
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [hideShorts, setHideShorts] = useState(true);
@@ -156,6 +160,8 @@ export function SubscriptionsView({
                 onOpenChannel={onOpenChannel}
                 onToggleWatched={onToggleWatched}
                 onReportAi={onReportAi}
+                isWantToWatch={wantToWatchIds.has(video.id)}
+                onToggleWantToWatch={onToggleWantToWatch}
               />
             ))}
           </div>

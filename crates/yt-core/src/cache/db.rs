@@ -8,7 +8,7 @@ use tracing::info;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -800,6 +800,85 @@ impl Database {
         Ok((flagged > 0, confirmed.max(0) as u64))
     }
 
+    pub fn set_want_to_watch(&self, video: &VideoSummary, want: bool) -> Result<()> {
+        if want {
+            self.upsert_video_metadata(video)?;
+            let conn = self.conn.lock().expect("database mutex poisoned");
+            let now = chrono::Utc::now().timestamp();
+            conn.execute(
+                "INSERT INTO want_to_watch (video_id, added_at)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(video_id) DO UPDATE SET added_at = excluded.added_at;",
+                params![video.id, now],
+            )?;
+        } else {
+            let conn = self.conn.lock().expect("database mutex poisoned");
+            conn.execute(
+                "DELETE FROM want_to_watch WHERE video_id = ?1;",
+                params![video.id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_want_to_watch_ids(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt =
+            conn.prepare_cached("SELECT video_id FROM want_to_watch ORDER BY added_at DESC;")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_want_to_watch(&self, limit: usize) -> Result<Vec<VideoSummary>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
+                v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
+                v.published_text, v.is_live, v.is_short,
+                COALESCE(wp.percent, v.percent_watched) AS merged_percent,
+                v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report,
+                wtw.added_at
+             FROM want_to_watch wtw
+             INNER JOIN videos v ON v.id = wtw.video_id
+             LEFT JOIN watch_progress wp ON wp.video_id = v.id
+             ORDER BY wtw.added_at DESC
+             LIMIT ?1;",
+        )?;
+
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(VideoSummary {
+                id: row.get(0)?,
+                channel_id: row.get(1)?,
+                channel_title: row.get(2)?,
+                channel_avatar_url: row.get(3)?,
+                title: row.get(4)?,
+                thumbnail_url: row.get(5)?,
+                duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                duration_text: row.get(7)?,
+                view_count_text: row.get(8)?,
+                published_text: row.get(9)?,
+                is_live: row.get::<_, i64>(10)? != 0,
+                is_short: row.get::<_, i64>(11)? != 0,
+                percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                is_ai_generated: row.get::<_, i64>(13)? != 0,
+                ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                ai_reasons: row.get(15)?,
+                user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                updated_at: row.get(17)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     pub fn clear_feed_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         conn.execute_batch(
@@ -1103,6 +1182,12 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             title TEXT NOT NULL,
             reported_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS want_to_watch (
+            video_id TEXT PRIMARY KEY,
+            added_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_want_to_watch_added ON want_to_watch(added_at DESC);
         ",
     )?;
 
@@ -1215,5 +1300,38 @@ mod tests {
         assert_eq!(loaded[1].id, "vid2");
         assert!(cont.is_none());
         assert_eq!(fetched_at, Some(101));
+    }
+
+    #[test]
+    fn manages_want_to_watch_tags() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let sample = VideoSummary {
+            id: "wtw12345678".into(),
+            channel_id: Some("UC1".into()),
+            channel_title: Some("Saved Chan".into()),
+            channel_avatar_url: None,
+            title: "Save Me For Later".into(),
+            thumbnail_url: None,
+            duration_seconds: Some(600),
+            duration_text: Some("10:00".into()),
+            view_count_text: None,
+            published_text: None,
+            is_live: false,
+            is_short: false,
+            percent_watched: 0,
+            is_ai_generated: false,
+            ai_score: 0,
+            ai_reasons: None,
+            user_ai_report: 0,
+            updated_at: 100,
+        };
+
+        db.set_want_to_watch(&sample, true).expect("tag");
+        assert_eq!(db.list_want_to_watch_ids().unwrap(), vec!["wtw12345678"]);
+        assert_eq!(db.list_want_to_watch(50).unwrap().len(), 1);
+
+        db.set_want_to_watch(&sample, false).expect("untag");
+        assert!(db.list_want_to_watch_ids().unwrap().is_empty());
+        assert!(db.list_want_to_watch(50).unwrap().is_empty());
     }
 }

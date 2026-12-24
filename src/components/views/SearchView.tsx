@@ -19,6 +19,8 @@ interface SearchViewProps {
   onSelectVideo: (video: VideoSummary) => void;
   onOpenChannel: (channelId: string) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  wantToWatchIds: Set<string>;
+  onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
 }
 
 const SEARCH_FILTERS = [
@@ -42,6 +44,8 @@ export function SearchView({
   onSelectVideo,
   onOpenChannel,
   onReportAi,
+  wantToWatchIds,
+  onToggleWantToWatch,
 }: SearchViewProps) {
   const [activeFilterLabel, setActiveFilterLabel] = useState("All");
   const { visible: videos, hiddenCount: aiHiddenCount } = useMemo(
@@ -96,6 +100,8 @@ export function SearchView({
                 onSelect={onSelectVideo}
                 onOpenChannel={onOpenChannel}
                 onReportAi={onReportAi}
+                isWantToWatch={wantToWatchIds.has(video.id)}
+                onToggleWantToWatch={onToggleWantToWatch}
               />
             ))}
           </div>

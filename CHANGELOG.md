@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-24 — Want to Watch Video Tagging
+
+### Added
+- **Want to Watch SQLite Storage (`schema v5`)**: Added `want_to_watch` table (`set_want_to_watch`, `list_want_to_watch`, `list_want_to_watch_ids`) with unit tests and full metadata preservation.
+- **Tauri IPC Commands**: `set_want_to_watch`, `get_want_to_watch`, and `get_want_to_watch_ids`.
+- **1-Click Bookmark Tagging Everywhere**:
+  - Bookmark toggle button & **`Saved`** corner badge on every `VideoCard` across Home, Subscriptions, Channel, Search, and Library.
+  - **`Want to Watch` / `Saved`** button right inside the `VideoPlayerView` toolbar.
+  - Dedicated **`Want to Watch (N)`** tab as the default view in **Library** alongside Watch Later (`WL`) and Liked Videos (`LL`).
+
 ## [1.4.0] - 2026-12-24 — Watch History Sync, Multi-Signal AI Engine + Self-Report & Switch Video Popup
 
 ### Fixed

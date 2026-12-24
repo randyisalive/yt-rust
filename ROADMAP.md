@@ -36,6 +36,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v1.2.0** | macOS Native App Support | Native macOS window chrome, AppKit menus, media keys / Now Playing, `.icns` + Universal `.dmg`, code signing & notarization | `[x]` | `v1.2.0` |
 | **v1.3.0** | Settings, User Stats & AI Filter | Window drag fix, Settings page, YouTube & app usage stats, and AI-generated video filter | `[x]` | `v1.3.0` |
 | **v1.4.0** | Watch Sync, AI Engine & Switch Guard | Watch history sync fix, multi-signal AI engine + user self-report, and Switch Video confirmation popup | `[x]` | `v1.4.0` |
+| **v1.5.0** | Want to Watch Tagging | 1-click bookmark tagging across feeds & player with dedicated Library tab | `[x]` | `v1.5.0` |
 
 ---
 

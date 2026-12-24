@@ -19,6 +19,7 @@ import type {
   ThumbnailCacheStats,
   UpdateCheckResult,
   UserStats,
+  VideoSummary,
   WatchProgress,
 } from "../types/app";
 
@@ -367,6 +368,18 @@ export async function getVideoComments(videoId: string): Promise<CommentItem[]> 
   if (!isTauriRuntime()) return [];
   return invoke<CommentItem[]>("get_video_comments", { videoId });
 }
+export async function setWantToWatch(video: VideoSummary, want: boolean): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<string[]>("set_want_to_watch", { video, want });
+}
+export async function getWantToWatch(): Promise<VideoSummary[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<VideoSummary[]>("get_want_to_watch").catch(() => []);
+}
+export async function getWantToWatchIds(): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<string[]>("get_want_to_watch_ids").catch(() => []);
+}
 
 export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.1.0", title: "Foundation & Versioning", focus: "Tauri v2 + Rust workspace + React TS + L1 moka / L2 SQLite WAL + live version badge", status: "done" },
@@ -383,4 +396,5 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v1.2.0", title: "macOS Native App Support", focus: "Overlay titlebar & vibrancy, AppKit menu bar & tray, Now Playing media keys, icon.icns, deep links & Universal DMG", status: "done" },
   { version: "v1.3.0", title: "Settings, User Stats & AI Filter", focus: "Window drag fix, Settings page, YouTube & app usage stats, and AI-generated video filter", status: "done" },
   { version: "v1.4.0", title: "Watch Sync, AI Engine & Switch Guard", focus: "IFrame watch history sync, multi-signal AI engine + self-report, and Switch Video popup", status: "done" },
+  { version: "v1.5.0", title: "Want to Watch Tagging", focus: "1-click bookmark tagging across feeds & player with dedicated Library tab", status: "done" },
 ];

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Check, Eye, EyeOff, Radio, ShieldAlert, Trash2 } from "lucide-react";
+import { Bookmark, Check, Eye, EyeOff, Radio, ShieldAlert, Trash2 } from "lucide-react";
 import { prefetchVideo } from "../../lib/ipc";
 import type { VideoSummary } from "../../types/app";
 
@@ -9,6 +9,8 @@ interface VideoCardProps {
   onOpenChannel?: (channelId: string) => void;
   onToggleWatched?: (video: VideoSummary, watched: boolean) => void;
   onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  isWantToWatch?: boolean;
+  onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
   onRemove?: (video: VideoSummary) => void;
   layout?: "grid" | "list";
 }
@@ -19,6 +21,8 @@ export function VideoCard({
   onOpenChannel,
   onToggleWatched,
   onReportAi,
+  isWantToWatch = false,
+  onToggleWantToWatch,
   onRemove,
   layout = "grid",
 }: VideoCardProps) {
@@ -72,6 +76,13 @@ export function VideoCard({
           <span className="video-watched-badge" title="Watched">
             <Check size={11} />
             Watched
+          </span>
+        )}
+
+        {isWantToWatch && !isWatched && (
+          <span className="video-saved-badge" title="Tagged Want to Watch">
+            <Bookmark size={10} fill="currentColor" />
+            Saved
           </span>
         )}
 
@@ -145,6 +156,15 @@ export function VideoCard({
         </div>
 
         <div className="video-card-actions" onClick={(e) => e.stopPropagation()}>
+          {onToggleWantToWatch && (
+            <button
+              className={`icon-button-xs ${isWantToWatch ? "text-saved" : ""}`}
+              title={isWantToWatch ? "Remove from Want to Watch" : "Tag as Want to Watch"}
+              onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
+            >
+              <Bookmark size={13} fill={isWantToWatch ? "currentColor" : "none"} />
+            </button>
+          )}
           {onToggleWatched && (
             <button
               className="icon-button-xs"

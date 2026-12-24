@@ -40,6 +40,8 @@ interface HomeFeedViewProps {
   onOpenChannel: (channelId: string) => void;
   onToggleWatched: (video: VideoSummary, watched: boolean) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  wantToWatchIds: Set<string>;
+  onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
 }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -77,6 +79,8 @@ export function HomeFeedView({
   onOpenChannel,
   onToggleWatched,
   onReportAi,
+  wantToWatchIds,
+  onToggleWantToWatch,
 }: HomeFeedViewProps) {
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
   const [hideShorts, setHideShorts] = useState(hideShortsDefault);
@@ -379,6 +383,8 @@ export function HomeFeedView({
                 onOpenChannel={onOpenChannel}
                 onToggleWatched={onToggleWatched}
                 onReportAi={onReportAi}
+                isWantToWatch={wantToWatchIds.has(video.id)}
+                onToggleWantToWatch={onToggleWantToWatch}
               />
             ))}
           </div>

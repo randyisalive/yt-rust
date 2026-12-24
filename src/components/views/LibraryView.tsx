@@ -1,27 +1,37 @@
-import { Clock, Heart, RefreshCw } from "lucide-react";
+import { Bookmark, Clock, Heart, RefreshCw } from "lucide-react";
 import type { FeedResponse, VideoSummary } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 
+export type LibraryTab = "WTW" | "WL" | "LL";
+
 interface LibraryViewProps {
-  activePlaylist: "WL" | "LL";
-  onChangePlaylist: (id: "WL" | "LL") => void;
+  activePlaylist: LibraryTab;
+  onChangePlaylist: (id: LibraryTab) => void;
   feed: FeedResponse | null;
+  wantToWatchVideos: VideoSummary[];
+  wantToWatchIds: Set<string>;
   loading: boolean;
   onRefresh: () => void;
   onSelectVideo: (video: VideoSummary) => void;
   onOpenChannel: (channelId: string) => void;
+  onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
+  onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
 }
 
 export function LibraryView({
   activePlaylist,
   onChangePlaylist,
   feed,
+  wantToWatchVideos,
+  wantToWatchIds,
   loading,
   onRefresh,
   onSelectVideo,
   onOpenChannel,
+  onToggleWantToWatch,
+  onReportAi,
 }: LibraryViewProps) {
-  const videos = feed?.videos ?? [];
+  const videos = activePlaylist === "WTW" ? wantToWatchVideos : (feed?.videos ?? []);
 
   return (
     <div className="feed-container">
@@ -29,6 +39,13 @@ export function LibraryView({
         <div className="feed-toolbar-left">
           <h1>Library</h1>
           <div className="filter-pills-row">
+            <button
+              className={`chip-button ${activePlaylist === "WTW" ? "chip-active" : ""}`}
+              onClick={() => onChangePlaylist("WTW")}
+            >
+              <Bookmark size={14} fill={activePlaylist === "WTW" ? "currentColor" : "none"} />
+              <span>Want to Watch ({wantToWatchVideos.length})</span>
+            </button>
             <button
               className={`chip-button ${activePlaylist === "WL" ? "chip-active" : ""}`}
               onClick={() => onChangePlaylist("WL")}
@@ -54,7 +71,18 @@ export function LibraryView({
 
       {videos.length === 0 ? (
         <div className="empty-state-card">
-          <h2>{loading ? "Loading playlist..." : "No videos in this playlist yet"}</h2>
+          <h2>
+            {loading
+              ? "Loading playlist..."
+              : activePlaylist === "WTW"
+                ? "No videos tagged Want to Watch yet"
+                : "No videos in this playlist yet"}
+          </h2>
+          {activePlaylist === "WTW" && (
+            <p className="muted-text">
+              Click the bookmark icon on any video card or inside the player to save it here.
+            </p>
+          )}
         </div>
       ) : (
         <div className="video-grid">
@@ -62,8 +90,11 @@ export function LibraryView({
             <VideoCard
               key={video.id}
               video={video}
+              isWantToWatch={wantToWatchIds.has(video.id)}
+              onToggleWantToWatch={onToggleWantToWatch}
               onSelect={onSelectVideo}
               onOpenChannel={onOpenChannel}
+              onReportAi={onReportAi}
             />
           ))}
         </div>

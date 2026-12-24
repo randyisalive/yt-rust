@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Bookmark,
   ChevronDown,
   Crown,
   Maximize2,
@@ -43,6 +44,8 @@ interface VideoPlayerViewProps {
   onReportProgress?: (watchedSeconds: number, durationSeconds: number, isFinal: boolean) => void;
   onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
   onFlagChannelAi?: (channelId: string, title: string, flagged: boolean) => void;
+  isWantToWatch?: boolean;
+  onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
   onRate?: (rating: "LIKE" | "DISLIKE" | "INDIFFERENT") => void;
   onToggleComments?: () => void;
   commentsOpen?: boolean;
@@ -90,6 +93,8 @@ export function VideoPlayerView({
   onReportProgress,
   onReportAi,
   onFlagChannelAi,
+  isWantToWatch = false,
+  onToggleWantToWatch,
   onRate,
   onToggleComments,
   commentsOpen,
@@ -850,6 +855,17 @@ export function VideoPlayerView({
                   >
                     <MessageSquare size={14} />
                     <span>Comments</span>
+                  </button>
+                )}
+
+                {onToggleWantToWatch && (
+                  <button
+                    className={`chip-button ${isWantToWatch ? "chip-active" : ""}`}
+                    onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
+                    title={isWantToWatch ? "Remove from Want to Watch" : "Tag as Want to Watch"}
+                  >
+                    <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
+                    <span>{isWantToWatch ? "Saved" : "Want to Watch"}</span>
                   </button>
                 )}
 

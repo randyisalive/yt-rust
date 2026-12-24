@@ -20,6 +20,8 @@ interface ChannelViewProps {
   onSelectVideo: (video: VideoSummary) => void;
   onToggleWatched: (video: VideoSummary, watched: boolean) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
+  wantToWatchIds: Set<string>;
+  onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
 }
 
 const CHANNEL_TABS = [
@@ -43,6 +45,8 @@ export function ChannelView({
   onSelectVideo,
   onToggleWatched,
   onReportAi,
+  wantToWatchIds,
+  onToggleWantToWatch,
 }: ChannelViewProps) {
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
   const [search, setSearch] = useState("");
@@ -184,6 +188,8 @@ export function ChannelView({
                 onSelect={onSelectVideo}
                 onToggleWatched={onToggleWatched}
                 onReportAi={onReportAi}
+                isWantToWatch={wantToWatchIds.has(video.id)}
+                onToggleWantToWatch={onToggleWantToWatch}
               />
             ))}
           </div>
