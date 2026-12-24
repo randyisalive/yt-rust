@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { ShieldBan } from "lucide-react";
+import { filterOutAiVideos } from "../../lib/aiFilter";
 import type { FeedResponse, VideoSummary } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
@@ -9,6 +11,9 @@ interface SearchViewProps {
   feed: FeedResponse | null;
   loading: boolean;
   loadingMore: boolean;
+  hideAiVideos: boolean;
+  strictAiKeywords: boolean;
+  onToggleHideAi: () => void;
   onFilter: (params: string | null) => void;
   onLoadMore: () => void;
   onSelectVideo: (video: VideoSummary) => void;
@@ -28,13 +33,19 @@ export function SearchView({
   feed,
   loading,
   loadingMore,
+  hideAiVideos,
+  strictAiKeywords,
+  onToggleHideAi,
   onFilter,
   onLoadMore,
   onSelectVideo,
   onOpenChannel,
 }: SearchViewProps) {
   const [activeFilterLabel, setActiveFilterLabel] = useState("All");
-  const videos = feed?.videos ?? [];
+  const { visible: videos, hiddenCount: aiHiddenCount } = useMemo(
+    () => filterOutAiVideos(feed?.videos ?? [], hideAiVideos, strictAiKeywords),
+    [feed?.videos, hideAiVideos, strictAiKeywords],
+  );
 
   return (
     <div className="feed-container">
@@ -59,6 +70,14 @@ export function SearchView({
             {f.label}
           </button>
         ))}
+        <button
+          type="button"
+          className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
+          onClick={onToggleHideAi}
+        >
+          <ShieldBan size={13} />
+          <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
+        </button>
       </ScrollableBar>
 
       {loading && videos.length === 0 ? (

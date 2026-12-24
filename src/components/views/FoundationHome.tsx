@@ -58,6 +58,16 @@ const SECTION_DESCRIPTIONS: Record<NavSection, { title: string; subtitle: string
     subtitle: "Live language breakdown and percentage pie chart of the yt-rust repository.",
     eta: "Live Scan",
   },
+  user_stats: {
+    title: "User Stats",
+    subtitle: "Complete YouTube watching and yt-rust usage analytics.",
+    eta: "Shipped in v1.3.0",
+  },
+  settings: {
+    title: "Settings",
+    subtitle: "Customize preferences, playback defaults, and AI video filtering.",
+    eta: "Shipped in v1.3.0",
+  },
   system: {
     title: "System Telemetry & Roadmap",
     subtitle: "Live IPC round-trip latency, L1 moka / L2 SQLite WAL cache health, and v1.0.0 milestone progress.",

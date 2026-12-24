@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ShieldBan } from "lucide-react";
+import { filterOutAiVideos } from "../../lib/aiFilter";
 import type { ChannelPageResponse, VideoSummary, WatchedFilter } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
@@ -9,6 +10,9 @@ interface ChannelViewProps {
   page: ChannelPageResponse | null;
   loading: boolean;
   loadingMore: boolean;
+  hideAiVideos: boolean;
+  strictAiKeywords: boolean;
+  onToggleHideAi: () => void;
   onBack: () => void;
   onChangeTab: (tab: string) => void;
   onLoadMore: () => void;
@@ -28,6 +32,9 @@ export function ChannelView({
   page,
   loading,
   loadingMore,
+  hideAiVideos,
+  strictAiKeywords,
+  onToggleHideAi,
   onBack,
   onChangeTab,
   onLoadMore,
@@ -44,9 +51,9 @@ export function ChannelView({
     [videos],
   );
 
-  const filtered = useMemo(() => {
+  const { visible: filtered, hiddenCount: aiHiddenCount } = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return videos.filter((v) => {
+    const base = videos.filter((v) => {
       if (watchedFilter === "unwatched" && v.percentWatched > 0) return false;
       if (
         watchedFilter === "continue_watching" &&
@@ -58,7 +65,8 @@ export function ChannelView({
       if (q && !v.title.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [videos, watchedFilter, search]);
+    return filterOutAiVideos(base, hideAiVideos, strictAiKeywords);
+  }, [videos, watchedFilter, search, hideAiVideos, strictAiKeywords]);
 
   const channel = page?.channel;
 
@@ -142,6 +150,14 @@ export function ChannelView({
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            className={`ghost-toolbar-btn ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
+            onClick={onToggleHideAi}
+          >
+            <ShieldBan size={13} />
+            <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
+          </button>
         </ScrollableBar>
 
         <input

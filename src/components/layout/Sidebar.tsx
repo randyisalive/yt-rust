@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Activity,
+  BarChart3,
   FileText,
   History,
   Home,
@@ -9,9 +10,11 @@ import {
   PanelLeftOpen,
   PieChart,
   Play,
+  Settings,
   TvMinimalPlay,
   X,
 } from "lucide-react";
+import { handleWindowDragDoubleClick, handleWindowDragMouseDown } from "../../lib/windowDrag";
 import type { AppInfo, Channel, NavSection } from "../../types/app";
 
 interface SidebarProps {
@@ -35,6 +38,8 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
   { id: "library", label: "Library", icon: Library },
   { id: "changelog", label: "Changelog", icon: FileText },
   { id: "code_stats", label: "Code Stats", icon: PieChart },
+  { id: "user_stats", label: "User Stats", icon: BarChart3 },
+  { id: "settings", label: "Settings", icon: Settings },
   { id: "system", label: "Roadmap & Status", icon: Activity },
 ];
 
@@ -75,7 +80,19 @@ export function Sidebar({
           mobileOpen ? "sidebar-mobile-open" : ""
         }`}
       >
-        <div className="sidebar-brand" data-tauri-drag-region>
+        <div
+          className="sidebar-drag-strip"
+          data-tauri-drag-region
+          onMouseDown={handleWindowDragMouseDown}
+          onDoubleClick={handleWindowDragDoubleClick}
+        />
+
+        <div
+          className="sidebar-brand"
+          data-tauri-drag-region
+          onMouseDown={handleWindowDragMouseDown}
+          onDoubleClick={handleWindowDragDoubleClick}
+        >
           <button
             className="brand-button"
             onClick={() => {

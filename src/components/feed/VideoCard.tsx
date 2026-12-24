@@ -73,6 +73,12 @@ export function VideoCard({
           </span>
         )}
 
+        {video.isAiGenerated && (
+          <span className="video-ai-badge" title="Flagged as AI-generated / synthetic content">
+            AI
+          </span>
+        )}
+
         {video.isLive ? (
           <span className="video-duration video-duration-live">
             <Radio size={11} />

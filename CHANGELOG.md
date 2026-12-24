@@ -5,6 +5,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-24 — Window Drag Fix, Settings, User Stats & AI Video Filter
+
+### Fixed
+- **Window Dragging on macOS**: Added `core:window:allow-start-dragging`, `core:window:allow-toggle-maximize`, and `core:window:allow-minimize` permissions to `src-tauri/capabilities/default.json` and wired explicit `getCurrentWindow().startDragging()` / `toggleMaximize()` handlers (`src/lib/windowDrag.ts`) on `TopBar`, `Sidebar`, and a dedicated macOS top drag strip.
+
+### Added
+- **Settings Page (`SettingsView.tsx`)**: Customize AI video filtering (`hideAiVideos`, `strictAiKeywords`), Shorts visibility, default Homepage mode, default Player engine (`Premium Player` / `Rust Proxy`), default playback speed, auto-resume, minimize-to-Mini-Player, sidebar collapse, cache/latency pill, clear cache, reset defaults, and sign out.
+- **User Stats Page (`UserStatsView.tsx`)**: Complete YouTube & `yt-rust` analytics powered by SQLite WAL (`get_user_stats`) — total watch time, completed & in-progress videos, average completion %, AI-flagged video count, subscriptions breakdown, 7-day SVG activity bar chart, Top Watched Channels leaderboard, app launches, videos opened, L1 hit rate, SQLite DB size, and disk thumbnail cache size.
+- **AI Video Filter (`detect_ai_generated`, `src/lib/aiFilter.ts`)**:
+  - Schema v2 migration safely adding `is_ai_generated` to SQLite `videos`.
+  - Detects YouTube's official *"Altered or synthetic content"* disclosure flags across both `videoRenderer` and `lockupViewModel`, plus optional strict title keyword filtering (`[AI]`, `AI generated`, `AI cover`, `Sora`, `Midjourney`, etc.).
+  - Enabled by default with quick **`No AI (N)` / `Show AI`** toggle chips across Home, Subscriptions, Channel, and Search, plus an **`AI`** badge on `VideoCard` when shown.
+- Added `User Stats` and `Settings` (`Cmd+,`) entries to Sidebar, Mobile Bottom Nav, `Cmd+K` Command Palette, and macOS AppKit `Go` menu.
+
 ## [1.2.1] - 2026-12-24 — Fix macOS Keychain Password Prompt & YouTube Error 153
 
 ### Fixed

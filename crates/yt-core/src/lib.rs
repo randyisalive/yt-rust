@@ -11,7 +11,10 @@ pub use auth::{
     AuthClient, CachingSessionStore, FileSessionStore, GoogleSession, InMemorySessionStore,
     KeyringSessionStore, SessionStore,
 };
-pub use cache::{CacheStats, Database, DbHealth, MemoryCache, ThumbnailCache, ThumbnailCacheStats};
+pub use cache::{
+    CacheStats, DailyWatchBucket, Database, DbHealth, MemoryCache, ThumbnailCache,
+    ThumbnailCacheStats, TopChannelStat, UserStats,
+};
 pub use config::{is_newer_semver, ClientConfig, UpdateCheckResult};
 pub use error::{CoreError, Result};
 pub use innertube::{ChannelPage, CommentItem, FeedPage, HistoryGroup, HistoryPage, InnerTubeClient};

@@ -14,8 +14,11 @@ import { FoundationHome } from "./components/views/FoundationHome";
 import { HistoryView } from "./components/views/HistoryView";
 import { LibraryView } from "./components/views/LibraryView";
 import { SearchView } from "./components/views/SearchView";
+import { SettingsView } from "./components/views/SettingsView";
 import { SubscriptionsView } from "./components/views/SubscriptionsView";
+import { UserStatsView } from "./components/views/UserStatsView";
 import {
+  clearAppCache,
   getAppInfo,
   getAuthState,
   getCacheStats,
@@ -37,6 +40,7 @@ import {
   onHomeFeedUpdated,
   onMenuAction,
   rateVideo,
+  recordVideoOpen,
   refreshAccount,
   removeHistoryItem,
   reportWatchProgress,
@@ -46,24 +50,27 @@ import {
   signOut,
   startGoogleSignIn,
 } from "./lib/ipc";
-import type {
-  AppInfo,
-  AuthState,
-  CacheStats,
-  Channel,
-  ChannelPageResponse,
-  CommentItem,
-  DbHealth,
-  FeedResponse,
-  HistoryGroup,
-  HomeFeedMode,
-  NavSection,
-  PlaybackStreamSet,
-  VideoSummary,
+import {
+  DEFAULT_PREFERENCES,
+  type AppInfo,
+  type AuthState,
+  type CacheStats,
+  type Channel,
+  type ChannelPageResponse,
+  type CommentItem,
+  type DbHealth,
+  type FeedResponse,
+  type HistoryGroup,
+  type HomeFeedMode,
+  type NavSection,
+  type PlaybackStreamSet,
+  type UserPreferences,
+  type VideoSummary,
 } from "./types/app";
 
 const STORAGE_HOME_MODE = "yt-rust:home-mode";
 const STORAGE_SELECTED_CHANNELS = "yt-rust:selected-home-channels";
+const STORAGE_PREFS = "yt-rust:preferences";
 
 function readStoredJson<T>(key: string, fallback: T): T {
   try {
@@ -76,9 +83,15 @@ function readStoredJson<T>(key: string, fallback: T): T {
 }
 
 export function App() {
+  const [prefs, setPrefs] = useState<UserPreferences>(() => ({
+    ...DEFAULT_PREFERENCES,
+    ...readStoredJson<Partial<UserPreferences>>(STORAGE_PREFS, {}),
+  }));
   const [activeSection, setActiveSection] = useState<NavSection>("home");
   const [prevSection, setPrevSection] = useState<NavSection>("home");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => readStoredJson<Partial<UserPreferences>>(STORAGE_PREFS, {}).startCollapsed ?? false,
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -104,7 +117,10 @@ export function App() {
 
   // Home feed & modes (For You / Subscriptions / Selected Subscriptions)
   const [homeMode, setHomeMode] = useState<HomeFeedMode>(() =>
-    readStoredJson<HomeFeedMode>(STORAGE_HOME_MODE, "for_you"),
+    readStoredJson<HomeFeedMode>(
+      STORAGE_HOME_MODE,
+      readStoredJson<Partial<UserPreferences>>(STORAGE_PREFS, {}).defaultHomeMode ?? "for_you",
+    ),
   );
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>(() =>
     readStoredJson<string[]>(STORAGE_SELECTED_CHANNELS, []),
@@ -150,6 +166,22 @@ export function App() {
   const [searchFeed, setSearchFeed] = useState<FeedResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_PREFS, JSON.stringify(prefs));
+    } catch {
+      // ignore quota errors
+    }
+  }, [prefs]);
+
+  const updatePrefs = useCallback((patch: Partial<UserPreferences>) => {
+    setPrefs((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const toggleHideAi = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, hideAiVideos: !prev.hideAiVideos }));
+  }, []);
 
   useEffect(() => {
     try {
@@ -383,6 +415,7 @@ export function App() {
       setCommentsOpen(false);
       setComments([]);
       setPlayerLoading(true);
+      void recordVideoOpen();
 
       try {
         const [resolved, progress] = await Promise.all([
@@ -390,14 +423,14 @@ export function App() {
           getVideoProgress(video.id),
         ]);
         setStreamSet(resolved);
-        setResumeSeconds(progress?.watchedSeconds ?? 0);
+        setResumeSeconds(prefs.autoResume ? (progress?.watchedSeconds ?? 0) : 0);
       } catch (err) {
         setPlayerError(err instanceof Error ? err.message : String(err));
       } finally {
         setPlayerLoading(false);
       }
     },
-    [activeSection, activeVideo?.id, streamSet],
+    [activeSection, activeVideo?.id, streamSet, prefs.autoResume],
   );
 
   const closePlayer = useCallback(() => {
@@ -411,9 +444,13 @@ export function App() {
 
   const minimizePlayer = useCallback(() => {
     if (activeSection === "player") {
+      if (!prefs.minimizeOnNavigate) {
+        setActiveVideo(null);
+        setStreamSet(null);
+      }
       setActiveSection(prevSection === "player" ? "home" : prevSection);
     }
-  }, [activeSection, prevSection]);
+  }, [activeSection, prevSection, prefs.minimizeOnNavigate]);
 
   const expandPlayer = useCallback(() => {
     if (activeSection !== "player") {
@@ -661,6 +698,12 @@ export function App() {
         case "go_code_stats":
           handleSelectSection("code_stats");
           break;
+        case "go_user_stats":
+          handleSelectSection("user_stats");
+          break;
+        case "go_settings":
+          handleSelectSection("settings");
+          break;
         case "go_system":
           handleSelectSection("system");
           break;
@@ -806,6 +849,8 @@ export function App() {
               loading={playerLoading}
               error={playerError}
               resumeSeconds={resumeSeconds}
+              defaultEngine={prefs.defaultPlayerEngine}
+              defaultSpeed={prefs.defaultPlaybackSpeed}
               onBack={minimizePlayer}
               onMinimize={minimizePlayer}
               onExpand={expandPlayer}
@@ -882,6 +927,11 @@ export function App() {
               loadingMore={homeMode === "subscriptions" ? loadingMoreSubs : loadingMoreHome}
               error={feedError}
               isAuthenticated={authState.isAuthenticated}
+              hideAiVideos={prefs.hideAiVideos}
+              strictAiKeywords={prefs.strictAiKeywords}
+              hideShortsDefault={prefs.hideShortsDefault}
+              showLatencyPill={prefs.showLatencyPill}
+              onToggleHideAi={toggleHideAi}
               onRefresh={() => {
                 if (homeMode === "for_you") void fetchHome(true);
                 else if (homeMode === "subscriptions") void fetchSubscriptions(true);
@@ -907,6 +957,9 @@ export function App() {
               feed={subsFeed}
               loading={subsLoading}
               loadingMore={loadingMoreSubs}
+              hideAiVideos={prefs.hideAiVideos}
+              strictAiKeywords={prefs.strictAiKeywords}
+              onToggleHideAi={toggleHideAi}
               onRefresh={() => void fetchSubscriptions(true)}
               onLoadMore={() => void handleLoadMoreSubs()}
               onSelectVideo={(v) => void openVideo(v)}
@@ -920,6 +973,9 @@ export function App() {
               page={channelPage}
               loading={channelLoading}
               loadingMore={loadingMoreChannel}
+              hideAiVideos={prefs.hideAiVideos}
+              strictAiKeywords={prefs.strictAiKeywords}
+              onToggleHideAi={toggleHideAi}
               onBack={() => navigate(prevSection)}
               onChangeTab={(tab) => {
                 if (channelPage) void openChannel(channelPage.channel.id, tab);
@@ -976,6 +1032,9 @@ export function App() {
               feed={searchFeed}
               loading={searchLoading}
               loadingMore={loadingMoreSearch}
+              hideAiVideos={prefs.hideAiVideos}
+              strictAiKeywords={prefs.strictAiKeywords}
+              onToggleHideAi={toggleHideAi}
               onFilter={(p) => void runSearch(searchQuery, p)}
               onLoadMore={() => void handleLoadMoreSearch()}
               onSelectVideo={(v) => void openVideo(v)}
@@ -986,6 +1045,28 @@ export function App() {
           {activeSection === "changelog" && <ChangelogView appInfo={appInfo} />}
 
           {activeSection === "code_stats" && <CodeStatsView />}
+
+          {activeSection === "user_stats" && (
+            <UserStatsView onOpenChannel={(id) => void openChannel(id)} />
+          )}
+
+          {activeSection === "settings" && (
+            <SettingsView
+              prefs={prefs}
+              onUpdate={updatePrefs}
+              onReset={() => setPrefs(DEFAULT_PREFERENCES)}
+              onClearCache={async () => {
+                await clearAppCache();
+                setHomeFeed(null);
+                setSubsFeed(null);
+                setSelectedChannelCache({});
+                void fetchHome(true);
+                void refreshDiagnostics();
+              }}
+              isAuthenticated={authState.isAuthenticated}
+              onSignOut={() => void handleSignOut()}
+            />
+          )}
 
           {activeSection === "system" && (
             <FoundationHome

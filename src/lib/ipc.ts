@@ -14,7 +14,9 @@ import type {
   HistoryGroup,
   PlaybackStreamSet,
   RoadmapMilestone,
+  ThumbnailCacheStats,
   UpdateCheckResult,
+  UserStats,
   WatchProgress,
 } from "../types/app";
 
@@ -81,6 +83,41 @@ export async function getDbHealth(): Promise<DbHealth> {
 export async function getCacheStats(): Promise<CacheStats> {
   if (!isTauriRuntime()) return PREVIEW_CACHE_STATS;
   return invoke<CacheStats>("get_cache_stats");
+}
+export async function getThumbnailCacheStats(): Promise<ThumbnailCacheStats> {
+  if (!isTauriRuntime()) {
+    return { directory: "", fileCount: 0, totalBytes: 0, maxBytes: 200 * 1024 * 1024 };
+  }
+  return invoke<ThumbnailCacheStats>("get_thumbnail_cache_stats");
+}
+export async function getUserStats(): Promise<UserStats> {
+  if (!isTauriRuntime()) {
+    return {
+      totalWatchedSeconds: 0,
+      videosCompleted: 0,
+      videosInProgress: 0,
+      avgCompletionPercent: 0,
+      totalCachedVideos: 0,
+      aiFlaggedVideos: 0,
+      subscribedChannels: 0,
+      liveChannels: 0,
+      channelsWithNew: 0,
+      appLaunches: 1,
+      videosOpened: 0,
+      dbSizeBytes: 0,
+      topChannels: [],
+      last7Days: [],
+    };
+  }
+  return invoke<UserStats>("get_user_stats");
+}
+export async function recordVideoOpen(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<number>("record_video_open").catch(() => {});
+}
+export async function clearAppCache(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("clear_app_cache");
 }
 export async function getChangelog(): Promise<string> {
   if (!isTauriRuntime()) return changelogRaw;
@@ -317,4 +354,5 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v1.0.0", title: "Stable Production Release", focus: "CI/CD release workflow, migration tests, README & tagged v1.0.0", status: "done" },
   { version: "v1.1.0", title: "UI/UX Audit & Fluid Multitasking", focus: "Mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home For You / Selected Subscriptions", status: "done" },
   { version: "v1.2.0", title: "macOS Native App Support", focus: "Overlay titlebar & vibrancy, AppKit menu bar & tray, Now Playing media keys, icon.icns, deep links & Universal DMG", status: "done" },
+  { version: "v1.3.0", title: "Settings, User Stats & AI Filter", focus: "Window drag fix, Settings page, YouTube & app usage stats, and AI-generated video filter", status: "done" },
 ];

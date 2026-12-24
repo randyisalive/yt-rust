@@ -1,0 +1,289 @@
+import { useState } from "react";
+import { RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
+import type { HomeFeedMode, UserPreferences } from "../../types/app";
+
+interface SettingsViewProps {
+  prefs: UserPreferences;
+  onUpdate: (patch: Partial<UserPreferences>) => void;
+  onReset: () => void;
+  onClearCache: () => Promise<void>;
+  isAuthenticated: boolean;
+  onSignOut: () => void;
+}
+
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+export function SettingsView({
+  prefs,
+  onUpdate,
+  onReset,
+  onClearCache,
+  isAuthenticated,
+  onSignOut,
+}: SettingsViewProps) {
+  const [clearing, setClearing] = useState(false);
+  const [cacheMessage, setCacheMessage] = useState<string | null>(null);
+
+  const handleClear = async () => {
+    setClearing(true);
+    setCacheMessage(null);
+    try {
+      await onClearCache();
+      setCacheMessage("Feed & memory cache cleared.");
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  return (
+    <div className="content-container">
+      <div className="feed-toolbar">
+        <div className="feed-toolbar-left">
+          <h1>
+            <Settings size={20} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
+            Settings
+          </h1>
+          <span className="pill-muted">Preferences saved locally</span>
+        </div>
+
+        <button className="ghost-toolbar-btn" onClick={onReset}>
+          <RotateCcw size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
+          Reset defaults
+        </button>
+      </div>
+
+      {/* AI Video Filter & Feed */}
+      <section className="settings-card">
+        <div className="settings-card-header">
+          <ShieldBan size={16} />
+          <h2>AI Video Filter &amp; Feeds</h2>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Hide AI-generated videos</div>
+            <div className="settings-desc">
+              Automatically removes videos flagged with YouTube&apos;s &ldquo;Altered or synthetic
+              content&rdquo; disclosure from Home, Subscriptions, Channels, and Search.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.hideAiVideos}
+              onChange={(e) => onUpdate({ hideAiVideos: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Strict AI title keyword filter</div>
+            <div className="settings-desc">
+              Also hides videos containing explicit tags like <code>[AI]</code>,{" "}
+              <code>AI generated</code>, <code>AI cover</code>, <code>Sora</code>, or{" "}
+              <code>Midjourney</code> in the title.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.strictAiKeywords}
+              disabled={!prefs.hideAiVideos}
+              onChange={(e) => onUpdate({ strictAiKeywords: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Hide Shorts by default</div>
+            <div className="settings-desc">
+              Start Home and Subscriptions with YouTube Shorts hidden.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.hideShortsDefault}
+              onChange={(e) => onUpdate({ hideShortsDefault: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Default Homepage mode</div>
+            <div className="settings-desc">
+              Choose which feed loads when you open yt-rust.
+            </div>
+          </div>
+          <select
+            className="settings-select"
+            value={prefs.defaultHomeMode}
+            onChange={(e) => onUpdate({ defaultHomeMode: e.target.value as HomeFeedMode })}
+          >
+            <option value="for_you">For You</option>
+            <option value="subscriptions">Subscriptions</option>
+            <option value="selected_channels">Selected Channels</option>
+          </select>
+        </div>
+      </section>
+
+      {/* Playback */}
+      <section className="settings-card">
+        <div className="settings-card-header">
+          <PlayCircle size={16} />
+          <h2>Playback</h2>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Default player engine</div>
+            <div className="settings-desc">
+              Premium Player uses your logged-in YouTube cookies (1080p/4K, zero ads, no 403s).
+            </div>
+          </div>
+          <select
+            className="settings-select"
+            value={prefs.defaultPlayerEngine}
+            onChange={(e) =>
+              onUpdate({ defaultPlayerEngine: e.target.value as "native" | "direct" })
+            }
+          >
+            <option value="native">Premium Player</option>
+            <option value="direct">Rust Proxy (Direct)</option>
+          </select>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Default playback speed</div>
+            <div className="settings-desc">Applied when using Direct Rust Proxy mode.</div>
+          </div>
+          <select
+            className="settings-select"
+            value={prefs.defaultPlaybackSpeed}
+            onChange={(e) => onUpdate({ defaultPlaybackSpeed: Number(e.target.value) })}
+          >
+            {SPEED_OPTIONS.map((s) => (
+              <option key={s} value={s}>
+                {s}x
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Auto-resume watched videos</div>
+            <div className="settings-desc">
+              Continue playing from your last saved timestamp automatically.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.autoResume}
+              onChange={(e) => onUpdate({ autoResume: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Minimize to Mini-Player on navigation</div>
+            <div className="settings-desc">
+              Keep playback running in a floating corner player when browsing other pages.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.minimizeOnNavigate}
+              onChange={(e) => onUpdate({ minimizeOnNavigate: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+      </section>
+
+      {/* Interface & Data */}
+      <section className="settings-card">
+        <div className="settings-card-header">
+          <Sliders size={16} />
+          <h2>Interface &amp; Storage</h2>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Start with sidebar collapsed</div>
+            <div className="settings-desc">Maximize screen space on launch.</div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.startCollapsed}
+              onChange={(e) => onUpdate({ startCollapsed: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Show cache &amp; latency pill</div>
+            <div className="settings-desc">
+              Display source (`L1 moka` / `SQLite WAL`) and read latency on Home.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.showLatencyPill}
+              onChange={(e) => onUpdate({ showLatencyPill: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Clear feed &amp; memory cache</div>
+            <div className="settings-desc">
+              Frees L1 moka and cached feed lists while keeping your login and watch history.
+              {cacheMessage && <span className="text-green"> · {cacheMessage}</span>}
+            </div>
+          </div>
+          <button
+            className="ghost-toolbar-btn"
+            onClick={() => void handleClear()}
+            disabled={clearing}
+          >
+            <Trash2 size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
+            {clearing ? "Clearing..." : "Clear Cache"}
+          </button>
+        </div>
+
+        {isAuthenticated && (
+          <div className="settings-row">
+            <div>
+              <div className="settings-label">Sign out of Google account</div>
+              <div className="settings-desc">
+                Removes local session file and wipes user tables in SQLite.
+              </div>
+            </div>
+            <button className="ghost-toolbar-btn settings-danger-btn" onClick={onSignOut}>
+              <LogOut size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
+              Sign Out
+            </button>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

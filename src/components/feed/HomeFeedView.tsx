@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { Check, Compass, Filter, RefreshCw, Sparkles, TvMinimalPlay, Users, X, Zap } from "lucide-react";
+import { Check, Compass, Filter, RefreshCw, ShieldBan, Sparkles, TvMinimalPlay, Users, X, Zap } from "lucide-react";
+import { filterOutAiVideos } from "../../lib/aiFilter";
 import type {
   Channel,
   FeedResponse,
@@ -26,6 +27,11 @@ interface HomeFeedViewProps {
   loadingMore: boolean;
   error: string | null;
   isAuthenticated: boolean;
+  hideAiVideos: boolean;
+  strictAiKeywords: boolean;
+  hideShortsDefault: boolean;
+  showLatencyPill: boolean;
+  onToggleHideAi: () => void;
   onRefresh: () => void;
   onLoadMore: () => void;
   onSignIn: () => void;
@@ -57,6 +63,11 @@ export function HomeFeedView({
   loadingMore,
   error,
   isAuthenticated,
+  hideAiVideos,
+  strictAiKeywords,
+  hideShortsDefault,
+  showLatencyPill,
+  onToggleHideAi,
   onRefresh,
   onLoadMore,
   onSignIn,
@@ -66,7 +77,7 @@ export function HomeFeedView({
   onToggleWatched,
 }: HomeFeedViewProps) {
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
-  const [hideShorts, setHideShorts] = useState(false);
+  const [hideShorts, setHideShorts] = useState(hideShortsDefault);
   const [liveOnly, setLiveOnly] = useState(false);
   const [channelQuery, setChannelQuery] = useState("");
 
@@ -91,8 +102,8 @@ export function HomeFeedView({
     return selectedChannelsVideos;
   }, [mode, homeFeed?.videos, subsFeed?.videos, selectedChannelsVideos]);
 
-  const filteredVideos = useMemo(() => {
-    return rawVideos.filter((v) => {
+  const { visible: filteredVideos, hiddenCount: aiHiddenCount } = useMemo(() => {
+    const base = rawVideos.filter((v) => {
       if (hideShorts && v.isShort) return false;
       if (liveOnly && !v.isLive) return false;
       if (watchedFilter === "unwatched" && v.percentWatched > 0) return false;
@@ -105,7 +116,8 @@ export function HomeFeedView({
       if (watchedFilter === "watched" && v.percentWatched < 85) return false;
       return true;
     });
-  }, [rawVideos, hideShorts, liveOnly, watchedFilter]);
+    return filterOutAiVideos(base, hideAiVideos, strictAiKeywords);
+  }, [rawVideos, hideShorts, liveOnly, watchedFilter, hideAiVideos, strictAiKeywords]);
 
   const isBusy = mode === "selected_channels" ? selectedChannelsLoading : loading;
   const hasMore =
@@ -120,7 +132,7 @@ export function HomeFeedView({
       <div className="feed-toolbar">
         <div className="feed-toolbar-left">
           <h1>Home</h1>
-          {activeFeed && (
+          {showLatencyPill && activeFeed && (
             <span
               className={`source-pill source-${activeFeed.source}`}
               title="Feed source and Rust read latency"
@@ -217,6 +229,16 @@ export function HomeFeedView({
           onClick={() => setLiveOnly((v) => !v)}
         >
           Live
+        </button>
+
+        <button
+          type="button"
+          className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
+          onClick={onToggleHideAi}
+          title="Hide videos flagged as AI-generated / altered or synthetic content"
+        >
+          <ShieldBan size={13} />
+          <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
         </button>
       </ScrollableBar>
 

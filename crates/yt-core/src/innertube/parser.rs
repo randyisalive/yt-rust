@@ -117,6 +117,23 @@ fn is_live_video(renderer: &Value) -> bool {
     false
 }
 
+/// Detects YouTube's official "Altered or synthetic content" / AI-generated disclosure flags
+/// inside an InnerTube video renderer or lockup view model JSON payload.
+pub fn detect_ai_generated(renderer: &Value) -> bool {
+    let raw = renderer.to_string().to_ascii_lowercase();
+    raw.contains("altered or synthetic content")
+        || raw.contains("alteredorssynthetic")
+        || raw.contains("alteredorsynthetic")
+        || raw.contains("syntheticcontent")
+        || raw.contains("issyntheticmedia")
+        || raw.contains("howthiscontentwasmade")
+        || raw.contains("made with ai")
+        || raw.contains("ai-generated")
+        || raw.contains("ai_generated")
+        || raw.contains("generated with ai")
+        || raw.contains("created using ai")
+}
+
 /// Parses a `videoRenderer`, `gridVideoRenderer`, or `compactVideoRenderer` into `VideoSummary`.
 pub fn parse_video_renderer(renderer: &Value) -> Option<VideoSummary> {
     let video_id = renderer.get("videoId")?.as_str()?.to_string();
@@ -160,6 +177,7 @@ pub fn parse_video_renderer(renderer: &Value) -> Option<VideoSummary> {
         .is_some();
 
     let percent_watched = extract_percent_watched(renderer);
+    let is_ai_generated = detect_ai_generated(renderer);
 
     Some(VideoSummary {
         id: video_id,
@@ -175,6 +193,7 @@ pub fn parse_video_renderer(renderer: &Value) -> Option<VideoSummary> {
         is_live,
         is_short,
         percent_watched,
+        is_ai_generated,
         updated_at: Utc::now().timestamp(),
     })
 }
@@ -319,6 +338,8 @@ pub fn parse_lockup_view_model(vm: &Value) -> Option<VideoSummary> {
         }
     }
 
+    let is_ai_generated = detect_ai_generated(vm);
+
     Some(VideoSummary {
         id: video_id,
         channel_id,
@@ -333,6 +354,7 @@ pub fn parse_lockup_view_model(vm: &Value) -> Option<VideoSummary> {
         is_live,
         is_short: content_type.contains("SHORT"),
         percent_watched,
+        is_ai_generated,
         updated_at: Utc::now().timestamp(),
     })
 }
@@ -583,5 +605,25 @@ mod tests {
         assert_eq!(parse_duration_seconds("12:34"), Some(754));
         assert_eq!(parse_duration_seconds("1:02:03"), Some(3723));
         assert_eq!(parse_duration_seconds("LIVE"), None);
+    }
+
+    #[test]
+    fn detects_ai_generated_disclosures() {
+        let flagged = json!({
+            "videoId": "ai123456789",
+            "title": { "simpleText": "Cat Plays Piano" },
+            "badges": [{
+                "metadataBadgeRenderer": {
+                    "label": "Altered or synthetic content"
+                }
+            }]
+        });
+        assert!(detect_ai_generated(&flagged));
+
+        let normal = json!({
+            "videoId": "norm1234567",
+            "title": { "simpleText": "Building a Compiler in Rust" }
+        });
+        assert!(!detect_ai_generated(&normal));
     }
 }

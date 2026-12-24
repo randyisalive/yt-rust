@@ -68,6 +68,7 @@ export interface VideoSummary {
   isLive: boolean;
   isShort: boolean;
   percentWatched: number;
+  isAiGenerated?: boolean;
   updatedAt: number;
 }
 
@@ -211,6 +212,70 @@ export interface CodeStats {
   scannedRoot: string;
 }
 
+export interface TopChannelStat {
+  channelId: string;
+  title: string;
+  avatarUrl: string | null;
+  videosWatched: number;
+  watchedSeconds: number;
+}
+
+export interface DailyWatchBucket {
+  dateLabel: string;
+  videos: number;
+  watchedSeconds: number;
+}
+
+export interface UserStats {
+  totalWatchedSeconds: number;
+  videosCompleted: number;
+  videosInProgress: number;
+  avgCompletionPercent: number;
+  totalCachedVideos: number;
+  aiFlaggedVideos: number;
+  subscribedChannels: number;
+  liveChannels: number;
+  channelsWithNew: number;
+  appLaunches: number;
+  videosOpened: number;
+  dbSizeBytes: number;
+  topChannels: TopChannelStat[];
+  last7Days: DailyWatchBucket[];
+}
+
+export interface ThumbnailCacheStats {
+  directory: string;
+  fileCount: number;
+  totalBytes: number;
+  maxBytes: number;
+}
+
+export interface UserPreferences {
+  hideAiVideos: boolean;
+  strictAiKeywords: boolean;
+  hideShortsDefault: boolean;
+  defaultHomeMode: HomeFeedMode;
+  defaultPlayerEngine: "native" | "direct";
+  defaultPlaybackSpeed: number;
+  autoResume: boolean;
+  minimizeOnNavigate: boolean;
+  startCollapsed: boolean;
+  showLatencyPill: boolean;
+}
+
+export const DEFAULT_PREFERENCES: UserPreferences = {
+  hideAiVideos: true,
+  strictAiKeywords: false,
+  hideShortsDefault: false,
+  defaultHomeMode: "for_you",
+  defaultPlayerEngine: "native",
+  defaultPlaybackSpeed: 1,
+  autoResume: true,
+  minimizeOnNavigate: true,
+  startCollapsed: false,
+  showLatencyPill: true,
+};
+
 export type NavSection =
   | "home"
   | "subscriptions"
@@ -219,6 +284,8 @@ export type NavSection =
   | "search"
   | "channel"
   | "player"
+  | "user_stats"
+  | "settings"
   | "changelog"
   | "code_stats"
   | "system";

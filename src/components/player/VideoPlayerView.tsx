@@ -31,6 +31,8 @@ interface VideoPlayerViewProps {
   loading: boolean;
   error: string | null;
   resumeSeconds?: number;
+  defaultEngine?: "native" | "direct";
+  defaultSpeed?: number;
   onBack: () => void;
   onMinimize: () => void;
   onExpand: () => void;
@@ -74,6 +76,8 @@ export function VideoPlayerView({
   loading,
   error,
   resumeSeconds = 0,
+  defaultEngine = "native",
+  defaultSpeed = 1,
   onBack,
   onMinimize,
   onExpand,
@@ -99,12 +103,12 @@ export function VideoPlayerView({
     initialStartRef.current = { id: video.id, sec: resumeSeconds };
   }
 
-  const [engine, setEngine] = useState<"native" | "direct">("native");
+  const [engine, setEngine] = useState<"native" | "direct">(defaultEngine);
   const [isPlaying, setIsPlaying] = useState(true);
   const [pipActive, setPipActive] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
   const [selectedItag, setSelectedItag] = useState<number | null>(null);
-  const [playbackRate, setPlaybackRate] = useState(1);
+  const [playbackRate, setPlaybackRate] = useState(defaultSpeed);
   const [showSettings, setShowSettings] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");

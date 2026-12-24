@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Crown, Info, LogOut, Menu, RefreshCw, Search, User } from "lucide-react";
 import { getSearchSuggestions } from "../../lib/ipc";
+import { handleWindowDragDoubleClick, handleWindowDragMouseDown } from "../../lib/windowDrag";
 import type { Account, AppInfo } from "../../types/app";
 
 interface TopBarProps {
@@ -54,7 +55,12 @@ export function TopBar({
   };
 
   return (
-    <header className={`topbar ${mobileSearchOpen ? "topbar-mobile-search" : ""}`} data-tauri-drag-region>
+    <header
+      className={`topbar ${mobileSearchOpen ? "topbar-mobile-search" : ""}`}
+      data-tauri-drag-region
+      onMouseDown={handleWindowDragMouseDown}
+      onDoubleClick={handleWindowDragDoubleClick}
+    >
       <div className="topbar-left">
         <button
           type="button"

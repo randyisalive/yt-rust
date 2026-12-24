@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { LayoutGrid, List, RefreshCw } from "lucide-react";
+import { LayoutGrid, List, RefreshCw, ShieldBan } from "lucide-react";
+import { filterOutAiVideos } from "../../lib/aiFilter";
 import type { FeedResponse, VideoSummary, WatchedFilter } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
@@ -9,6 +10,9 @@ interface SubscriptionsViewProps {
   feed: FeedResponse | null;
   loading: boolean;
   loadingMore: boolean;
+  hideAiVideos: boolean;
+  strictAiKeywords: boolean;
+  onToggleHideAi: () => void;
   onRefresh: () => void;
   onLoadMore: () => void;
   onSelectVideo: (video: VideoSummary) => void;
@@ -20,6 +24,9 @@ export function SubscriptionsView({
   feed,
   loading,
   loadingMore,
+  hideAiVideos,
+  strictAiKeywords,
+  onToggleHideAi,
   onRefresh,
   onLoadMore,
   onSelectVideo,
@@ -32,9 +39,9 @@ export function SubscriptionsView({
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
   const [search, setSearch] = useState("");
 
-  const filtered = useMemo(() => {
+  const { visible: filtered, hiddenCount: aiHiddenCount } = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (feed?.videos ?? []).filter((v) => {
+    const base = (feed?.videos ?? []).filter((v) => {
       if (hideShorts && v.isShort) return false;
       if (liveOnly && !v.isLive) return false;
       if (watchedFilter === "unwatched" && v.percentWatched > 0) return false;
@@ -54,7 +61,8 @@ export function SubscriptionsView({
       }
       return true;
     });
-  }, [feed?.videos, hideShorts, liveOnly, watchedFilter, search]);
+    return filterOutAiVideos(base, hideAiVideos, strictAiKeywords);
+  }, [feed?.videos, hideShorts, liveOnly, watchedFilter, search, hideAiVideos, strictAiKeywords]);
 
   return (
     <div className="feed-container">
@@ -119,6 +127,14 @@ export function SubscriptionsView({
           onClick={() => setLiveOnly((v) => !v)}
         >
           Live
+        </button>
+        <button
+          type="button"
+          className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
+          onClick={onToggleHideAi}
+        >
+          <ShieldBan size={13} />
+          <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
         </button>
       </ScrollableBar>
 

@@ -1,12 +1,32 @@
 use serde_json::Value;
 use tauri::State;
-use yt_core::{is_newer_semver, ThumbnailCacheStats, UpdateCheckResult};
+use yt_core::{is_newer_semver, ThumbnailCacheStats, UpdateCheckResult, UserStats};
 
 use crate::AppState;
 
 #[tauri::command]
 pub fn get_thumbnail_cache_stats(state: State<'_, AppState>) -> ThumbnailCacheStats {
     state.thumbnail_cache.stats()
+}
+
+#[tauri::command]
+pub fn get_user_stats(state: State<'_, AppState>) -> Result<UserStats, String> {
+    state.db.user_stats().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn record_video_open(state: State<'_, AppState>) -> Result<u64, String> {
+    state
+        .db
+        .increment_counter("stat:videos_opened")
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clear_app_cache(state: State<'_, AppState>) -> Result<(), String> {
+    state.cache.clear();
+    state.db.clear_feed_cache().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]

@@ -2,6 +2,6 @@ pub mod db;
 pub mod memory;
 pub mod thumbnails;
 
-pub use db::{Database, DbHealth};
+pub use db::{DailyWatchBucket, Database, DbHealth, TopChannelStat, UserStats};
 pub use memory::{CacheStats, MemoryCache};
 pub use thumbnails::{ThumbnailCache, ThumbnailCacheStats};

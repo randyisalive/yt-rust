@@ -59,6 +59,8 @@ pub struct VideoSummary {
     pub is_live: bool,
     pub is_short: bool,
     pub percent_watched: u8,
+    #[serde(default)]
+    pub is_ai_generated: bool,
     pub updated_at: i64,
 }
 

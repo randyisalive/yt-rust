@@ -8,7 +8,44 @@ use tracing::info;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopChannelStat {
+    pub channel_id: String,
+    pub title: String,
+    pub avatar_url: Option<String>,
+    pub videos_watched: u64,
+    pub watched_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyWatchBucket {
+    pub date_label: String,
+    pub videos: u64,
+    pub watched_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserStats {
+    pub total_watched_seconds: u64,
+    pub videos_completed: u64,
+    pub videos_in_progress: u64,
+    pub avg_completion_percent: u8,
+    pub total_cached_videos: u64,
+    pub ai_flagged_videos: u64,
+    pub subscribed_channels: u64,
+    pub live_channels: u64,
+    pub channels_with_new: u64,
+    pub app_launches: u64,
+    pub videos_opened: u64,
+    pub db_size_bytes: u64,
+    pub top_channels: Vec<TopChannelStat>,
+    pub last_7_days: Vec<DailyWatchBucket>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -216,8 +253,8 @@ impl Database {
                 "INSERT INTO videos (
                     id, channel_id, channel_title, channel_avatar_url, title,
                     thumbnail_url, duration_seconds, duration_text, view_count_text,
-                    published_text, is_live, is_short, percent_watched, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                    published_text, is_live, is_short, percent_watched, is_ai_generated, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                 ON CONFLICT(id) DO UPDATE SET
                     channel_id = COALESCE(excluded.channel_id, videos.channel_id),
                     channel_title = COALESCE(excluded.channel_title, videos.channel_title),
@@ -231,6 +268,7 @@ impl Database {
                     is_live = excluded.is_live,
                     is_short = excluded.is_short,
                     percent_watched = MAX(videos.percent_watched, excluded.percent_watched),
+                    is_ai_generated = MAX(videos.is_ai_generated, excluded.is_ai_generated),
                     updated_at = excluded.updated_at;",
             )?;
 
@@ -254,6 +292,7 @@ impl Database {
                     video.is_live as i64,
                     video.is_short as i64,
                     video.percent_watched as i64,
+                    video.is_ai_generated as i64,
                     video.updated_at,
                 ])?;
 
@@ -305,6 +344,7 @@ impl Database {
                 v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
                 v.published_text, v.is_live, v.is_short,
                 COALESCE(wp.percent, v.percent_watched) AS merged_percent,
+                v.is_ai_generated,
                 v.updated_at
              FROM feed_items fi
              INNER JOIN videos v ON v.id = fi.video_id
@@ -329,7 +369,8 @@ impl Database {
                 is_live: row.get::<_, i64>(10)? != 0,
                 is_short: row.get::<_, i64>(11)? != 0,
                 percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
-                updated_at: row.get(13)?,
+                is_ai_generated: row.get::<_, i64>(13)? != 0,
+                updated_at: row.get(14)?,
             })
         })?;
 
@@ -428,7 +469,7 @@ impl Database {
                 v.channel_avatar_url, v.title, v.thumbnail_url,
                 COALESCE(v.duration_seconds, wp.duration_seconds), v.duration_text,
                 v.view_count_text, v.published_text, v.is_live, v.is_short,
-                wp.percent, wp.last_watched_at
+                wp.percent, v.is_ai_generated, wp.last_watched_at
              FROM watch_progress wp
              INNER JOIN videos v ON v.id = wp.video_id
              ORDER BY wp.last_watched_at DESC
@@ -450,7 +491,8 @@ impl Database {
                 is_live: row.get::<_, i64>(10)? != 0,
                 is_short: row.get::<_, i64>(11)? != 0,
                 percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
-                updated_at: row.get(13)?,
+                is_ai_generated: row.get::<_, i64>(13)? != 0,
+                updated_at: row.get(14)?,
             })
         })?;
 
@@ -546,6 +588,186 @@ impl Database {
             .optional()
             .map_err(Into::into)
     }
+
+    pub fn increment_counter(&self, key: &str) -> Result<u64> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let current: u64 = conn
+            .query_row("SELECT value FROM meta WHERE key = ?1;", params![key], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let next = current + 1;
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+            params![key, next.to_string()],
+        )?;
+        Ok(next)
+    }
+
+    pub fn mark_video_ai_generated(&self, video_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "UPDATE videos SET is_ai_generated = 1 WHERE id = ?1;",
+            params![video_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_feed_cache(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute_batch(
+            "
+            DELETE FROM feed_items;
+            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';
+            ",
+        )?;
+        Ok(())
+    }
+
+    pub fn user_stats(&self) -> Result<UserStats> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+
+        let total_watched_seconds: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(watched_seconds), 0) FROM watch_progress;",
+            [],
+            |r| r.get(0),
+        )?;
+        let videos_completed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM watch_progress WHERE is_watched = 1 OR percent >= 85;",
+            [],
+            |r| r.get(0),
+        )?;
+        let videos_in_progress: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM watch_progress WHERE percent > 0 AND percent < 85;",
+            [],
+            |r| r.get(0),
+        )?;
+        let avg_pct: f64 = conn.query_row(
+            "SELECT COALESCE(AVG(percent), 0.0) FROM watch_progress WHERE percent > 0;",
+            [],
+            |r| r.get(0),
+        )?;
+        let total_cached_videos = count_rows(&conn, "videos")?;
+        let ai_flagged_videos: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM videos WHERE is_ai_generated = 1;",
+            [],
+            |r| r.get(0),
+        )?;
+        let subscribed_channels: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1;",
+            [],
+            |r| r.get(0),
+        )?;
+        let live_channels: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1 AND is_live = 1;",
+            [],
+            |r| r.get(0),
+        )?;
+        let channels_with_new: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1 AND has_new_content = 1;",
+            [],
+            |r| r.get(0),
+        )?;
+
+        let app_launches: u64 = conn
+            .query_row("SELECT value FROM meta WHERE key = 'stat:app_launches';", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(1);
+
+        let videos_opened: u64 = conn
+            .query_row("SELECT value FROM meta WHERE key = 'stat:videos_opened';", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        let page_count: i64 = conn.query_row("PRAGMA page_count;", [], |r| r.get(0))?;
+        let page_size: i64 = conn.query_row("PRAGMA page_size;", [], |r| r.get(0))?;
+        let db_size_bytes = (page_count.max(0) as u64) * (page_size.max(0) as u64);
+
+        // Top watched channels by total watch time
+        let mut top_stmt = conn.prepare_cached(
+            "SELECT
+                COALESCE(wp.channel_id, v.channel_id, 'unknown') AS cid,
+                COALESCE(c.title, v.channel_title, 'Unknown Channel') AS cname,
+                COALESCE(c.avatar_url, v.channel_avatar_url) AS cavatar,
+                COUNT(*) AS vcount,
+                COALESCE(SUM(wp.watched_seconds), 0) AS wsec
+             FROM watch_progress wp
+             LEFT JOIN videos v ON v.id = wp.video_id
+             LEFT JOIN channels c ON c.id = COALESCE(wp.channel_id, v.channel_id)
+             GROUP BY cid
+             ORDER BY wsec DESC, vcount DESC
+             LIMIT 8;",
+        )?;
+
+        let top_rows = top_stmt.query_map([], |row| {
+            Ok(TopChannelStat {
+                channel_id: row.get(0)?,
+                title: row.get(1)?,
+                avatar_url: row.get(2)?,
+                videos_watched: row.get::<_, i64>(3)?.max(0) as u64,
+                watched_seconds: row.get::<_, i64>(4)?.max(0) as u64,
+            })
+        })?;
+        let mut top_channels = Vec::new();
+        for r in top_rows {
+            top_channels.push(r?);
+        }
+
+        // Last 7 days watch activity buckets (UTC day boundaries)
+        let now = chrono::Utc::now();
+        let today_start = now
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .expect("valid midnight")
+            .and_utc()
+            .timestamp();
+        let mut last_7_days = Vec::with_capacity(7);
+        for offset in (0..7).rev() {
+            let day_start = today_start - (offset as i64) * 86_400;
+            let day_end = day_start + 86_400;
+            let (videos, wsec): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(watched_seconds), 0)
+                 FROM watch_progress
+                 WHERE last_watched_at >= ?1 AND last_watched_at < ?2;",
+                params![day_start, day_end],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let date_label = chrono::DateTime::from_timestamp(day_start, 0)
+                .map(|dt| dt.format("%a").to_string())
+                .unwrap_or_else(|| "Day".to_string());
+            last_7_days.push(DailyWatchBucket {
+                date_label,
+                videos: videos.max(0) as u64,
+                watched_seconds: wsec.max(0) as u64,
+            });
+        }
+
+        Ok(UserStats {
+            total_watched_seconds: total_watched_seconds.max(0) as u64,
+            videos_completed: videos_completed.max(0) as u64,
+            videos_in_progress: videos_in_progress.max(0) as u64,
+            avg_completion_percent: avg_pct.round().clamp(0.0, 100.0) as u8,
+            total_cached_videos,
+            ai_flagged_videos: ai_flagged_videos.max(0) as u64,
+            subscribed_channels: subscribed_channels.max(0) as u64,
+            live_channels: live_channels.max(0) as u64,
+            channels_with_new: channels_with_new.max(0) as u64,
+            app_launches,
+            videos_opened,
+            db_size_bytes,
+            top_channels,
+            last_7_days,
+        })
+    }
 }
 
 fn configure_connection(conn: &Connection) -> Result<()> {
@@ -606,6 +828,7 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             is_live INTEGER NOT NULL DEFAULT 0,
             is_short INTEGER NOT NULL DEFAULT 0,
             percent_watched INTEGER NOT NULL DEFAULT 0,
+            is_ai_generated INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL
         );
 
@@ -636,6 +859,22 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_watch_progress_recent ON watch_progress(last_watched_at DESC);
         ",
     )?;
+
+    // Schema v2 migration: safely add `is_ai_generated` column on existing v1 databases.
+    let has_ai_col: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(videos);")?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect::<Vec<_>>();
+        names.iter().any(|n| n == "is_ai_generated")
+    };
+    if !has_ai_col {
+        conn.execute(
+            "ALTER TABLE videos ADD COLUMN is_ai_generated INTEGER NOT NULL DEFAULT 0;",
+            [],
+        )?;
+    }
 
     conn.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
@@ -706,6 +945,7 @@ mod tests {
             is_live: false,
             is_short: false,
             percent_watched: 10,
+            is_ai_generated: false,
             updated_at: 100,
         };
         let v2 = VideoSummary {

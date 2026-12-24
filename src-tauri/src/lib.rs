@@ -65,6 +65,7 @@ pub fn run() {
 
             let db_path = data_dir.join("yt-rust.db");
             let db = Database::open(&db_path).expect("failed to initialize SQLite WAL database");
+            let _ = db.increment_counter("stat:app_launches");
             let cache = MemoryCache::new();
             let thumbnail_cache = ThumbnailCache::new(&thumb_dir, 200 * 1024 * 1024);
 
@@ -171,6 +172,9 @@ pub fn run() {
             commands::media::update_now_playing,
             commands::media::clear_now_playing,
             commands::system::get_thumbnail_cache_stats,
+            commands::system::get_user_stats,
+            commands::system::record_video_open,
+            commands::system::clear_app_cache,
             commands::system::check_for_updates,
         ]);
 

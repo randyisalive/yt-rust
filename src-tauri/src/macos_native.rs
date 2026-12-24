@@ -132,6 +132,8 @@ pub fn setup_app_menu(app: &App) -> tauri::Result<()> {
         .separator()
         .item(&MenuItemBuilder::with_id("go_changelog", "Changelog").build(app)?)
         .item(&MenuItemBuilder::with_id("go_code_stats", "Code Stats").build(app)?)
+        .item(&MenuItemBuilder::with_id("go_user_stats", "User Stats").build(app)?)
+        .item(&MenuItemBuilder::with_id("go_settings", "Settings…").accelerator("CmdOrCtrl+,").build(app)?)
         .item(&MenuItemBuilder::with_id("go_system", "Roadmap & Status").build(app)?)
         .separator()
         .item(
