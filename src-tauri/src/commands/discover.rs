@@ -11,12 +11,18 @@ pub async fn search_youtube(
     state: State<'_, AppState>,
     query: String,
     filter_params: Option<String>,
+    continuation: Option<String>,
 ) -> Result<FeedResponse, String> {
     let start = Instant::now();
     let session = state.session_store.load().ok().flatten();
     let page = state
         .innertube
-        .search(session.as_ref(), &query, filter_params.as_deref(), None)
+        .search(
+            session.as_ref(),
+            &query,
+            filter_params.as_deref(),
+            continuation.as_deref(),
+        )
         .await
         .map_err(|e| e.to_string())?;
 

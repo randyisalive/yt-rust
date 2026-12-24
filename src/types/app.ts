@@ -184,6 +184,8 @@ export interface CommentItem {
 
 export type WatchedFilter = "all" | "unwatched" | "continue_watching" | "watched";
 
+export type HomeFeedMode = "for_you" | "subscriptions" | "selected_channels";
+
 export interface UpdateCheckResult {
   currentVersion: string;
   latestVersion: string;

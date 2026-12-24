@@ -32,6 +32,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v0.8.0** | Extreme Speed Optimization | Hover stream prefetch, virtualized grids, strict memory/latency budgets | `[x]` | `v0.8.0` |
 | **v0.9.0** | Updater & Resilience | In-app version updater, changelog viewer, InnerTube client resilience | `[x]` | `v0.9.0` |
 | **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation | `[x]` | `v1.0.0` |
+| **v1.1.0** | UI/UX Audit & Fluid Multitasking | Mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home `For You` / `Selected Subscriptions` modes | `[x]` | `v1.1.0` |
 
 ---
 
@@ -237,6 +238,39 @@ To ensure progress and app versions are always visible in code, Git, and the run
   - Builds macOS, Windows, and Linux artifacts via `tauri-apps/tauri-action`.
 - [x] Complete `README.md`, `CHANGELOG.md`, and tagged `v1.0.0` release.
 - **Exit Criteria**: Tagged `v1.0.0` release published with one-click installer, 1-click Google login, Premium playback, Subscriptions, and synced Watch History.
+
+---
+
+### `v1.1.0` — UI/UX Audit & Fluid Multitasking Overhaul
+> **Goal**: Eliminate browsing/playback friction discovered during `v1.0.x` daily-driver audit and deliver seamless multitasking, mobile responsiveness, infinite scrolling, and customizable Homepage curation.
+
+#### UI/UX Audit Findings
+1. **Interrupted Playback on Navigation**: Leaving the player view previously unmounted the player and stopped playback, preventing users from browsing feeds or searching while watching.
+2. **PiP & Multitasking Friction**: Picture-in-Picture was hidden in default `Premium Player` mode and unavailable outside the full player screen.
+3. **Navbar Overflow**: Large subscription lists (e.g., 995+ channels) and dense filter rows lacked independent scroll containers and horizontal scroll controls.
+4. **Rigid Desktop-Only Window (`minWidth: 900`)**: Narrow split-screen and mobile viewports clipped the sidebar, top bar actions, and horizontal list cards.
+5. **Manual Pagination Only**: Users had to click "Load more" manually on Home, while Subscriptions, Channel, and Search lacked automatic infinite scroll continuations.
+6. **Single-Mode Homepage**: Users could not switch the Homepage between algorithmic **For You** recommendations and a curated **Selected Subscriptions** feed of specific favorite creators.
+
+#### `v1.1.0` Action Checklist
+- [x] **Persistent Player & Floating Mini-Player**:
+  - Keep active player mounted across all route changes; automatically dock into a floating bottom-right Mini-Player when navigating away (or pressing `I` / Minimize).
+  - Mini-Player controls: Play/Pause (both IFrame `postMessage` & Direct `<video>`), 1-click Picture-in-Picture, Expand to Full Player, and Close.
+- [x] **Universal Picture-in-Picture (PiP)**:
+  - Expose 1-click PiP (`P` shortcut + toolbar & Mini-Player button) across both `Premium Player` and `Rust Proxy` modes using native WebKit `requestPictureInPicture()`.
+- [x] **Scrollable Navbars (Vertical Rail + Horizontal Chip Strip)**:
+  - Independent smooth scrolling on Sidebar navigation + 995+ subscribed channels list (`overscroll-behavior: contain`, active channel highlight).
+  - Reusable horizontal `ScrollableBar` component with wheel/touch momentum scrolling and left/right chevron buttons.
+- [x] **Mobile-Responsive Layout (`360px`+)**:
+  - Lower Tauri `minWidth` to `360` (`minHeight: 480`) for split-screen and mobile portrait layouts.
+  - Slide-over mobile sidebar drawer for full channel access, fixed bottom navigation bar, compact mobile TopBar with expandable search, responsive 1-column cards, and mobile-docked Mini-Player above the bottom bar.
+- [x] **Automatic Infinite Scrolling**:
+  - Add backend continuation pagination to `get_subscriptions_feed` (`load_more_subscriptions_feed`) and `search_youtube`.
+  - Add `IntersectionObserver` (`InfiniteScrollSentinel`) across **Home**, **Subscriptions**, **Channel**, and **Search** for zero-click continuous browsing.
+- [x] **Homepage Mode Filter (`For You` vs `Selected Subscriptions`)**:
+  - Segmented Homepage switcher: **For You** (`FEwhat_to_watch`), **All Subscriptions**, and **Selected Subscriptions** mode.
+  - Scrollable multi-select subscribed-channel picker persisted locally so users can curate a custom homepage showing uploads from specific chosen creators.
+- **Exit Criteria**: Users can play any video, minimize it into the floating Mini-Player or OS PiP window, infinitely scroll Home (`For You` or `Selected Subscriptions`), Subscriptions, Channels, and Search, and resize smoothly down to `360px` mobile layout.
 
 ---
 

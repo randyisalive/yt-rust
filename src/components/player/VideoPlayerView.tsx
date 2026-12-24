@@ -1,24 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ChevronDown,
   Crown,
   Maximize2,
   MessageSquare,
   Minimize2,
+  Pause,
   PictureInPicture2,
+  Play,
   Settings2,
   ThumbsDown,
   ThumbsUp,
+  X,
 } from "lucide-react";
 import type { PlaybackStreamSet, StreamFormat, VideoSummary } from "../../types/app";
 
 interface VideoPlayerViewProps {
+  mode: "full" | "mini";
   video: VideoSummary;
   streamSet: PlaybackStreamSet | null;
   loading: boolean;
   error: string | null;
   resumeSeconds?: number;
   onBack: () => void;
+  onMinimize: () => void;
+  onExpand: () => void;
+  onClose: () => void;
   onOpenChannel?: (channelId: string) => void;
   onReportProgress?: (watchedSeconds: number, durationSeconds: number, isFinal: boolean) => void;
   onRate?: (rating: "LIKE" | "DISLIKE" | "INDIFFERENT") => void;
@@ -29,6 +37,12 @@ interface VideoPlayerViewProps {
 
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
 
+type WebkitVideoElement = HTMLVideoElement & {
+  webkitSupportsPresentationMode?: (mode: string) => boolean;
+  webkitPresentationMode?: string;
+  webkitSetPresentationMode?: (mode: "inline" | "picture-in-picture" | "fullscreen") => void;
+};
+
 function formatMediaError(err: MediaError | null): string {
   if (!err) return "Playback failed in WebView.";
   switch (err.code) {
@@ -37,21 +51,25 @@ function formatMediaError(err: MediaError | null): string {
     case MediaError.MEDIA_ERR_NETWORK:
       return "Network error while streaming video chunks.";
     case MediaError.MEDIA_ERR_DECODE:
-      return "Decoder error — switch to YouTube Native mode or an H.264 quality.";
+      return "Decoder error — switch to Premium Player or an H.264 quality.";
     case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
-      return "Stream blocked or unsupported — switch to YouTube Native mode for ad-free Premium playback.";
+      return "Stream blocked or unsupported — switch to Premium Player for ad-free playback.";
     default:
       return err.message || "Unknown playback error.";
   }
 }
 
 export function VideoPlayerView({
+  mode,
   video,
   streamSet,
   loading,
   error,
   resumeSeconds = 0,
   onBack,
+  onMinimize,
+  onExpand,
+  onClose,
   onOpenChannel,
   onReportProgress,
   onRate,
@@ -59,15 +77,23 @@ export function VideoPlayerView({
   commentsOpen,
   commentsSlot,
 }: VideoPlayerViewProps) {
+  const isMini = mode === "mini";
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const appliedResumeRef = useRef(false);
+  const pendingPipRef = useRef(false);
 
-  // Default to "native" (authenticated YouTube player reusing the user's Premium WKWebView cookies)
-  // so every video plays at full 1080p Premium / 4K with zero 403 / PO-Token blocks, while keeping
-  // "direct" (Rust chunked range proxy) one click away.
+  // Lock initial start timestamp per video.id so resumeSeconds updates never reload the iframe!
+  const initialStartRef = useRef<{ id: string; sec: number }>({ id: video.id, sec: resumeSeconds });
+  if (initialStartRef.current.id !== video.id) {
+    initialStartRef.current = { id: video.id, sec: resumeSeconds };
+  }
+
   const [engine, setEngine] = useState<"native" | "direct">("native");
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [pipActive, setPipActive] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
   const [selectedItag, setSelectedItag] = useState<number | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -76,9 +102,10 @@ export function VideoPlayerView({
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");
 
   const embedUrl = useMemo(() => {
-    const startParam = resumeSeconds > 5 ? `&start=${Math.floor(resumeSeconds)}` : "";
+    const startSec = initialStartRef.current.id === video.id ? initialStartRef.current.sec : 0;
+    const startParam = startSec > 5 ? `&start=${Math.floor(startSec)}` : "";
     return `https://www.youtube.com/embed/${encodeURIComponent(video.id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1${startParam}`;
-  }, [video.id, resumeSeconds]);
+  }, [video.id]);
 
   const availableFormats = useMemo<StreamFormat[]>(() => {
     if (!streamSet) return [];
@@ -124,6 +151,7 @@ export function VideoPlayerView({
   useEffect(() => {
     setMediaError(null);
     appliedResumeRef.current = false;
+    setIsPlaying(true);
   }, [video.id, activeFormat?.itag, engine]);
 
   useEffect(() => {
@@ -137,6 +165,79 @@ export function VideoPlayerView({
       audioRef.current.currentTime = videoRef.current.currentTime;
     }
   }, [companionAudio]);
+
+  const sendIframeCommand = useCallback((func: string) => {
+    iframeRef.current?.contentWindow?.postMessage(
+      JSON.stringify({ event: "command", func, args: [] }),
+      "*",
+    );
+  }, []);
+
+  const togglePlayPause = useCallback(() => {
+    if (engine === "native") {
+      const next = !isPlaying;
+      sendIframeCommand(next ? "playVideo" : "pauseVideo");
+      setIsPlaying(next);
+      return;
+    }
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => {});
+      setIsPlaying(true);
+    } else {
+      el.pause();
+      setIsPlaying(false);
+    }
+  }, [engine, isPlaying, sendIframeCommand]);
+
+  const enterVideoElementPiP = useCallback(async (el: WebkitVideoElement): Promise<boolean> => {
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        setPipActive(false);
+        return true;
+      }
+      if (document.pictureInPictureEnabled && typeof el.requestPictureInPicture === "function") {
+        await el.requestPictureInPicture();
+        setPipActive(true);
+        return true;
+      }
+      if (
+        typeof el.webkitSupportsPresentationMode === "function" &&
+        el.webkitSupportsPresentationMode("picture-in-picture") &&
+        typeof el.webkitSetPresentationMode === "function"
+      ) {
+        const nextMode =
+          el.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
+        el.webkitSetPresentationMode(nextMode);
+        setPipActive(nextMode === "picture-in-picture");
+        return true;
+      }
+    } catch {
+      // Fall back to in-app floating Mini-Player below.
+    }
+    return false;
+  }, []);
+
+  // Universal 1-Click Picture-in-Picture across both Premium Player and Rust Proxy modes!
+  const handleTogglePiP = useCallback(async () => {
+    if (engine === "direct" && videoRef.current) {
+      const ok = await enterVideoElementPiP(videoRef.current as WebkitVideoElement);
+      if (!ok && !isMini) onMinimize();
+      return;
+    }
+
+    // In Premium IFrame mode: if direct stream is resolved, seamlessly switch to Direct <video> and pop into OS PiP;
+    // otherwise dock into the persistent floating Mini-Player immediately!
+    if (activeFormat) {
+      sendIframeCommand("pauseVideo");
+      pendingPipRef.current = true;
+      setEngine("direct");
+    } else if (!isMini) {
+      onMinimize();
+    }
+  }, [engine, activeFormat, enterVideoElementPiP, isMini, onMinimize, sendIframeCommand]);
 
   // Periodic watchtime progress reporting (for Direct mode).
   useEffect(() => {
@@ -156,12 +257,26 @@ export function VideoPlayerView({
     };
   }, [engine, onReportProgress, video.id]);
 
-  // Keyboard shortcuts (Direct mode + Theater/Fullscreen everywhere).
+  // Keyboard shortcuts (`I` mini-player, `P` PiP, `T` theater, `F` fullscreen, `J/K/L`, `M`).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
+
+      if (key === "i") {
+        e.preventDefault();
+        if (isMini) onExpand();
+        else onMinimize();
+        return;
+      }
+      if (key === "p") {
+        e.preventDefault();
+        void handleTogglePiP();
+        return;
+      }
+      if (isMini) return;
 
       if (key === "t") {
         setTheaterMode((v) => !v);
@@ -180,8 +295,7 @@ export function VideoPlayerView({
         case " ":
         case "k":
           e.preventDefault();
-          if (el.paused) void el.play();
-          else el.pause();
+          togglePlayPause();
           break;
         case "j":
           e.preventDefault();
@@ -212,298 +326,388 @@ export function VideoPlayerView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [engine, syncAudioTime]);
-
-  const handleTogglePiP = async () => {
-    const el = videoRef.current;
-    if (!el || !document.pictureInPictureEnabled) return;
-    if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture();
-    } else {
-      await el.requestPictureInPicture();
-    }
-  };
+  }, [engine, handleTogglePiP, isMini, onExpand, onMinimize, syncAudioTime, togglePlayPause]);
 
   const title = streamSet?.details.title ?? video.title;
   const author = streamSet?.details.author ?? video.channelTitle ?? "Unknown Channel";
   const channelId = streamSet?.details.channelId ?? video.channelId;
 
+  // IMPORTANT: Keep `<div className="player-stage">` at the exact same React child position
+  // across `isMini === false` and `isMini === true` so `<iframe>`/`<video>` NEVER remounts!
   return (
-    <div className={`player-page ${theaterMode ? "player-theater" : ""}`}>
-      <div className="player-topbar">
-        <button className="ghost-toolbar-btn player-back-btn" onClick={onBack}>
-          <ArrowLeft size={15} />
-          <span>Back</span>
-        </button>
-
-        <div className="player-topbar-right">
-          {streamSet?.hasPremiumQuality && (
-            <span className="premium-badge">
-              <Crown size={11} />
-              1080p Premium
-            </span>
-          )}
-          <div className="engine-toggle" role="group" aria-label="Player engine">
-            <button
-              className={`engine-btn ${engine === "native" ? "engine-btn-active" : ""}`}
-              onClick={() => setEngine("native")}
-              title="Authenticated YouTube player (uses your Premium session, full 1080p/4K, zero 403s)"
-            >
-              Premium Player
+    <div
+      className={
+        isMini
+          ? "player-host-mini"
+          : `player-page ${theaterMode ? "player-theater" : ""}`
+      }
+    >
+      {!isMini && (
+        <div className="player-topbar">
+          <div className="player-topbar-left">
+            <button className="ghost-toolbar-btn player-back-btn" onClick={onBack} title="Back (docks to Mini-Player)">
+              <ArrowLeft size={15} />
+              <span>Back</span>
             </button>
             <button
-              className={`engine-btn ${engine === "direct" ? "engine-btn-active" : ""}`}
-              onClick={() => setEngine("direct")}
-              title="Direct Rust chunked range proxy"
+              className="ghost-toolbar-btn player-back-btn"
+              onClick={onMinimize}
+              title="Minimize to floating Mini-Player (I)"
             >
-              Rust Proxy
+              <ChevronDown size={15} />
+              <span>Mini Player</span>
             </button>
           </div>
+
+          <div className="player-topbar-right">
+            {streamSet?.hasPremiumQuality && (
+              <span className="premium-badge">
+                <Crown size={11} />
+                1080p Premium
+              </span>
+            )}
+            <div className="engine-toggle" role="group" aria-label="Player engine">
+              <button
+                className={`engine-btn ${engine === "native" ? "engine-btn-active" : ""}`}
+                onClick={() => setEngine("native")}
+                title="Authenticated YouTube player (uses your Premium session, full 1080p/4K, zero 403s)"
+              >
+                Premium Player
+              </button>
+              <button
+                className={`engine-btn ${engine === "direct" ? "engine-btn-active" : ""}`}
+                onClick={() => setEngine("direct")}
+                title="Direct Rust chunked range proxy (supports OS-level PiP)"
+              >
+                Rust Proxy
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="player-stage" ref={containerRef}>
-        {engine === "native" ? (
-          <iframe
-            key={embedUrl}
-            className="player-iframe"
-            src={embedUrl}
-            title={title}
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-            allowFullScreen
-            referrerPolicy="strict-origin-when-cross-origin"
-          />
-        ) : (
-          <>
-            {loading && !activeFormat && (
-              <div className="player-loading">Resolving playable stream via Rust proxy...</div>
-            )}
-            {(error || mediaError) && (
-              <div className="player-error">{error ?? mediaError}</div>
-            )}
+      <div className={isMini ? "mini-player-shell" : "full-player-stage-wrap"}>
+        <div className="player-stage" ref={containerRef}>
+          {engine === "native" ? (
+            <iframe
+              key={video.id}
+              ref={iframeRef}
+              className="player-iframe"
+              src={embedUrl}
+              title={title}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+              allowFullScreen
+              referrerPolicy="strict-origin-when-cross-origin"
+            />
+          ) : (
+            <>
+              {loading && !activeFormat && (
+                <div className="player-loading">Resolving playable stream via Rust proxy...</div>
+              )}
+              {(error || mediaError) && !isMini && (
+                <div className="player-error">{error ?? mediaError}</div>
+              )}
 
-            {activeFormat && (
-              <>
-                <video
-                  key={activeFormat.url}
-                  ref={videoRef}
-                  className="player-video"
-                  src={activeFormat.url}
-                  controls
-                  autoPlay
-                  playsInline
-                  preload="auto"
-                  onLoadedMetadata={(e) => {
-                    if (
-                      !appliedResumeRef.current &&
-                      resumeSeconds > 5 &&
-                      e.currentTarget.duration > resumeSeconds + 5
-                    ) {
-                      e.currentTarget.currentTime = resumeSeconds;
-                      appliedResumeRef.current = true;
-                      syncAudioTime();
-                    }
-                  }}
-                  onPlay={() => {
-                    if (companionAudio && audioRef.current) {
-                      syncAudioTime();
-                      void audioRef.current.play().catch(() => {});
-                    }
-                  }}
-                  onPlaying={() => {
-                    if (companionAudio && audioRef.current) {
-                      syncAudioTime();
-                      if (audioRef.current.paused) {
+              {activeFormat && (
+                <>
+                  <video
+                    key={activeFormat.url}
+                    ref={videoRef}
+                    className="player-video"
+                    src={activeFormat.url}
+                    controls={!isMini}
+                    autoPlay
+                    playsInline
+                    preload="auto"
+                    onLoadedMetadata={(e) => {
+                      const el = e.currentTarget as WebkitVideoElement;
+                      if (
+                        !appliedResumeRef.current &&
+                        resumeSeconds > 5 &&
+                        el.duration > resumeSeconds + 5
+                      ) {
+                        el.currentTime = resumeSeconds;
+                        appliedResumeRef.current = true;
+                        syncAudioTime();
+                      }
+                      if (pendingPipRef.current) {
+                        pendingPipRef.current = false;
+                        void enterVideoElementPiP(el);
+                      }
+                    }}
+                    onPlay={() => {
+                      setIsPlaying(true);
+                      if (companionAudio && audioRef.current) {
+                        syncAudioTime();
                         void audioRef.current.play().catch(() => {});
                       }
-                    }
-                  }}
-                  onWaiting={() => {
-                    audioRef.current?.pause();
-                  }}
-                  onPause={(e) => {
-                    audioRef.current?.pause();
-                    if (onReportProgress && e.currentTarget.duration > 0) {
-                      onReportProgress(
-                        Math.floor(e.currentTarget.currentTime),
-                        Math.floor(e.currentTarget.duration),
-                        false,
-                      );
-                    }
-                  }}
-                  onSeeked={syncAudioTime}
-                  onTimeUpdate={syncAudioTime}
-                  onVolumeChange={(e) => {
-                    if (audioRef.current) {
-                      audioRef.current.volume = e.currentTarget.volume;
-                      audioRef.current.muted = e.currentTarget.muted;
-                    }
-                  }}
-                  onError={(e) => {
-                    setMediaError(formatMediaError(e.currentTarget.error));
-                  }}
-                >
-                  {streamSet?.captions.map((track) => (
-                    <track
-                      key={`${track.languageCode}-${track.isAutoGenerated ? "asr" : "cc"}`}
-                      kind="subtitles"
-                      src={track.baseUrl}
-                      srcLang={track.languageCode}
-                      label={track.name}
+                    }}
+                    onPlaying={() => {
+                      setIsPlaying(true);
+                      if (companionAudio && audioRef.current) {
+                        syncAudioTime();
+                        if (audioRef.current.paused) {
+                          void audioRef.current.play().catch(() => {});
+                        }
+                      }
+                    }}
+                    onWaiting={() => {
+                      audioRef.current?.pause();
+                    }}
+                    onPause={(e) => {
+                      setIsPlaying(false);
+                      audioRef.current?.pause();
+                      if (onReportProgress && e.currentTarget.duration > 0) {
+                        onReportProgress(
+                          Math.floor(e.currentTarget.currentTime),
+                          Math.floor(e.currentTarget.duration),
+                          false,
+                        );
+                      }
+                    }}
+                    onSeeked={syncAudioTime}
+                    onTimeUpdate={syncAudioTime}
+                    onVolumeChange={(e) => {
+                      if (audioRef.current) {
+                        audioRef.current.volume = e.currentTarget.volume;
+                        audioRef.current.muted = e.currentTarget.muted;
+                      }
+                    }}
+                    onError={(e) => {
+                      pendingPipRef.current = false;
+                      setMediaError(formatMediaError(e.currentTarget.error));
+                    }}
+                  >
+                    {streamSet?.captions.map((track) => (
+                      <track
+                        key={`${track.languageCode}-${track.isAutoGenerated ? "asr" : "cc"}`}
+                        kind="subtitles"
+                        src={track.baseUrl}
+                        srcLang={track.languageCode}
+                        label={track.name}
+                      />
+                    ))}
+                  </video>
+                  {companionAudio && (
+                    <audio
+                      key={companionAudio.url}
+                      ref={audioRef}
+                      src={companionAudio.url}
+                      preload="auto"
                     />
-                  ))}
-                </video>
-                {companionAudio && (
-                  <audio
-                    key={companionAudio.url}
-                    ref={audioRef}
-                    src={companionAudio.url}
-                    preload="auto"
-                  />
-                )}
-              </>
-            )}
-          </>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        {isMini && (
+          <div className="mini-player-bar">
+            <div
+              className="mini-player-meta"
+              onClick={onExpand}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") onExpand();
+              }}
+              title="Return to full player (I)"
+            >
+              <div className="mini-player-title">{title}</div>
+              <div className="mini-player-author">{author}</div>
+            </div>
+
+            <div className="mini-player-actions">
+              <button
+                type="button"
+                className="icon-button-xs"
+                onClick={togglePlayPause}
+                title={isPlaying ? "Pause" : "Play"}
+                aria-label={isPlaying ? "Pause" : "Play"}
+              >
+                {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+              </button>
+              <button
+                type="button"
+                className={`icon-button-xs ${pipActive ? "text-green" : ""}`}
+                onClick={() => void handleTogglePiP()}
+                title="Picture-in-Picture (P)"
+                aria-label="Picture-in-Picture"
+              >
+                <PictureInPicture2 size={14} />
+              </button>
+              <button
+                type="button"
+                className="icon-button-xs"
+                onClick={onExpand}
+                title="Expand player (I)"
+                aria-label="Expand player"
+              >
+                <Maximize2 size={14} />
+              </button>
+              <button
+                type="button"
+                className="icon-button-xs"
+                onClick={onClose}
+                title="Close player"
+                aria-label="Close player"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
         )}
       </div>
 
-      <div className="player-meta-card">
-        <div className="player-title-row">
-          <div>
-            <h1>{title}</h1>
-            <div className="player-channel-row">
-              {channelId && onOpenChannel ? (
-                <button
-                  className="player-channel-link"
-                  onClick={() => onOpenChannel(channelId)}
-                >
-                  {author}
-                </button>
-              ) : (
-                <span className="player-channel-text">{author}</span>
-              )}
-              {(streamSet?.details.viewCountText ?? video.viewCountText) && (
-                <span className="muted-text">
-                  · {streamSet?.details.viewCountText ?? video.viewCountText}
-                </span>
-              )}
-            </div>
-          </div>
+      {!isMini && (
+        <>
+          <div className="player-meta-card">
+            <div className="player-title-row">
+              <div>
+                <h1>{title}</h1>
+                <div className="player-channel-row">
+                  {channelId && onOpenChannel ? (
+                    <button
+                      className="player-channel-link"
+                      onClick={() => onOpenChannel(channelId)}
+                    >
+                      {author}
+                    </button>
+                  ) : (
+                    <span className="player-channel-text">{author}</span>
+                  )}
+                  {(streamSet?.details.viewCountText ?? video.viewCountText) && (
+                    <span className="muted-text">
+                      · {streamSet?.details.viewCountText ?? video.viewCountText}
+                    </span>
+                  )}
+                </div>
+              </div>
 
-          <div className="player-controls-bar">
-            {onRate && (
-              <>
-                <button
-                  className={`chip-button ${rating === "LIKE" ? "chip-active" : ""}`}
-                  onClick={() => {
-                    const next = rating === "LIKE" ? "INDIFFERENT" : "LIKE";
-                    setRating(next);
-                    onRate(next);
-                  }}
-                >
-                  <ThumbsUp size={14} />
-                </button>
-                <button
-                  className={`chip-button ${rating === "DISLIKE" ? "chip-active" : ""}`}
-                  onClick={() => {
-                    const next = rating === "DISLIKE" ? "INDIFFERENT" : "DISLIKE";
-                    setRating(next);
-                    onRate(next);
-                  }}
-                >
-                  <ThumbsDown size={14} />
-                </button>
-              </>
-            )}
+              <div className="player-controls-bar">
+                {onRate && (
+                  <>
+                    <button
+                      className={`chip-button ${rating === "LIKE" ? "chip-active" : ""}`}
+                      onClick={() => {
+                        const next = rating === "LIKE" ? "INDIFFERENT" : "LIKE";
+                        setRating(next);
+                        onRate(next);
+                      }}
+                    >
+                      <ThumbsUp size={14} />
+                    </button>
+                    <button
+                      className={`chip-button ${rating === "DISLIKE" ? "chip-active" : ""}`}
+                      onClick={() => {
+                        const next = rating === "DISLIKE" ? "INDIFFERENT" : "DISLIKE";
+                        setRating(next);
+                        onRate(next);
+                      }}
+                    >
+                      <ThumbsDown size={14} />
+                    </button>
+                  </>
+                )}
 
-            {onToggleComments && (
-              <button
-                className={`chip-button ${commentsOpen ? "chip-active" : ""}`}
-                onClick={onToggleComments}
-              >
-                <MessageSquare size={14} />
-                <span>Comments</span>
-              </button>
-            )}
+                {onToggleComments && (
+                  <button
+                    className={`chip-button ${commentsOpen ? "chip-active" : ""}`}
+                    onClick={onToggleComments}
+                  >
+                    <MessageSquare size={14} />
+                    <span>Comments</span>
+                  </button>
+                )}
 
-            <button
-              className="chip-button"
-              onClick={() => setTheaterMode((v) => !v)}
-              title="Theater mode (T)"
-            >
-              {theaterMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-              <span>Theater</span>
-            </button>
-
-            {engine === "direct" && (
-              <>
                 <button
                   className="chip-button"
+                  onClick={onMinimize}
+                  title="Minimize to Mini-Player (I)"
+                >
+                  <ChevronDown size={14} />
+                  <span>Mini</span>
+                </button>
+
+                <button
+                  className={`chip-button ${pipActive ? "chip-active" : ""}`}
                   onClick={() => void handleTogglePiP()}
-                  title="Picture-in-Picture"
+                  title="Picture-in-Picture (P)"
                 >
                   <PictureInPicture2 size={14} />
                   <span>PiP</span>
                 </button>
 
-                <div className="settings-popover-wrap">
-                  <button
-                    className="chip-button"
-                    onClick={() => setShowSettings((v) => !v)}
-                  >
-                    <Settings2 size={14} />
-                    <span>
-                      {activeFormat?.qualityLabel ?? "Auto"} · {playbackRate}x
-                    </span>
-                  </button>
+                <button
+                  className="chip-button"
+                  onClick={() => setTheaterMode((v) => !v)}
+                  title="Theater mode (T)"
+                >
+                  {theaterMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  <span>Theater</span>
+                </button>
 
-                  {showSettings && (
-                    <div className="settings-popover">
-                      <div className="settings-group">
-                        <label>Quality</label>
-                        <select
-                          value={activeFormat?.itag ?? ""}
-                          onChange={(e) => setSelectedItag(Number(e.target.value))}
-                        >
-                          {availableFormats.map((f) => (
-                            <option key={f.itag} value={f.itag}>
-                              {f.qualityLabel ?? `${f.height ?? "?"}p`}
-                              {f.isPremiumBitrate ? " ★" : ""}
-                              {f.fps && f.fps > 30 ? ` ${f.fps}fps` : ""} (
-                              {f.isProgressive ? "MP4" : f.codec.split(".")[0]})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                {engine === "direct" && (
+                  <div className="settings-popover-wrap">
+                    <button
+                      className="chip-button"
+                      onClick={() => setShowSettings((v) => !v)}
+                    >
+                      <Settings2 size={14} />
+                      <span>
+                        {activeFormat?.qualityLabel ?? "Auto"} · {playbackRate}x
+                      </span>
+                    </button>
 
-                      <div className="settings-group">
-                        <label>Speed</label>
-                        <select
-                          value={playbackRate}
-                          onChange={(e) => setPlaybackRate(Number(e.target.value))}
-                        >
-                          {SPEED_OPTIONS.map((s) => (
-                            <option key={s} value={s}>
-                              {s}x
-                            </option>
-                          ))}
-                        </select>
+                    {showSettings && (
+                      <div className="settings-popover">
+                        <div className="settings-group">
+                          <label>Quality</label>
+                          <select
+                            value={activeFormat?.itag ?? ""}
+                            onChange={(e) => setSelectedItag(Number(e.target.value))}
+                          >
+                            {availableFormats.map((f) => (
+                              <option key={f.itag} value={f.itag}>
+                                {f.qualityLabel ?? `${f.height ?? "?"}p`}
+                                {f.isPremiumBitrate ? " ★" : ""}
+                                {f.fps && f.fps > 30 ? ` ${f.fps}fps` : ""} (
+                                {f.isProgressive ? "MP4" : f.codec.split(".")[0]})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="settings-group">
+                          <label>Speed</label>
+                          <select
+                            value={playbackRate}
+                            onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                          >
+                            {SPEED_OPTIONS.map((s) => (
+                              <option key={s} value={s}>
+                                {s}x
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <p className="player-description">
+              {streamSet?.details.description ||
+                "Shortcuts: I mini-player • P picture-in-picture • T theater • F fullscreen • Space/K play-pause • J/L -/+10s"}
+            </p>
           </div>
-        </div>
 
-        <p className="player-description">
-          {streamSet?.details.description ||
-            "Shortcuts: T theater • F fullscreen • Space/K play-pause • J/L -/+10s • M mute"}
-        </p>
-      </div>
-
-      {commentsOpen && commentsSlot}
+          {commentsOpen && commentsSlot}
+        </>
+      )}
     </div>
   );
 }

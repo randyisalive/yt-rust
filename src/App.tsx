@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HomeFeedView } from "./components/feed/HomeFeedView";
+import { MobileBottomNav } from "./components/layout/MobileBottomNav";
 import { Sidebar } from "./components/layout/Sidebar";
 import { TopBar } from "./components/layout/TopBar";
 import { AboutModal } from "./components/modals/AboutModal";
 import { CommandPalette } from "./components/modals/CommandPalette";
 import { OnboardingView } from "./components/onboarding/OnboardingView";
 import { VideoPlayerView } from "./components/player/VideoPlayerView";
-import { ChannelView } from "./components/views/ChannelView";
 import { ChangelogView } from "./components/views/ChangelogView";
+import { ChannelView } from "./components/views/ChannelView";
 import { FoundationHome } from "./components/views/FoundationHome";
 import { HistoryView } from "./components/views/HistoryView";
 import { LibraryView } from "./components/views/LibraryView";
@@ -27,6 +28,7 @@ import {
   getVideoProgress,
   getWatchHistory,
   loadMoreHomeFeed,
+  loadMoreSubscriptionsFeed,
   markVideoWatched,
   onAuthStateChanged,
   onHomeFeedUpdated,
@@ -50,18 +52,34 @@ import type {
   DbHealth,
   FeedResponse,
   HistoryGroup,
+  HomeFeedMode,
   NavSection,
   PlaybackStreamSet,
   VideoSummary,
 } from "./types/app";
 
+const STORAGE_HOME_MODE = "yt-rust:home-mode";
+const STORAGE_SELECTED_CHANNELS = "yt-rust:selected-home-channels";
+
+function readStoredJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export function App() {
   const [activeSection, setActiveSection] = useState<NavSection>("home");
   const [prevSection, setPrevSection] = useState<NavSection>("home");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
 
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [dbHealth, setDbHealth] = useState<DbHealth | null>(null);
@@ -79,13 +97,24 @@ export function App() {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Home feed
+  // Home feed & modes (For You / Subscriptions / Selected Subscriptions)
+  const [homeMode, setHomeMode] = useState<HomeFeedMode>(() =>
+    readStoredJson<HomeFeedMode>(STORAGE_HOME_MODE, "for_you"),
+  );
+  const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>(() =>
+    readStoredJson<string[]>(STORAGE_SELECTED_CHANNELS, []),
+  );
+  const [selectedChannelCache, setSelectedChannelCache] = useState<Record<string, VideoSummary[]>>(
+    {},
+  );
+  const [selectedChannelsLoading, setSelectedChannelsLoading] = useState(false);
+
   const [homeFeed, setHomeFeed] = useState<FeedResponse | null>(null);
   const [feedLoading, setFeedLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingMoreHome, setLoadingMoreHome] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
 
-  // Player (v0.4.0)
+  // Persistent Player & Mini-Player
   const [activeVideo, setActiveVideo] = useState<VideoSummary | null>(null);
   const [streamSet, setStreamSet] = useState<PlaybackStreamSet | null>(null);
   const [playerLoading, setPlayerLoading] = useState(false);
@@ -94,24 +123,44 @@ export function App() {
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [comments, setComments] = useState<CommentItem[]>([]);
 
-  // Subscriptions & Channels (v0.5.0)
+  // Subscriptions & Channels
   const [subsFeed, setSubsFeed] = useState<FeedResponse | null>(null);
   const [subsLoading, setSubsLoading] = useState(false);
+  const [loadingMoreSubs, setLoadingMoreSubs] = useState(false);
   const [guideChannels, setGuideChannels] = useState<Channel[]>([]);
   const [channelPage, setChannelPage] = useState<ChannelPageResponse | null>(null);
   const [channelLoading, setChannelLoading] = useState(false);
+  const [loadingMoreChannel, setLoadingMoreChannel] = useState(false);
 
-  // History (v0.6.0)
+  // History
   const [historyGroups, setHistoryGroups] = useState<HistoryGroup[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  // Library & Search (v0.7.0)
+  // Library & Search
   const [activePlaylist, setActivePlaylist] = useState<"WL" | "LL">("WL");
   const [libraryFeed, setLibraryFeed] = useState<FeedResponse | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchFilterParams, setSearchFilterParams] = useState<string | null>(null);
   const [searchFeed, setSearchFeed] = useState<FeedResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
+  const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_HOME_MODE, JSON.stringify(homeMode));
+    } catch {
+      // ignore quota errors
+    }
+  }, [homeMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_SELECTED_CHANNELS, JSON.stringify(selectedChannelIds));
+    } catch {
+      // ignore quota errors
+    }
+  }, [selectedChannelIds]);
 
   const navigate = useCallback(
     (next: NavSection) => {
@@ -119,6 +168,7 @@ export function App() {
         setPrevSection(activeSection);
       }
       setActiveSection(next);
+      mainScrollRef.current?.scrollTo({ top: 0 });
     },
     [activeSection],
   );
@@ -172,6 +222,104 @@ export function App() {
     }
   }, []);
 
+  const fetchSelectedChannelsFeed = useCallback(
+    async (ids: string[], forceRefresh = false) => {
+      if (!authState.isAuthenticated || ids.length === 0) return;
+      const missing = forceRefresh
+        ? ids.slice(0, 10)
+        : ids.filter((id) => !selectedChannelCache[id]).slice(0, 10);
+      if (missing.length === 0) return;
+
+      setSelectedChannelsLoading(true);
+      try {
+        const results = await Promise.all(
+          missing.map(async (channelId) => {
+            try {
+              const page = await getChannelPage(channelId, "videos");
+              const chTitle = page.channel.title;
+              const chAvatar = page.channel.avatarUrl;
+              const enriched = page.videos.map((v) => ({
+                ...v,
+                channelId: v.channelId ?? channelId,
+                channelTitle: v.channelTitle ?? chTitle,
+                channelAvatarUrl: v.channelAvatarUrl ?? chAvatar,
+              }));
+              return [channelId, enriched] as const;
+            } catch {
+              return [channelId, [] as VideoSummary[]] as const;
+            }
+          }),
+        );
+
+        setSelectedChannelCache((prev) => {
+          const next = { ...prev };
+          for (const [id, vids] of results) {
+            next[id] = vids;
+          }
+          return next;
+        });
+      } finally {
+        setSelectedChannelsLoading(false);
+      }
+    },
+    [authState.isAuthenticated, selectedChannelCache],
+  );
+
+  // Automatically hydrate Selected Subscriptions mode when chosen or when selection changes.
+  useEffect(() => {
+    if (homeMode === "subscriptions" && !subsFeed && authState.isAuthenticated) {
+      void fetchSubscriptions(false);
+    }
+    if (homeMode === "selected_channels" && authState.isAuthenticated) {
+      if (guideChannels.length === 0) {
+        void getGuideChannels(false).then(setGuideChannels).catch(() => {});
+      }
+      if (selectedChannelIds.length > 0) {
+        void fetchSelectedChannelsFeed(selectedChannelIds, false);
+      }
+    }
+  }, [
+    homeMode,
+    subsFeed,
+    authState.isAuthenticated,
+    fetchSubscriptions,
+    guideChannels.length,
+    selectedChannelIds,
+    fetchSelectedChannelsFeed,
+  ]);
+
+  // Interleave videos round-robin across selected channels so every picked creator is represented fairly!
+  const selectedChannelsVideos = useMemo<VideoSummary[]>(() => {
+    if (selectedChannelIds.length === 0) return [];
+    const lists = selectedChannelIds
+      .map((id) => selectedChannelCache[id] ?? [])
+      .filter((arr) => arr.length > 0);
+
+    const seen = new Set<string>();
+    const interleaved: VideoSummary[] = [];
+
+    // First include any chronological matches from subsFeed for those selected channels.
+    const selectedSet = new Set(selectedChannelIds);
+    for (const v of subsFeed?.videos ?? []) {
+      if (v.channelId && selectedSet.has(v.channelId) && !seen.has(v.id)) {
+        seen.add(v.id);
+        interleaved.push(v);
+      }
+    }
+
+    const maxLen = lists.reduce((m, arr) => Math.max(m, arr.length), 0);
+    for (let i = 0; i < maxLen; i += 1) {
+      for (const arr of lists) {
+        const item = arr[i];
+        if (item && !seen.has(item.id)) {
+          seen.add(item.id);
+          interleaved.push(item);
+        }
+      }
+    }
+    return interleaved;
+  }, [selectedChannelIds, selectedChannelCache, subsFeed?.videos]);
+
   const fetchHistory = useCallback(async (forceRefresh = false) => {
     setHistoryLoading(true);
     try {
@@ -199,6 +347,7 @@ export function App() {
         setPrevSection(activeSection);
       }
       setActiveSection("channel");
+      mainScrollRef.current?.scrollTo({ top: 0 });
       setChannelLoading(true);
       try {
         const page = await getChannelPage(channelId, tab);
@@ -215,13 +364,20 @@ export function App() {
       if (activeSection !== "player") {
         setPrevSection(activeSection);
       }
+      setActiveSection("player");
+      mainScrollRef.current?.scrollTo({ top: 0 });
+
+      // If clicking the exact video already playing in Mini-Player, just expand without reloading!
+      if (activeVideo?.id === video.id && streamSet) {
+        return;
+      }
+
       setActiveVideo(video);
       setStreamSet(null);
       setPlayerError(null);
       setCommentsOpen(false);
       setComments([]);
       setPlayerLoading(true);
-      setActiveSection("player");
 
       try {
         const [resolved, progress] = await Promise.all([
@@ -236,23 +392,45 @@ export function App() {
         setPlayerLoading(false);
       }
     },
-    [activeSection],
+    [activeSection, activeVideo?.id, streamSet],
   );
 
-  const runSearch = useCallback(
-    async (query: string, filterParams: string | null = null) => {
-      setSearchQuery(query);
-      setSearchLoading(true);
-      setActiveSection("search");
-      try {
-        const res = await searchYouTube(query, filterParams);
-        setSearchFeed(res);
-      } finally {
-        setSearchLoading(false);
-      }
-    },
-    [],
-  );
+  const closePlayer = useCallback(() => {
+    setActiveVideo(null);
+    setStreamSet(null);
+    setCommentsOpen(false);
+    if (activeSection === "player") {
+      setActiveSection(prevSection === "player" ? "home" : prevSection);
+    }
+  }, [activeSection, prevSection]);
+
+  const minimizePlayer = useCallback(() => {
+    if (activeSection === "player") {
+      setActiveSection(prevSection === "player" ? "home" : prevSection);
+    }
+  }, [activeSection, prevSection]);
+
+  const expandPlayer = useCallback(() => {
+    if (activeSection !== "player") {
+      setPrevSection(activeSection);
+      setActiveSection("player");
+      mainScrollRef.current?.scrollTo({ top: 0 });
+    }
+  }, [activeSection]);
+
+  const runSearch = useCallback(async (query: string, filterParams: string | null = null) => {
+    setSearchQuery(query);
+    setSearchFilterParams(filterParams);
+    setSearchLoading(true);
+    setActiveSection("search");
+    mainScrollRef.current?.scrollTo({ top: 0 });
+    try {
+      const res = await searchYouTube(query, filterParams, null);
+      setSearchFeed(res);
+    } finally {
+      setSearchLoading(false);
+    }
+  }, []);
 
   const handleToggleWatched = useCallback(async (video: VideoSummary, watched: boolean) => {
     const progress = await markVideoWatched(
@@ -267,11 +445,19 @@ export function App() {
     setHomeFeed((prev) => (prev ? { ...prev, videos: updateList(prev.videos) } : prev));
     setSubsFeed((prev) => (prev ? { ...prev, videos: updateList(prev.videos) } : prev));
     setChannelPage((prev) => (prev ? { ...prev, videos: updateList(prev.videos) } : prev));
+    setSelectedChannelCache((prev) => {
+      const next: Record<string, VideoSummary[]> = {};
+      for (const [k, arr] of Object.entries(prev)) {
+        next[k] = updateList(arr);
+      }
+      return next;
+    });
   }, []);
 
-  const handleLoadMore = useCallback(async () => {
-    if (!homeFeed?.continuation || loadingMore) return;
-    setLoadingMore(true);
+  // Infinite scroll handlers
+  const handleLoadMoreHome = useCallback(async () => {
+    if (!homeFeed?.continuation || loadingMoreHome) return;
+    setLoadingMoreHome(true);
     setFeedError(null);
     try {
       const next = await loadMoreHomeFeed(homeFeed.continuation);
@@ -286,9 +472,68 @@ export function App() {
     } catch (err) {
       setFeedError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingMore(false);
+      setLoadingMoreHome(false);
     }
-  }, [homeFeed?.continuation, loadingMore]);
+  }, [homeFeed?.continuation, loadingMoreHome]);
+
+  const handleLoadMoreSubs = useCallback(async () => {
+    if (!subsFeed?.continuation || loadingMoreSubs) return;
+    setLoadingMoreSubs(true);
+    try {
+      const next = await loadMoreSubscriptionsFeed(subsFeed.continuation);
+      setSubsFeed((prev) => {
+        if (!prev) return next;
+        const existing = new Set(prev.videos.map((v) => v.id));
+        return {
+          ...next,
+          videos: [...prev.videos, ...next.videos.filter((v) => !existing.has(v.id))],
+        };
+      });
+    } finally {
+      setLoadingMoreSubs(false);
+    }
+  }, [subsFeed?.continuation, loadingMoreSubs]);
+
+  const handleLoadMoreChannel = useCallback(async () => {
+    if (!channelPage?.continuation || loadingMoreChannel) return;
+    setLoadingMoreChannel(true);
+    try {
+      const next = await getChannelPage(
+        channelPage.channel.id,
+        channelPage.tab,
+        channelPage.continuation,
+      );
+      setChannelPage((prev) => {
+        if (!prev) return next;
+        const existing = new Set(prev.videos.map((v) => v.id));
+        return {
+          ...next,
+          channel: prev.channel,
+          videos: [...prev.videos, ...next.videos.filter((v) => !existing.has(v.id))],
+        };
+      });
+    } finally {
+      setLoadingMoreChannel(false);
+    }
+  }, [channelPage, loadingMoreChannel]);
+
+  const handleLoadMoreSearch = useCallback(async () => {
+    if (!searchFeed?.continuation || !searchQuery || loadingMoreSearch) return;
+    setLoadingMoreSearch(true);
+    try {
+      const next = await searchYouTube(searchQuery, searchFilterParams, searchFeed.continuation);
+      setSearchFeed((prev) => {
+        if (!prev) return next;
+        const existing = new Set(prev.videos.map((v) => v.id));
+        return {
+          ...next,
+          videos: [...prev.videos, ...next.videos.filter((v) => !existing.has(v.id))],
+        };
+      });
+    } finally {
+      setLoadingMoreSearch(false);
+    }
+  }, [searchFeed?.continuation, searchQuery, searchFilterParams, loadingMoreSearch]);
 
   // Global Cmd+K / Ctrl+K shortcut & online/offline listeners.
   useEffect(() => {
@@ -296,6 +541,9 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      }
+      if (e.key === "Escape") {
+        setMobileMenuOpen(false);
       }
     };
     const onOnline = () => setIsOnline(true);
@@ -331,6 +579,7 @@ export function App() {
         setHomeFeed(null);
         setSubsFeed(null);
         setGuideChannels([]);
+        setSelectedChannelCache({});
       }
       void refreshDiagnostics();
     }).then((fn) => {
@@ -354,7 +603,16 @@ export function App() {
       if (section === "history" && historyGroups.length === 0) void fetchHistory(false);
       if (section === "library" && !libraryFeed) void fetchLibrary(activePlaylist);
     },
-    [navigate, subsFeed, fetchSubscriptions, historyGroups.length, fetchHistory, libraryFeed, fetchLibrary, activePlaylist],
+    [
+      navigate,
+      subsFeed,
+      fetchSubscriptions,
+      historyGroups.length,
+      fetchHistory,
+      libraryFeed,
+      fetchLibrary,
+      activePlaylist,
+    ],
   );
 
   const handleSignIn = useCallback(async () => {
@@ -375,6 +633,8 @@ export function App() {
     setSubsFeed(null);
     setGuideChannels([]);
     setHistoryGroups([]);
+    setSelectedChannelCache({});
+    setActiveVideo(null);
     setSkipOnboarding(false);
     void refreshDiagnostics();
   }, [refreshDiagnostics]);
@@ -410,13 +670,18 @@ export function App() {
     );
   }
 
+  const hasMiniPlayer = Boolean(activeVideo) && activeSection !== "player";
+
   return (
     <div className="app-shell">
       <Sidebar
         activeSection={activeSection}
+        activeChannelId={channelPage?.channel.id ?? null}
         onSelectSection={handleSelectSection}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
         appInfo={appInfo}
         channels={guideChannels}
         onOpenChannel={(id) => void openChannel(id)}
@@ -427,6 +692,7 @@ export function App() {
         <TopBar
           appInfo={appInfo}
           account={authState.account}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenAbout={() => setAboutOpen(true)}
           onOpenSignIn={() => {
             setSkipOnboarding(false);
@@ -444,33 +710,23 @@ export function App() {
           </div>
         )}
 
-        <main className="main-scroll">
-          {activeSection === "home" && (
-            <HomeFeedView
-              feed={homeFeed}
-              loading={feedLoading}
-              loadingMore={loadingMore}
-              error={feedError}
-              isAuthenticated={authState.isAuthenticated}
-              onRefresh={() => void fetchHome(true)}
-              onLoadMore={() => void handleLoadMore()}
-              onSignIn={() => {
-                setSkipOnboarding(false);
-                void handleSignIn();
-              }}
-              onOpenSystem={() => navigate("system")}
-              onSelectVideo={(v) => void openVideo(v)}
-            />
-          )}
-
-          {activeSection === "player" && activeVideo && (
+        <main
+          ref={mainScrollRef}
+          className={`main-scroll ${hasMiniPlayer ? "main-with-mini-player" : ""}`}
+        >
+          {/* Persistent Player Host: stays mounted at slot 0 across Full Player <-> Mini-Player transitions! */}
+          {activeVideo && (
             <VideoPlayerView
+              mode={activeSection === "player" ? "full" : "mini"}
               video={activeVideo}
               streamSet={streamSet}
               loading={playerLoading}
               error={playerError}
               resumeSeconds={resumeSeconds}
-              onBack={() => navigate(prevSection)}
+              onBack={minimizePlayer}
+              onMinimize={minimizePlayer}
+              onExpand={expandPlayer}
+              onClose={closePlayer}
               onOpenChannel={(id) => void openChannel(id)}
               onReportProgress={(watched, duration, isFinal) => {
                 void reportWatchProgress({
@@ -521,11 +777,55 @@ export function App() {
             />
           )}
 
+          {activeSection === "home" && (
+            <HomeFeedView
+              mode={homeMode}
+              onChangeMode={setHomeMode}
+              homeFeed={homeFeed}
+              subsFeed={subsFeed}
+              selectedChannelsVideos={selectedChannelsVideos}
+              selectedChannelsLoading={selectedChannelsLoading}
+              channels={guideChannels}
+              selectedChannelIds={selectedChannelIds}
+              onToggleChannelSelect={(channelId) => {
+                setSelectedChannelIds((prev) =>
+                  prev.includes(channelId)
+                    ? prev.filter((id) => id !== channelId)
+                    : [...prev, channelId],
+                );
+              }}
+              onClearSelectedChannels={() => setSelectedChannelIds([])}
+              loading={homeMode === "subscriptions" ? subsLoading : feedLoading}
+              loadingMore={homeMode === "subscriptions" ? loadingMoreSubs : loadingMoreHome}
+              error={feedError}
+              isAuthenticated={authState.isAuthenticated}
+              onRefresh={() => {
+                if (homeMode === "for_you") void fetchHome(true);
+                else if (homeMode === "subscriptions") void fetchSubscriptions(true);
+                else void fetchSelectedChannelsFeed(selectedChannelIds, true);
+              }}
+              onLoadMore={() => {
+                if (homeMode === "for_you") void handleLoadMoreHome();
+                else if (homeMode === "subscriptions") void handleLoadMoreSubs();
+              }}
+              onSignIn={() => {
+                setSkipOnboarding(false);
+                void handleSignIn();
+              }}
+              onOpenSystem={() => navigate("system")}
+              onSelectVideo={(v) => void openVideo(v)}
+              onOpenChannel={(id) => void openChannel(id)}
+              onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+            />
+          )}
+
           {activeSection === "subscriptions" && (
             <SubscriptionsView
               feed={subsFeed}
               loading={subsLoading}
+              loadingMore={loadingMoreSubs}
               onRefresh={() => void fetchSubscriptions(true)}
+              onLoadMore={() => void handleLoadMoreSubs()}
               onSelectVideo={(v) => void openVideo(v)}
               onOpenChannel={(id) => void openChannel(id)}
               onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
@@ -536,14 +836,18 @@ export function App() {
             <ChannelView
               page={channelPage}
               loading={channelLoading}
+              loadingMore={loadingMoreChannel}
               onBack={() => navigate(prevSection)}
               onChangeTab={(tab) => {
                 if (channelPage) void openChannel(channelPage.channel.id, tab);
               }}
+              onLoadMore={() => void handleLoadMoreChannel()}
               onToggleSubscribe={(id, subscribe) => {
                 void setChannelSubscription(id, subscribe).then(() => {
                   setChannelPage((prev) =>
-                    prev ? { ...prev, channel: { ...prev.channel, isSubscribed: subscribe } } : prev,
+                    prev
+                      ? { ...prev, channel: { ...prev.channel, isSubscribed: subscribe } }
+                      : prev,
                   );
                 });
               }}
@@ -588,7 +892,9 @@ export function App() {
               query={searchQuery}
               feed={searchFeed}
               loading={searchLoading}
+              loadingMore={loadingMoreSearch}
               onFilter={(p) => void runSearch(searchQuery, p)}
+              onLoadMore={() => void handleLoadMoreSearch()}
               onSelectVideo={(v) => void openVideo(v)}
               onOpenChannel={(id) => void openChannel(id)}
             />
@@ -608,6 +914,8 @@ export function App() {
             />
           )}
         </main>
+
+        <MobileBottomNav activeSection={activeSection} onSelectSection={handleSelectSection} />
       </div>
 
       <AboutModal

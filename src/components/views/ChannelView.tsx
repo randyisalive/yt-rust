@@ -2,12 +2,16 @@ import { useMemo, useState } from "react";
 import { ArrowLeft, CheckCircle2 } from "lucide-react";
 import type { ChannelPageResponse, VideoSummary, WatchedFilter } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
+import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
+import { ScrollableBar } from "../ui/ScrollableBar";
 
 interface ChannelViewProps {
   page: ChannelPageResponse | null;
   loading: boolean;
+  loadingMore: boolean;
   onBack: () => void;
   onChangeTab: (tab: string) => void;
+  onLoadMore: () => void;
   onToggleSubscribe: (channelId: string, subscribe: boolean) => void;
   onSelectVideo: (video: VideoSummary) => void;
   onToggleWatched: (video: VideoSummary, watched: boolean) => void;
@@ -23,8 +27,10 @@ const CHANNEL_TABS = [
 export function ChannelView({
   page,
   loading,
+  loadingMore,
   onBack,
   onChangeTab,
+  onLoadMore,
   onToggleSubscribe,
   onSelectVideo,
   onToggleWatched,
@@ -105,17 +111,38 @@ export function ChannelView({
       )}
 
       <div className="channel-tabs-row">
-        <div className="filter-pills-row">
+        <ScrollableBar ariaLabel="Channel tabs and watched filters">
           {CHANNEL_TABS.map((t) => (
             <button
               key={t.id}
+              type="button"
               className={`chip-button ${(page?.tab ?? "videos") === t.id ? "chip-active" : ""}`}
               onClick={() => onChangeTab(t.id)}
             >
               {t.label}
             </button>
           ))}
-        </div>
+
+          <span className="bar-divider" aria-hidden="true" />
+
+          {(
+            [
+              ["all", "All"],
+              ["unwatched", "Unwatched"],
+              ["continue_watching", "In Progress"],
+              ["watched", "Watched"],
+            ] as Array<[WatchedFilter, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`ghost-toolbar-btn ${watchedFilter === id ? "chip-active" : ""}`}
+              onClick={() => setWatchedFilter(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </ScrollableBar>
 
         <input
           className="filter-input"
@@ -125,40 +152,29 @@ export function ChannelView({
         />
       </div>
 
-      <div className="filter-pills-row">
-        {(
-          [
-            ["all", "All"],
-            ["unwatched", "Unwatched"],
-            ["continue_watching", "Continue Watching"],
-            ["watched", "Watched"],
-          ] as Array<[WatchedFilter, string]>
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            className={`ghost-toolbar-btn ${watchedFilter === id ? "chip-active" : ""}`}
-            onClick={() => setWatchedFilter(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
       {loading && videos.length === 0 ? (
         <div className="empty-state-card">Loading channel videos...</div>
       ) : filtered.length === 0 ? (
         <div className="empty-state-card">No videos match the current filter.</div>
       ) : (
-        <div className="video-grid">
-          {filtered.map((video) => (
-            <VideoCard
-              key={video.id}
-              video={video}
-              onSelect={onSelectVideo}
-              onToggleWatched={onToggleWatched}
-            />
-          ))}
-        </div>
+        <>
+          <div className="video-grid">
+            {filtered.map((video) => (
+              <VideoCard
+                key={video.id}
+                video={video}
+                onSelect={onSelectVideo}
+                onToggleWatched={onToggleWatched}
+              />
+            ))}
+          </div>
+
+          <InfiniteScrollSentinel
+            hasMore={Boolean(page?.continuation)}
+            loading={loadingMore}
+            onLoadMore={onLoadMore}
+          />
+        </>
       )}
     </div>
   );

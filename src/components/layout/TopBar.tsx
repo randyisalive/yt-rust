@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { Crown, Info, LogOut, RefreshCw, Search, User } from "lucide-react";
+import { ArrowLeft, Crown, Info, LogOut, Menu, RefreshCw, Search, User } from "lucide-react";
 import { getSearchSuggestions } from "../../lib/ipc";
 import type { Account, AppInfo } from "../../types/app";
 
 interface TopBarProps {
   appInfo: AppInfo | null;
   account: Account | null;
+  onOpenMobileMenu: () => void;
   onOpenAbout: () => void;
   onOpenSignIn: () => void;
   onSignOut: () => void;
@@ -17,6 +18,7 @@ interface TopBarProps {
 export function TopBar({
   appInfo,
   account,
+  onOpenMobileMenu,
   onOpenAbout,
   onOpenSignIn,
   onSignOut,
@@ -27,6 +29,7 @@ export function TopBar({
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [focused, setFocused] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
 
   useEffect(() => {
     const q = query.trim();
@@ -46,11 +49,34 @@ export function TopBar({
     setQuery(trimmed);
     setSuggestions([]);
     setFocused(false);
+    setMobileSearchOpen(false);
     onSearch(trimmed);
   };
 
   return (
-    <header className="topbar">
+    <header className={`topbar ${mobileSearchOpen ? "topbar-mobile-search" : ""}`}>
+      <div className="topbar-left">
+        <button
+          type="button"
+          className="icon-button mobile-only-btn"
+          onClick={onOpenMobileMenu}
+          aria-label="Open menu and subscriptions"
+        >
+          <Menu size={19} />
+        </button>
+
+        {mobileSearchOpen && (
+          <button
+            type="button"
+            className="icon-button mobile-only-btn"
+            onClick={() => setMobileSearchOpen(false)}
+            aria-label="Close search"
+          >
+            <ArrowLeft size={18} />
+          </button>
+        )}
+      </div>
+
       <div className="search-container">
         <form
           className="search-wrap"
@@ -97,6 +123,15 @@ export function TopBar({
       </div>
 
       <div className="topbar-actions">
+        <button
+          type="button"
+          className="icon-button mobile-search-trigger"
+          onClick={() => setMobileSearchOpen(true)}
+          aria-label="Search YouTube"
+        >
+          <Search size={18} />
+        </button>
+
         {account ? (
           <div className="account-pill">
             {account.avatarUrl ? (
@@ -110,7 +145,7 @@ export function TopBar({
             {account.isPremium && (
               <span className="premium-badge" title="YouTube Premium detected">
                 <Crown size={11} />
-                Premium
+                <span className="premium-badge-text">Premium</span>
               </span>
             )}
             <button
@@ -133,7 +168,7 @@ export function TopBar({
         ) : (
           <button className="chip-button" onClick={onOpenSignIn}>
             <User size={14} />
-            <span>Sign in with Google</span>
+            <span className="signin-btn-label">Sign in</span>
           </button>
         )}
 
@@ -144,7 +179,7 @@ export function TopBar({
           aria-label="About & Build Info"
         >
           <Info size={18} />
-          <span className="topbar-ver">{appInfo ? `v${appInfo.version}` : "v1.0.0"}</span>
+          <span className="topbar-ver">{appInfo ? `v${appInfo.version}` : "v1.1.0"}</span>
         </button>
       </div>
     </header>

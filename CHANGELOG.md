@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-24 — UI/UX Audit & Fluid Multitasking Overhaul
+
+### Added
+- **UI/UX Audit (`ROADMAP.md`)**: Documented daily-driver UX friction findings and shipped the `v1.1.0` Fluid Multitasking milestone.
+- **Persistent Player & Floating Mini-Player**:
+  - Active video player stays mounted at a stable DOM slot across all page transitions so navigating to Home, Subscriptions, Search, Channels, History, Library, or Changelog automatically docks playback into a floating Mini-Player (`I` shortcut) with zero reload or pause.
+  - Mini-Player bar with title/channel, Play/Pause (YouTube IFrame `postMessage` & Direct `<video>`), 1-click Picture-in-Picture, Expand, and Close controls.
+- **Universal Picture-in-Picture (`P` shortcut)**:
+  - Exposed 1-click PiP across both `Premium Player` and `Rust Proxy` modes (including WebKit `webkitSetPresentationMode("picture-in-picture")` fallback) from both the full player and Mini-Player.
+- **Scrollable Navbars**:
+  - Independent scrollable vertical Sidebar rail (`overscroll-behavior: contain`, sticky channel filter, active channel highlight) handling 995+ subscriptions cleanly at any window height.
+  - Reusable horizontal `ScrollableBar` component (`src/components/ui/ScrollableBar.tsx`) with mouse-wheel horizontal translation and left/right chevron controls.
+- **Mobile-Responsive Layout (`360px`+)**:
+  - Lowered Tauri minimum window size to `360x480` (`src-tauri/tauri.conf.json`).
+  - Added slide-over mobile Sidebar drawer, fixed `MobileBottomNav` (`src/components/layout/MobileBottomNav.tsx`), expandable mobile TopBar search, 1-column mobile cards, and compact horizontal Mini-Player docked above the bottom bar.
+- **Automatic Infinite Scrolling**:
+  - Added `load_more_subscriptions_feed` Tauri command and `continuation` pagination support to `search_youtube`.
+  - Added `IntersectionObserver`-powered `InfiniteScrollSentinel` (`src/components/ui/InfiniteScrollSentinel.tsx`) across **Home**, **Subscriptions**, **Channel**, and **Search**.
+- **Homepage Modes (`For You` / `Subscriptions` / `Selected Subscriptions`)**:
+  - Segmented Homepage mode switcher persisted in `localStorage` (`For You`, `Subscriptions`, and `Selected`).
+  - Scrollable multi-select subscribed-channel picker with instant search, pinning selected creators and interleaving their latest uploads round-robin into a custom curated homepage.
+
 ## [1.0.3] - 2026-12-24 — In-App Changelog Page
 
 ### Added

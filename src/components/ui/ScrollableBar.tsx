@@ -1,0 +1,76 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+
+interface ScrollableBarProps {
+  children: React.ReactNode;
+  className?: string;
+  ariaLabel?: string;
+}
+
+export function ScrollableBar({ children, className = "", ariaLabel }: ScrollableBarProps) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  const updateArrows = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateArrows();
+    const el = scrollerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => updateArrows());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updateArrows, children]);
+
+  const scrollByAmount = (dir: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const step = Math.max(180, Math.floor(el.clientWidth * 0.65));
+    el.scrollBy({ left: dir * step, behavior: "smooth" });
+  };
+
+  return (
+    <div className={`scrollable-bar-wrap ${className}`} aria-label={ariaLabel}>
+      {canLeft && (
+        <button
+          type="button"
+          className="scrollable-bar-arrow scrollable-bar-arrow-left"
+          onClick={() => scrollByAmount(-1)}
+          aria-label="Scroll left"
+        >
+          <ChevronLeft size={15} />
+        </button>
+      )}
+
+      <div
+        ref={scrollerRef}
+        className="scrollable-bar-track"
+        onScroll={updateArrows}
+        onWheel={(e) => {
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && scrollerRef.current) {
+            scrollerRef.current.scrollLeft += e.deltaY;
+          }
+        }}
+      >
+        {children}
+      </div>
+
+      {canRight && (
+        <button
+          type="button"
+          className="scrollable-bar-arrow scrollable-bar-arrow-right"
+          onClick={() => scrollByAmount(1)}
+          aria-label="Scroll right"
+        >
+          <ChevronRight size={15} />
+        </button>
+      )}
+    </div>
+  );
+}

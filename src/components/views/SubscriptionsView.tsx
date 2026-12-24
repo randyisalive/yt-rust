@@ -2,11 +2,15 @@ import { useMemo, useState } from "react";
 import { LayoutGrid, List, RefreshCw } from "lucide-react";
 import type { FeedResponse, VideoSummary, WatchedFilter } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
+import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
+import { ScrollableBar } from "../ui/ScrollableBar";
 
 interface SubscriptionsViewProps {
   feed: FeedResponse | null;
   loading: boolean;
+  loadingMore: boolean;
   onRefresh: () => void;
+  onLoadMore: () => void;
   onSelectVideo: (video: VideoSummary) => void;
   onOpenChannel: (channelId: string) => void;
   onToggleWatched: (video: VideoSummary, watched: boolean) => void;
@@ -15,7 +19,9 @@ interface SubscriptionsViewProps {
 export function SubscriptionsView({
   feed,
   loading,
+  loadingMore,
   onRefresh,
+  onLoadMore,
   onSelectVideo,
   onOpenChannel,
   onToggleWatched,
@@ -66,18 +72,6 @@ export function SubscriptionsView({
             onChange={(e) => setSearch(e.target.value)}
           />
           <button
-            className={`ghost-toolbar-btn ${hideShorts ? "chip-active" : ""}`}
-            onClick={() => setHideShorts((v) => !v)}
-          >
-            Hide Shorts
-          </button>
-          <button
-            className={`ghost-toolbar-btn ${liveOnly ? "chip-active" : ""}`}
-            onClick={() => setLiveOnly((v) => !v)}
-          >
-            Live
-          </button>
-          <button
             className="icon-button"
             onClick={() => setLayout((l) => (l === "grid" ? "list" : "grid"))}
             title="Toggle grid/list"
@@ -91,7 +85,7 @@ export function SubscriptionsView({
         </div>
       </div>
 
-      <div className="filter-pills-row">
+      <ScrollableBar ariaLabel="Subscriptions filters">
         {(
           [
             ["all", "All"],
@@ -102,31 +96,57 @@ export function SubscriptionsView({
         ).map(([id, label]) => (
           <button
             key={id}
+            type="button"
             className={`chip-button ${watchedFilter === id ? "chip-active" : ""}`}
             onClick={() => setWatchedFilter(id)}
           >
             {label}
           </button>
         ))}
-      </div>
+
+        <span className="bar-divider" aria-hidden="true" />
+
+        <button
+          type="button"
+          className={`chip-button ${hideShorts ? "chip-active" : ""}`}
+          onClick={() => setHideShorts((v) => !v)}
+        >
+          Hide Shorts
+        </button>
+        <button
+          type="button"
+          className={`chip-button ${liveOnly ? "chip-active" : ""}`}
+          onClick={() => setLiveOnly((v) => !v)}
+        >
+          Live
+        </button>
+      </ScrollableBar>
 
       {filtered.length === 0 ? (
         <div className="empty-state-card">
           <h2>{loading ? "Loading subscriptions..." : "No subscription videos match filters"}</h2>
         </div>
       ) : (
-        <div className={layout === "grid" ? "video-grid" : "video-list"}>
-          {filtered.map((video) => (
-            <VideoCard
-              key={video.id}
-              video={video}
-              layout={layout}
-              onSelect={onSelectVideo}
-              onOpenChannel={onOpenChannel}
-              onToggleWatched={onToggleWatched}
-            />
-          ))}
-        </div>
+        <>
+          <div className={layout === "grid" ? "video-grid" : "video-list"}>
+            {filtered.map((video) => (
+              <VideoCard
+                key={video.id}
+                video={video}
+                layout={layout}
+                onSelect={onSelectVideo}
+                onOpenChannel={onOpenChannel}
+                onToggleWatched={onToggleWatched}
+              />
+            ))}
+          </div>
+
+          <InfiniteScrollSentinel
+            hasMore={Boolean(feed?.continuation)}
+            loading={loadingMore}
+            onLoadMore={onLoadMore}
+          />
+        </>
       )}
     </div>
   );

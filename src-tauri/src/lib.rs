@@ -125,6 +125,7 @@ pub fn run() {
             commands::player::prefetch_video,
             commands::player::get_proxy_base_url,
             commands::subscriptions::get_subscriptions_feed,
+            commands::subscriptions::load_more_subscriptions_feed,
             commands::subscriptions::get_guide_channels,
             commands::subscriptions::get_channel_page,
             commands::subscriptions::set_channel_subscription,

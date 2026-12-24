@@ -53,11 +53,17 @@ pub async fn get_subscriptions_feed(
         });
     };
 
-    let page = state
+    let mut page = state
         .innertube
         .fetch_subscriptions(&session, None)
         .await
         .map_err(|e| e.to_string())?;
+
+    for v in &mut page.videos {
+        if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+            v.percent_watched = wp.percent.max(v.percent_watched);
+        }
+    }
 
     let _ = state.db.save_feed_page(
         FeedKind::Subscriptions,
@@ -66,6 +72,49 @@ pub async fn get_subscriptions_feed(
         page.continuation.as_deref(),
         page.fetched_at,
         false,
+    );
+
+    Ok(FeedResponse {
+        videos: page.videos,
+        continuation: page.continuation,
+        source: "network".to_string(),
+        is_stale: false,
+        fetched_at: Some(page.fetched_at),
+        latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+#[tauri::command]
+pub async fn load_more_subscriptions_feed(
+    state: State<'_, AppState>,
+    continuation: String,
+) -> Result<FeedResponse, String> {
+    let start = Instant::now();
+    let session = state
+        .session_store
+        .load()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Sign in with Google to load more subscription videos".to_string())?;
+
+    let mut page = state
+        .innertube
+        .fetch_subscriptions(&session, Some(&continuation))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    for v in &mut page.videos {
+        if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+            v.percent_watched = wp.percent.max(v.percent_watched);
+        }
+    }
+
+    let _ = state.db.save_feed_page(
+        FeedKind::Subscriptions,
+        "",
+        &page.videos,
+        page.continuation.as_deref(),
+        page.fetched_at,
+        true,
     );
 
     Ok(FeedResponse {

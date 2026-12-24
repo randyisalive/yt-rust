@@ -141,7 +141,10 @@ export function AboutModal({
         </div>
 
         <div className="modal-section">
-          <h3>Roadmap Progress ({ROADMAP_MILESTONES.length} / 10 Shipped)</h3>
+          <h3>
+            Roadmap Progress ({ROADMAP_MILESTONES.filter((m) => m.status === "done").length} /{" "}
+            {ROADMAP_MILESTONES.length} Shipped)
+          </h3>
           <div className="milestone-mini-list">
             {ROADMAP_MILESTONES.map((m) => (
               <div key={m.version} className="milestone-mini-row">

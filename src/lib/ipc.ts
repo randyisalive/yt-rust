@@ -23,8 +23,8 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "1.0.0",
-  displayVersion: "v1.0.0-preview",
+  version: "1.1.0",
+  displayVersion: "v1.1.0-preview",
   gitSha: "browser",
   buildProfile: "preview",
   buildDate: "Web preview mode",
@@ -157,6 +157,10 @@ export async function getSubscriptionsFeed(forceRefresh = false): Promise<FeedRe
   if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
   return invoke<FeedResponse>("get_subscriptions_feed", { forceRefresh });
 }
+export async function loadMoreSubscriptionsFeed(continuation: string): Promise<FeedResponse> {
+  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
+  return invoke<FeedResponse>("load_more_subscriptions_feed", { continuation });
+}
 export async function getGuideChannels(forceRefresh = false): Promise<Channel[]> {
   if (!isTauriRuntime()) return [];
   return invoke<Channel[]>("get_guide_channels", { forceRefresh });
@@ -219,11 +223,13 @@ export async function getVideoProgress(videoId: string): Promise<WatchProgress |
 export async function searchYouTube(
   query: string,
   filterParams?: string | null,
+  continuation?: string | null,
 ): Promise<FeedResponse> {
   if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
   return invoke<FeedResponse>("search_youtube", {
     query,
     filterParams: filterParams ?? null,
+    continuation: continuation ?? null,
   });
 }
 export async function getSearchSuggestions(query: string): Promise<string[]> {
@@ -257,4 +263,5 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.8.0", title: "Extreme Speed Optimization", focus: "Hover stream prefetch, disk thumbnail LRU cache, latency telemetry", status: "done" },
   { version: "v0.9.0", title: "Updater & Resilience", focus: "Update checker, changelog viewer, offline SQLite cache fallback", status: "done" },
   { version: "v1.0.0", title: "Stable Production Release", focus: "CI/CD release workflow, migration tests, README & tagged v1.0.0", status: "done" },
+  { version: "v1.1.0", title: "UI/UX Audit & Fluid Multitasking", focus: "Mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home For You / Selected Subscriptions", status: "done" },
 ];
