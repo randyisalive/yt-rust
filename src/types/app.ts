@@ -200,6 +200,13 @@ export interface UpdateCheckResult {
   releaseNotes: string | null;
 }
 
+export interface UpdateProgress {
+  phase: "downloading" | "installing" | string;
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+}
+
 export interface LanguageStat {
   name: string;
   color: string;

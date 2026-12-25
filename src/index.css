@@ -2216,7 +2216,92 @@ a {
 .update-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.update-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
+  padding: 8px 18px;
+  background: rgba(34, 197, 94, 0.12);
+  border-bottom: 1px solid rgba(34, 197, 94, 0.35);
+  color: var(--text);
+  font-size: 12.5px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.update-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+
+.update-banner-icon {
+  color: var(--green);
+  flex-shrink: 0;
+}
+
+.update-banner-text {
+  font-weight: 600;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.update-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.update-progress-modal {
+  position: relative;
+  margin-top: 10px;
+  height: 5px;
+  border-radius: 999px;
+}
+
+.update-progress-fill {
+  height: 100%;
+  background: var(--green);
+  transition: width 160ms ease;
+}
+
+.update-error-text {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #ff8a9b;
+}
+
+.update-notes-box {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow-y: auto;
 }
 
 /* Changelog View (v1.0.3) */

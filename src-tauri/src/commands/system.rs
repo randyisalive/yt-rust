@@ -2,13 +2,27 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::Semaphore;
 use yt_core::{
     is_newer_semver, FlaggedAiChannel, ThumbnailCacheStats, UpdateCheckResult, UserStats,
 };
 
 use crate::AppState;
+
+pub const UPDATE_AVAILABLE_EVENT: &str = "updater:available";
+pub const UPDATE_PROGRESS_EVENT: &str = "updater:progress";
+const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/randyisalive/yt-rust/releases/latest";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressPayload {
+    pub phase: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<u8>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -404,50 +418,49 @@ pub fn reset_bandwidth_stats(state: State<'_, AppState>) -> Result<yt_core::Band
     Ok(state.bandwidth.snapshot(&state.db, Some(&state.log_dir)))
 }
 
-#[tauri::command]
-pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
-    let current = env!("CARGO_PKG_VERSION").to_string();
-    let url = "https://api.github.com/repos/user/yt-rust/releases/latest";
-
+async fn check_github_releases_fallback(
+    state: &AppState,
+    current: &str,
+) -> UpdateCheckResult {
     let resp = state
         .auth_client
         .inner_client()
-        .get(url)
+        .get(GITHUB_RELEASES_API)
         .header("User-Agent", format!("yt-rust/{current}"))
         .send()
         .await;
 
     let Ok(response) = resp else {
-        return Ok(UpdateCheckResult {
-            current_version: current.clone(),
-            latest_version: current,
+        return UpdateCheckResult {
+            current_version: current.to_string(),
+            latest_version: current.to_string(),
             has_update: false,
             release_url: None,
             release_notes: None,
-        });
+        };
     };
 
     if !response.status().is_success() {
-        return Ok(UpdateCheckResult {
-            current_version: current.clone(),
-            latest_version: current,
+        return UpdateCheckResult {
+            current_version: current.to_string(),
+            latest_version: current.to_string(),
             has_update: false,
             release_url: None,
             release_notes: None,
-        });
+        };
     }
 
     let payload: Value = response.json().await.unwrap_or(Value::Null);
     let latest = payload
         .get("tag_name")
         .and_then(|v| v.as_str())
-        .unwrap_or(&current)
+        .unwrap_or(current)
         .trim_start_matches('v')
         .to_string();
 
-    Ok(UpdateCheckResult {
-        has_update: is_newer_semver(&current, &latest),
-        current_version: current,
+    UpdateCheckResult {
+        has_update: is_newer_semver(current, &latest),
+        current_version: current.to_string(),
         latest_version: latest,
         release_url: payload
             .get("html_url")
@@ -457,5 +470,133 @@ pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheck
             .get("body")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
-    })
+    }
+}
+
+pub async fn check_updates_in_background(app: AppHandle) {
+    let Ok(updater) = app.updater() else {
+        return;
+    };
+    if let Ok(Some(update)) = updater.check().await {
+        let latest = update.version.clone();
+        let result = UpdateCheckResult {
+            current_version: update.current_version.clone(),
+            latest_version: latest.clone(),
+            has_update: true,
+            release_url: Some(format!(
+                "https://github.com/randyisalive/yt-rust/releases/tag/v{latest}"
+            )),
+            release_notes: update.body.clone(),
+        };
+        tracing::info!(
+            current = %result.current_version,
+            latest = %result.latest_version,
+            "Signed macOS/desktop update available"
+        );
+        let _ = app.emit(UPDATE_AVAILABLE_EVENT, result);
+    }
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UpdateCheckResult, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+
+    // Primary path: signed Tauri v2 updater manifest (`latest.json` from GitHub Releases).
+    if let Ok(updater) = app.updater() {
+        match updater.check().await {
+            Ok(Some(update)) => {
+                let latest = update.version.clone();
+                return Ok(UpdateCheckResult {
+                    current_version: update.current_version.clone(),
+                    latest_version: latest.clone(),
+                    has_update: true,
+                    release_url: Some(format!(
+                        "https://github.com/randyisalive/yt-rust/releases/tag/v{latest}"
+                    )),
+                    release_notes: update.body.clone(),
+                });
+            }
+            Ok(None) => {
+                return Ok(UpdateCheckResult {
+                    current_version: current.clone(),
+                    latest_version: current,
+                    has_update: false,
+                    release_url: None,
+                    release_notes: None,
+                });
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "Signed updater manifest unavailable; falling back to GitHub API");
+            }
+        }
+    }
+
+    Ok(check_github_releases_fallback(&state, &current).await)
+}
+
+/// Downloads the signed update bundle from GitHub Releases, verifies its Ed25519 signature,
+/// installs it over the current `.app` bundle, and restarts the app automatically.
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> Result<(), String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("Updater unavailable: {e}"))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("Update check failed: {e}"))?
+        .ok_or_else(|| "Already up to date.".to_string())?;
+
+    let app_progress = app.clone();
+    let app_done = app.clone();
+    let mut downloaded_total: u64 = 0;
+
+    let _ = app.emit(
+        UPDATE_PROGRESS_EVENT,
+        UpdateProgressPayload {
+            phase: "downloading".to_string(),
+            downloaded: 0,
+            total: None,
+            percent: Some(0),
+        },
+    );
+
+    update
+        .download_and_install(
+            move |chunk_len, content_len| {
+                downloaded_total = downloaded_total.saturating_add(chunk_len as u64);
+                let percent = content_len.filter(|&t| t > 0).map(|t| {
+                    ((downloaded_total as f64 / t as f64) * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u8
+                });
+                let _ = app_progress.emit(
+                    UPDATE_PROGRESS_EVENT,
+                    UpdateProgressPayload {
+                        phase: "downloading".to_string(),
+                        downloaded: downloaded_total,
+                        total: content_len,
+                        percent,
+                    },
+                );
+            },
+            move || {
+                let _ = app_done.emit(
+                    UPDATE_PROGRESS_EVENT,
+                    UpdateProgressPayload {
+                        phase: "installing".to_string(),
+                        downloaded: 0,
+                        total: None,
+                        percent: Some(100),
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("Failed to download or verify update: {e}"))?;
+
+    app.restart();
 }

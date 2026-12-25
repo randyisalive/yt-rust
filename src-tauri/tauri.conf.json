@@ -31,6 +31,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "category": "Video",
     "icon": [
@@ -56,6 +57,17 @@
           "x": 480,
           "y": 170
         }
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBFNkI2QjFERTk5NTc5NDgKUldSSWVaWHBIV3RyRGdNQWxVOEpqWSthOEUxNHppYkhmNHhoQTBXOEZGSnFUOHhkYlovZTRwQ1MK",
+      "endpoints": [
+        "https://github.com/randyisalive/yt-rust/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

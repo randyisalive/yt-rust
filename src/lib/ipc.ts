@@ -22,6 +22,7 @@ import type {
   RoadmapMilestone,
   ThumbnailCacheStats,
   UpdateCheckResult,
+  UpdateProgress,
   UserStats,
   VideoSummary,
   WatchProgress,
@@ -265,6 +266,24 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
     };
   }
   return invoke<UpdateCheckResult>("check_for_updates");
+}
+export async function installAppUpdate(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("In-app updates are available in the desktop app only.");
+  }
+  return invoke<void>("install_app_update");
+}
+export async function onUpdateAvailable(
+  handler: (info: UpdateCheckResult) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateCheckResult>("updater:available", (event) => handler(event.payload));
+}
+export async function onUpdateProgress(
+  handler: (progress: UpdateProgress) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateProgress>("updater:progress", (event) => handler(event.payload));
 }
 
 // Auth & Multi-Account

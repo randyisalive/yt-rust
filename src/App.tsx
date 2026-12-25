@@ -14,6 +14,7 @@ import { MuteTopicModal } from "./components/modals/MuteTopicModal";
 import { SwitchVideoModal } from "./components/modals/SwitchVideoModal";
 import { OnboardingView } from "./components/onboarding/OnboardingView";
 import { VideoPlayerView } from "./components/player/VideoPlayerView";
+import { UpdateBanner } from "./components/ui/UpdateBanner";
 import { ChangelogView } from "./components/views/ChangelogView";
 import { ChannelView } from "./components/views/ChannelView";
 import { CodeStatsView } from "./components/views/CodeStatsView";
@@ -47,6 +48,7 @@ import {
   getWantToWatchIds,
   getWatchHistory,
   importCookieSession,
+  installAppUpdate,
   isMacDesktop,
   isTauriRuntime,
   listMutedTopics,
@@ -57,6 +59,8 @@ import {
   onDeepLinkOpenVideo,
   onHomeFeedUpdated,
   onMenuAction,
+  onUpdateAvailable,
+  onUpdateProgress,
   rateVideo,
   recordVideoOpen,
   refreshAccount,
@@ -90,6 +94,8 @@ import {
   type MutedTopic,
   type NavSection,
   type PlaybackStreamSet,
+  type UpdateCheckResult,
+  type UpdateProgress,
   type UserPreferences,
   type VideoSummary,
 } from "./types/app";
@@ -120,6 +126,12 @@ export function App() {
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [autoCheckToken, setAutoCheckToken] = useState(0);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pendingSwitchVideo, setPendingSwitchVideo] = useState<VideoSummary | null>(null);
   const [pendingFlagAi, setPendingFlagAi] = useState<FlagAiRequest | null>(null);
@@ -980,6 +992,44 @@ export function App() {
     ],
   );
 
+  const handleInstallUpdate = useCallback(async () => {
+    setUpdateError(null);
+    setInstallingUpdate(true);
+    setUpdateProgress({ phase: "downloading", downloaded: 0, total: null, percent: 0 });
+    try {
+      await installAppUpdate();
+    } catch (err) {
+      setInstallingUpdate(false);
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  // Listen for background signed update notifications and live download progress.
+  useEffect(() => {
+    let unlistenAvail: (() => void) | undefined;
+    let unlistenProg: (() => void) | undefined;
+
+    void onUpdateAvailable((info) => {
+      if (info.hasUpdate) {
+        setAvailableUpdate(info);
+        setUpdateBannerDismissed(false);
+      }
+    }).then((fn) => {
+      unlistenAvail = fn;
+    });
+
+    void onUpdateProgress((prog) => {
+      setUpdateProgress(prog);
+    }).then((fn) => {
+      unlistenProg = fn;
+    });
+
+    return () => {
+      unlistenAvail?.();
+      unlistenProg?.();
+    };
+  }, []);
+
   // Native macOS AppKit Menu Bar & ytrust:// deep link events.
   useEffect(() => {
     let unlistenMenu: (() => void) | undefined;
@@ -988,8 +1038,11 @@ export function App() {
     void onMenuAction((action) => {
       switch (action) {
         case "open_about":
+          setAboutOpen(true);
+          break;
         case "check_updates":
           setAboutOpen(true);
+          setAutoCheckToken((n) => n + 1);
           break;
         case "open_palette":
           setPaletteOpen((v) => !v);
@@ -1409,6 +1462,18 @@ export function App() {
           </div>
         )}
 
+        {availableUpdate?.hasUpdate && !updateBannerDismissed && (
+          <UpdateBanner
+            update={availableUpdate}
+            installing={installingUpdate}
+            progress={updateProgress}
+            error={updateError}
+            onInstall={() => void handleInstallUpdate()}
+            onOpenDetails={() => setAboutOpen(true)}
+            onDismiss={() => setUpdateBannerDismissed(true)}
+          />
+        )}
+
         <main
           ref={mainScrollRef}
           className={`main-scroll ${hasMiniPlayer ? "main-with-mini-player" : ""} ${activeSection === "player" ? "main-player-active" : ""}`}
@@ -1740,6 +1805,16 @@ export function App() {
         dbHealth={dbHealth}
         cacheStats={cacheStats}
         onOpenChangelog={() => handleSelectSection("changelog")}
+        autoCheckToken={autoCheckToken}
+        availableUpdate={availableUpdate}
+        installingUpdate={installingUpdate}
+        updateProgress={updateProgress}
+        updateError={updateError}
+        onUpdateFound={(info) => {
+          setAvailableUpdate(info);
+          setUpdateBannerDismissed(false);
+        }}
+        onInstallUpdate={() => void handleInstallUpdate()}
       />
 
       <CommandPalette

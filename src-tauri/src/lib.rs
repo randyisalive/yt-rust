@@ -67,6 +67,7 @@ fn resolve_log_dir(data_dir: &std::path::Path) -> PathBuf {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -165,6 +166,16 @@ pub fn run() {
                 }
             });
 
+            // Quiet background update check ~8s after launch (desktop only; never blocks startup).
+            #[cfg(not(debug_assertions))]
+            {
+                let upd_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    commands::system::check_updates_in_background(upd_handle).await;
+                });
+            }
+
             // Native macOS window vibrancy, AppKit menu bar & status bar tray.
             macos_native::apply_window_vibrancy(app);
             if let Err(err) = macos_native::setup_app_menu(app) {
@@ -247,6 +258,7 @@ pub fn run() {
             commands::system::flag_channel_ai,
             commands::system::list_flagged_ai_channels,
             commands::system::check_for_updates,
+            commands::system::install_app_update,
         ]);
 
     let app = builder
