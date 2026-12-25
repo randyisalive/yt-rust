@@ -5,6 +5,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **YouTube Error 150 ("This video is unavailable") in Embedded Player (`crates/yt-core/src/player/proxy.rs`, `src/components/player/VideoPlayerView.tsx`)**:
+  - Root cause: YouTube rejects embedded iframes whose `Referer` / `origin` uses the raw loopback IP `http://127.0.0.1:<port>`, returning `onError: 150` even for videos that allow embedding (e.g. `pwttrLqfhPM`, `JJ3EbHJsXWQ`, `dQw4w9WgXcQ`).
+  - Switched `StreamProxy`'s `base_url` and `build_embed_html` `origin` from `http://127.0.0.1:{port}` to **`http://localhost:{port}`**.
+  - Added a best-effort IPv6 loopback listener (`[::1]:{port}`) alongside `127.0.0.1:{port}` since macOS resolves `localhost` to `::1` before `127.0.0.1`.
+  - Updated unit tests to assert `origin=http://localhost:12345` and reject `127.0.0.1`.
+- **Docker `yt-server` Startup Panic on Unwritable Log Dir (`crates/yt-server`)**:
+  - Avoided `tracing_appender::rolling::daily` panics when `./logs` is unwritable (e.g. `root:root` bind mount) by falling back to `<data_dir>/logs` → stdout-only, and mirrored logs to stdout.
+- **Docker Release Build OOM (`SIGKILL`) (`Dockerfile`)**:
+  - Reduced release build memory pressure (`CARGO_PROFILE_RELEASE_LTO=false`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4`, `CARGO_BUILD_JOBS=2`).
+- **Docker Headless `libdbus-sys` Build Failure (`crates/yt-core`)**:
+  - Made `keyring` optional in `yt-core` so headless Linux `yt-server` builds without D-Bus system headers.
+- **Mobile Web Player & Action Badges (`VideoPlayerView.tsx`, `LibraryView.tsx`, `TopBar.tsx`, `src/index.css`)**:
+  - Made action badge bars horizontally scrollable, kept the playing video visible while scrolling (sticky edge-to-edge on mobile `<= 768px`, floating bottom-right on desktop `>= 769px`), simplified the **Back** button to always minimize into Mini-Player, and enlarged mobile Mini-Player touch targets.
+- **Collapsed Sidebar Icons & Navigation Categorization (`Sidebar.tsx`, `SettingsView.tsx`)**:
+  - Centered collapsed sidebar icons and split optional Developer pages (`Changelog`, `Code Stats`, `Roadmap & Status`) behind a toggleable Developer mode.
+- **Dropdown z-index Layering (`src/index.css`)**:
+  - Unified the global CSS z-index scale and elevated TopBar stacking context so account switcher and search suggestion dropdowns always render above page content.
+
+### Changed
+- **Reverted Experimental Light-Theme Redesign & UX Pass (`bc18a52`)**:
+  - Reverted `5f42711` and `d9dd885` back to the previous basic dark UI (`4d130da`).
+
 ## [0.8.12] - 2026-12-25 — Card Menu UX, Multi-Account Switcher, Stats for Nerds, Expand Auto-Scroll, Bandwidth Monitor & Docker Compose
 
 ### Added
