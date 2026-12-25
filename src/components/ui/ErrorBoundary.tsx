@@ -33,15 +33,15 @@ export class ErrorBoundary extends React.Component<
             alignItems: "center",
             justifyContent: "center",
             padding: 32,
-            background: "#F1F1F2",
-            color: "#0F0E17",
+            background: "#0f0f0f",
+            color: "#f1f1f1",
             textAlign: "center",
             gap: 14,
-            fontFamily: '"Urbanist", -apple-system, BlinkMacSystemFont, sans-serif',
+            fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif",
           }}
         >
           <h1 style={{ margin: 0, fontSize: 22 }}>Something went wrong</h1>
-          <p style={{ margin: 0, maxWidth: 560, color: "#5F5F68", fontSize: 13 }}>
+          <p style={{ margin: 0, maxWidth: 560, color: "#a1a1a1", fontSize: 13 }}>
             {this.state.message}
           </p>
           <button
@@ -49,9 +49,9 @@ export class ErrorBoundary extends React.Component<
             onClick={() => window.location.reload()}
             style={{
               padding: "9px 18px",
-              borderRadius: 999,
+              borderRadius: 10,
               border: "none",
-              background: "#E8354A",
+              background: "#ff0033",
               color: "#fff",
               fontWeight: 600,
               cursor: "pointer",

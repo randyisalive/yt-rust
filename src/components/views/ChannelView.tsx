@@ -6,16 +6,11 @@ import type { ChannelPageResponse, VideoSummary, WatchedFilter } from "../../typ
 import { VideoCard } from "../feed/VideoCard";
 import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
 import { ScrollableBar } from "../ui/ScrollableBar";
-import { StateCard } from "../ui/StateCard";
-import { VideoGridSkeleton } from "../ui/VideoGridSkeleton";
-import { WatchStatusSelect } from "../ui/WatchStatusSelect";
 
 interface ChannelViewProps {
   page: ChannelPageResponse | null;
   loading: boolean;
   loadingMore: boolean;
-  error: string | null;
-  onRetry: () => void;
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
   onToggleHideAi: () => void;
@@ -44,8 +39,6 @@ export function ChannelView({
   page,
   loading,
   loadingMore,
-  error,
-  onRetry,
   hideAiVideos,
   strictAiKeywords,
   onToggleHideAi,
@@ -95,8 +88,8 @@ export function ChannelView({
   return (
     <div className="feed-container">
       <div className="player-topbar">
-        <button className="ghost-toolbar-btn player-back-btn" onClick={onBack} title="Back (Esc)">
-          <ArrowLeft size={16} />
+        <button className="ghost-toolbar-btn player-back-btn" onClick={onBack}>
+          <ArrowLeft size={15} />
           <span>Back</span>
         </button>
       </div>
@@ -147,7 +140,6 @@ export function ChannelView({
               key={t.id}
               type="button"
               className={`chip-button ${(page?.tab ?? "videos") === t.id ? "chip-active" : ""}`}
-              aria-pressed={(page?.tab ?? "videos") === t.id}
               onClick={() => onChangeTab(t.id)}
             >
               {t.label}
@@ -156,51 +148,45 @@ export function ChannelView({
 
           <span className="bar-divider" aria-hidden="true" />
 
-          <WatchStatusSelect value={watchedFilter} onChange={setWatchedFilter} />
+          {(
+            [
+              ["all", "All"],
+              ["unwatched", "Unwatched"],
+              ["continue_watching", "In Progress"],
+              ["watched", "Watched"],
+            ] as Array<[WatchedFilter, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`ghost-toolbar-btn ${watchedFilter === id ? "chip-active" : ""}`}
+              onClick={() => setWatchedFilter(id)}
+            >
+              {label}
+            </button>
+          ))}
           <button
             type="button"
-            aria-pressed={hideAiVideos}
-            className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
+            className={`ghost-toolbar-btn ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
             onClick={onToggleHideAi}
           >
-            <ShieldBan size={14} />
+            <ShieldBan size={13} />
             <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
           </button>
         </ScrollableBar>
 
         <input
           className="filter-input"
-          type="search"
-          placeholder="Search within channel…"
-          aria-label="Search within channel"
+          placeholder="Search within channel..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
 
-      {error && videos.length === 0 ? (
-        <StateCard
-          tone="error"
-          title="Couldn't load this channel"
-          message={error}
-          actions={[{ label: "Retry", onClick: onRetry }, { label: "Go back", onClick: onBack, variant: "ghost" }]}
-        />
-      ) : loading && videos.length === 0 ? (
-        <VideoGridSkeleton count={8} />
+      {loading && videos.length === 0 ? (
+        <div className="empty-state-card">Loading channel videos...</div>
       ) : filtered.length === 0 ? (
-        <StateCard
-          title="No videos match the current filter"
-          message="Try another tab, status, or clear the search box."
-          actions={[
-            {
-              label: "Clear filters",
-              onClick: () => {
-                setWatchedFilter("all");
-                setSearch("");
-              },
-            },
-          ]}
-        />
+        <div className="empty-state-card">No videos match the current filter.</div>
       ) : (
         <>
           <div className="video-grid">

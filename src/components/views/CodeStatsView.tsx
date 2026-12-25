@@ -143,7 +143,7 @@ export function CodeStatsView() {
                       key={slice.name}
                       d={path}
                       fill={slice.color}
-                      stroke="#FFFFFF"
+                      stroke="#161616"
                       strokeWidth="2"
                       className="code-pie-slice"
                       onMouseEnter={() => setHovered(slice.name)}
@@ -154,14 +154,14 @@ export function CodeStatsView() {
                   );
                 })}
                 {/* Inner circle for crisp donut center readout */}
-                <circle cx="130" cy="130" r="56" fill="#FFFFFF" />
+                <circle cx="130" cy="130" r="56" fill="#1b1b1b" />
                 {activeItem && (
                   <>
                     <text
                       x="130"
                       y="124"
                       textAnchor="middle"
-                      fill="#0F0E17"
+                      fill="#f1f1f1"
                       fontSize="24"
                       fontWeight="700"
                     >
@@ -171,7 +171,7 @@ export function CodeStatsView() {
                       x="130"
                       y="144"
                       textAnchor="middle"
-                      fill="#9A9AA0"
+                      fill="#a1a1a1"
                       fontSize="12"
                       fontWeight="600"
                     >

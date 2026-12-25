@@ -50,11 +50,9 @@ export const VideoCard = memo(function VideoCard({
   const previewTimerRef = useRef<number | null>(null);
   const hoverTokenRef = useRef(0);
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
-  const thumbImgRef = useRef<HTMLImageElement | null>(null);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const [previewReady, setPreviewReady] = useState(false);
-  const [thumbLoaded, setThumbLoaded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const metaParts = [video.viewCountText, video.publishedText].filter(Boolean);
@@ -63,18 +61,8 @@ export const VideoCard = memo(function VideoCard({
     onToggleWantToWatch || onMuteTopic || onToggleWatched || onReportAi || onRemove,
   );
 
-  // Sync loaded state when thumbnail URL changes, including already-cached/data-URL images.
-  useEffect(() => {
-    const img = thumbImgRef.current;
-    if (img && img.complete && img.naturalWidth > 0) {
-      setThumbLoaded(true);
-    } else {
-      setThumbLoaded(false);
-    }
-  }, [video.thumbnailUrl]);
-
   // Global single-slot coordinator: only one preview ever plays at once,
-  // and scrolling immediately clears it for smooth scrolling.
+  // and scrolling immediately clears it for 120fps scrolling.
   useEffect(() => {
     return subscribeHoverPreview((activeId) => {
       if (activeId !== video.id) {
@@ -153,13 +141,9 @@ export const VideoCard = memo(function VideoCard({
     }
   };
 
-  const channelInitial = (video.channelTitle ?? "Y").slice(0, 1).toUpperCase();
-
   return (
     <article
-      className={`video-card ${layout === "list" ? "video-card-list" : ""} ${
-        menuOpen ? "video-card-menu-open" : ""
-      }`}
+      className={`video-card ${layout === "list" ? "video-card-list" : ""} ${menuOpen ? "video-card-menu-open" : ""}`}
       onClick={() => {
         if (menuOpen) {
           setMenuOpen(false);
@@ -172,7 +156,6 @@ export const VideoCard = memo(function VideoCard({
       onMouseLeave={stopPreview}
       role="button"
       tabIndex={0}
-      aria-label={[video.title, video.channelTitle, video.durationText].filter(Boolean).join(", ")}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -181,22 +164,17 @@ export const VideoCard = memo(function VideoCard({
         }
       }}
     >
-      <div className="video-card-media">
-        {!thumbLoaded && <div className="video-thumb-skeleton" aria-hidden="true" />}
-
+      <div className="video-thumb-wrap">
         {video.thumbnailUrl ? (
           <img
-            ref={thumbImgRef}
-            className={`video-thumb ${thumbLoaded ? "video-thumb-loaded" : ""}`}
+            className="video-thumb"
             src={video.thumbnailUrl}
             alt={video.title}
             loading="lazy"
             decoding="async"
-            onLoad={() => setThumbLoaded(true)}
-            onError={() => setThumbLoaded(true)}
           />
         ) : (
-          <div className="video-thumb video-thumb-placeholder video-thumb-loaded" />
+          <div className="video-thumb video-thumb-placeholder" />
         )}
 
         {previewSrc && (
@@ -220,79 +198,38 @@ export const VideoCard = memo(function VideoCard({
           />
         )}
 
-        {/* Top-left: white pill with channel avatar + name */}
-        {!previewReady && video.channelTitle && (
-          <button
-            type="button"
-            className="video-channel-pill"
-            title={video.channelTitle}
-            onClick={(e) => {
-              if (video.channelId && onOpenChannel) {
-                e.stopPropagation();
-                onOpenChannel(video.channelId);
-              }
-            }}
+        {isWatched && !previewReady && (
+          <span className="video-watched-badge" title="Watched">
+            <Check size={11} />
+            Watched
+          </span>
+        )}
+
+        {isWantToWatch && !isWatched && !previewReady && (
+          <span className="video-saved-badge" title="Tagged Want to Watch">
+            <Bookmark size={10} fill="currentColor" />
+            Saved
+          </span>
+        )}
+
+        {video.isAiGenerated && !previewReady && (
+          <span
+            className="video-ai-badge"
+            title={`AI Generated${video.aiScore ? ` (${video.aiScore}%)` : ""}${video.aiReasons ? ` — ${video.aiReasons}` : ""}`}
           >
-            {video.channelAvatarUrl ? (
-              <img
-                className="video-channel-pill-avatar"
-                src={video.channelAvatarUrl}
-                alt=""
-                loading="lazy"
-                decoding="async"
-              />
-            ) : (
-              <span className="video-channel-pill-avatar video-channel-pill-fallback">
-                {channelInitial}
-              </span>
-            )}
-            <span className="video-channel-pill-name">{video.channelTitle}</span>
-          </button>
+            AI{video.aiScore && video.aiScore < 100 ? ` ${video.aiScore}%` : ""}
+          </span>
         )}
 
-        {/* Top-right: compact status + translucent duration badge */}
-        {!previewReady && (
-          <div className="video-top-right">
-            {isWatched && (
-              <span className="video-mini-status video-mini-watched" title="Watched">
-                <Check size={10} strokeWidth={2.8} />
-              </span>
-            )}
-            {isWantToWatch && !isWatched && (
-              <span className="video-mini-status video-mini-saved" title="Saved to Watch later">
-                <Bookmark size={10} fill="currentColor" />
-              </span>
-            )}
-            {video.isAiGenerated && (
-              <span
-                className="video-ai-badge-inline"
-                title={`AI Generated${video.aiScore ? ` (${video.aiScore}%)` : ""}${
-                  video.aiReasons ? ` — ${video.aiReasons}` : ""
-                }`}
-              >
-                AI
-              </span>
-            )}
-            {video.isLive ? (
-              <span className="video-duration-pill video-duration-live">
-                <Radio size={10} />
-                LIVE
-              </span>
-            ) : (
-              video.durationText && <span className="video-duration-pill">{video.durationText}</span>
-            )}
-          </div>
-        )}
-
-        {/* Bottom: frosted dark translucent strip with 1-line title + views & age */}
-        <div className={`video-card-scrim ${previewReady ? "video-card-scrim-hidden" : ""}`}>
-          <h3 className="video-card-title" title={video.title}>
-            {video.title}
-          </h3>
-          {metaParts.length > 0 && (
-            <div className="video-card-meta">{metaParts.join(" · ")}</div>
-          )}
-        </div>
+        {!previewReady &&
+          (video.isLive ? (
+            <span className="video-duration video-duration-live">
+              <Radio size={11} />
+              LIVE
+            </span>
+          ) : (
+            video.durationText && <span className="video-duration">{video.durationText}</span>
+          ))}
 
         {video.percentWatched > 0 && (
           <div className="video-progress-track" title={`${video.percentWatched}% watched`}>
@@ -304,114 +241,154 @@ export const VideoCard = memo(function VideoCard({
         )}
       </div>
 
-      {/* Action menu trigger lives outside overflow:hidden media container so dropdown never clips */}
-      {hasActions && (
-        <div
-          ref={menuWrapRef}
-          className="video-menu-wrap video-card-menu-float"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            className={`video-menu-trigger video-menu-trigger-overlay ${
-              menuOpen ? "video-menu-trigger-open" : ""
-            }`}
-            aria-label="More actions"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            title="More actions"
-            onClick={() => {
-              stopPreview();
-              setMenuOpen((v) => !v);
-            }}
-          >
-            <MoreVertical size={15} />
-          </button>
-
-          {menuOpen && (
-            <div className="video-action-menu" role="menu">
-              {onToggleWantToWatch && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={`video-action-item ${isWantToWatch ? "text-saved" : ""}`}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onToggleWantToWatch(video, !isWantToWatch);
-                  }}
-                >
-                  <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
-                  <span>
-                    {isWantToWatch ? "Remove from Want to Watch" : "Save to Want to Watch"}
-                  </span>
-                </button>
-              )}
-
-              {onToggleWatched && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="video-action-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onToggleWatched(video, !isWatched);
-                  }}
-                >
-                  {isWatched ? <EyeOff size={14} /> : <Eye size={14} />}
-                  <span>{isWatched ? "Mark as unwatched" : "Mark as watched"}</span>
-                </button>
-              )}
-
-              {onMuteTopic && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="video-action-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onMuteTopic(video);
-                  }}
-                >
-                  <Ban size={14} />
-                  <span>Don&apos;t recommend this topic</span>
-                </button>
-              )}
-
-              {onReportAi && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={`video-action-item ${video.isAiGenerated ? "text-green" : "text-amber"}`}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onReportAi(video, video.isAiGenerated ? -1 : 1);
-                  }}
-                >
-                  {video.isAiGenerated ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
-                  <span>
-                    {video.isAiGenerated ? "Mark as Not AI" : "Report as AI-generated"}
-                  </span>
-                </button>
-              )}
-
-              {onRemove && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="video-action-item video-action-danger"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onRemove(video);
-                  }}
-                >
-                  <Trash2 size={14} />
-                  <span>Remove from history</span>
-                </button>
-              )}
+      <div className="video-info">
+        {layout === "grid" &&
+          (video.channelAvatarUrl ? (
+            <img
+              className="video-avatar"
+              src={video.channelAvatarUrl}
+              alt={video.channelTitle ?? "Channel"}
+              loading="lazy"
+              decoding="async"
+              onClick={(e) => {
+                if (video.channelId && onOpenChannel) {
+                  e.stopPropagation();
+                  onOpenChannel(video.channelId);
+                }
+              }}
+            />
+          ) : (
+            <div className="video-avatar video-avatar-fallback">
+              {(video.channelTitle ?? "Y").slice(0, 1).toUpperCase()}
             </div>
+          ))}
+
+        <div className="video-text">
+          <h3 className="video-title" title={video.title}>
+            {video.title}
+          </h3>
+          {video.channelTitle && (
+            <button
+              className="video-channel-btn"
+              onClick={(e) => {
+                if (video.channelId && onOpenChannel) {
+                  e.stopPropagation();
+                  onOpenChannel(video.channelId);
+                }
+              }}
+            >
+              {video.channelTitle}
+            </button>
           )}
+          {metaParts.length > 0 && <div className="video-meta">{metaParts.join(" • ")}</div>}
         </div>
-      )}
+
+        {hasActions && (
+          <div
+            ref={menuWrapRef}
+            className="video-menu-wrap"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={`video-menu-trigger ${menuOpen ? "video-menu-trigger-open" : ""}`}
+              aria-label="More actions"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title="More actions"
+              onClick={() => {
+                stopPreview();
+                setMenuOpen((v) => !v);
+              }}
+            >
+              <MoreVertical size={16} />
+            </button>
+
+            {menuOpen && (
+              <div className="video-action-menu" role="menu">
+                {onToggleWantToWatch && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`video-action-item ${isWantToWatch ? "text-saved" : ""}`}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onToggleWantToWatch(video, !isWantToWatch);
+                    }}
+                  >
+                    <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
+                    <span>
+                      {isWantToWatch ? "Remove from Want to Watch" : "Save to Want to Watch"}
+                    </span>
+                  </button>
+                )}
+
+                {onToggleWatched && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="video-action-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onToggleWatched(video, !isWatched);
+                    }}
+                  >
+                    {isWatched ? <EyeOff size={14} /> : <Eye size={14} />}
+                    <span>{isWatched ? "Mark as unwatched" : "Mark as watched"}</span>
+                  </button>
+                )}
+
+                {onMuteTopic && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="video-action-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onMuteTopic(video);
+                    }}
+                  >
+                    <Ban size={14} />
+                    <span>Don&apos;t recommend this topic</span>
+                  </button>
+                )}
+
+                {onReportAi && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`video-action-item ${video.isAiGenerated ? "text-green" : "text-amber"}`}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onReportAi(video, video.isAiGenerated ? -1 : 1);
+                    }}
+                  >
+                    {video.isAiGenerated ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+                    <span>
+                      {video.isAiGenerated ? "Mark as Not AI" : "Report as AI-generated"}
+                    </span>
+                  </button>
+                )}
+
+                {onRemove && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="video-action-item video-action-danger"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onRemove(video);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    <span>Remove from history</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </article>
   );
 });

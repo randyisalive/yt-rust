@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { CheckCircle2, Cpu, Database, FolderOpen, RefreshCw, X } from "lucide-react";
 import { checkForUpdates, isTauriRuntime, ROADMAP_MILESTONES } from "../../lib/ipc";
 import type { AppInfo, CacheStats, DbHealth, UpdateCheckResult } from "../../types/app";
@@ -22,15 +22,6 @@ export function AboutModal({
 }: AboutModalProps) {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   if (!open) return null;
 

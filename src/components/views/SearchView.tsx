@@ -1,26 +1,20 @@
-import { useMemo } from "react";
-import { ArrowLeft, ShieldBan } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ShieldBan } from "lucide-react";
 import { filterOutAiVideos } from "../../lib/aiFilter";
 import { filterOutMutedTopics } from "../../lib/topicFilter";
 import type { FeedResponse, VideoSummary } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
 import { ScrollableBar } from "../ui/ScrollableBar";
-import { StateCard } from "../ui/StateCard";
-import { VideoGridSkeleton } from "../ui/VideoGridSkeleton";
 
 interface SearchViewProps {
   query: string;
-  filterParams: string | null;
   feed: FeedResponse | null;
   loading: boolean;
   loadingMore: boolean;
-  error: string | null;
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
   statsForNerds: boolean;
-  onBack: () => void;
-  onRetry: () => void;
   onToggleHideAi: () => void;
   onFilter: (params: string | null) => void;
   onLoadMore: () => void;
@@ -44,16 +38,12 @@ const SEARCH_FILTERS = [
 
 export function SearchView({
   query,
-  filterParams,
   feed,
   loading,
   loadingMore,
-  error,
   hideAiVideos,
   strictAiKeywords,
   statsForNerds,
-  onBack,
-  onRetry,
   onToggleHideAi,
   onFilter,
   onLoadMore,
@@ -66,23 +56,18 @@ export function SearchView({
   onToggleWantToWatch,
   hoverPreviewEnabled,
 }: SearchViewProps) {
+  const [activeFilterLabel, setActiveFilterLabel] = useState("All");
   const { visible: videos, hiddenCount: aiHiddenCount } = useMemo(() => {
     const afterAi = filterOutAiVideos(feed?.videos ?? [], hideAiVideos, strictAiKeywords);
     const afterTopics = filterOutMutedTopics(afterAi.visible, mutedTopics);
     return { visible: afterTopics.visible, hiddenCount: afterAi.hiddenCount };
   }, [feed?.videos, hideAiVideos, strictAiKeywords, mutedTopics]);
 
-  const rawCount = feed?.videos.length ?? 0;
-
   return (
     <div className="feed-container">
       <div className="feed-toolbar">
         <div className="feed-toolbar-left">
-          <button type="button" className="ghost-toolbar-btn" onClick={onBack} title="Back (Esc)">
-            <ArrowLeft size={16} />
-            <span>Back</span>
-          </button>
-          <h1 className="search-heading">Results for &ldquo;{query}&rdquo;</h1>
+          <h1>Search: &ldquo;{query}&rdquo;</h1>
           {statsForNerds && feed && (
             <span className="pill-muted">{feed.latencyMs.toFixed(0)} ms</span>
           )}
@@ -94,50 +79,29 @@ export function SearchView({
           <button
             key={f.label}
             type="button"
-            aria-pressed={filterParams === f.params}
-            className={`chip-button ${filterParams === f.params ? "chip-active" : ""}`}
-            onClick={() => onFilter(f.params)}
+            className={`chip-button ${activeFilterLabel === f.label ? "chip-active" : ""}`}
+            onClick={() => {
+              setActiveFilterLabel(f.label);
+              onFilter(f.params);
+            }}
           >
             {f.label}
           </button>
         ))}
         <button
           type="button"
-          aria-pressed={hideAiVideos}
           className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
           onClick={onToggleHideAi}
-          title="Hide videos flagged as AI-generated"
         >
-          <ShieldBan size={14} />
+          <ShieldBan size={13} />
           <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
         </button>
       </ScrollableBar>
 
-      {error && rawCount === 0 ? (
-        <StateCard
-          tone="error"
-          title="Search didn't go through"
-          message={error}
-          actions={[{ label: "Try again", onClick: onRetry }]}
-        />
-      ) : loading && videos.length === 0 ? (
-        <VideoGridSkeleton count={12} />
+      {loading && videos.length === 0 ? (
+        <div className="empty-state-card">Searching YouTube...</div>
       ) : videos.length === 0 ? (
-        <StateCard
-          title={`No results for “${query}”`}
-          message={
-            rawCount > 0 && aiHiddenCount > 0
-              ? `${aiHiddenCount} AI-flagged results are hidden by the “No AI” filter.`
-              : "Check the spelling, use fewer keywords, or remove the time filter."
-          }
-          actions={
-            rawCount > 0 && aiHiddenCount > 0
-              ? [{ label: "Show AI results", onClick: onToggleHideAi }]
-              : filterParams
-                ? [{ label: "Clear filter", onClick: () => onFilter(null) }]
-                : []
-          }
-        />
+        <div className="empty-state-card">No results found for &ldquo;{query}&rdquo;.</div>
       ) : (
         <>
           <div className="video-grid">
