@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
+  ChevronDown,
+  ChevronUp,
   FileText,
   History,
   Home,
@@ -53,6 +55,9 @@ export const DEV_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof 
   { id: "system", label: "Roadmap & Status", icon: Activity },
 ];
 
+const INITIAL_VISIBLE_CHANNELS = 8;
+const CHANNELS_BATCH_SIZE = 30;
+
 export function Sidebar({
   activeSection,
   activeChannelId,
@@ -69,7 +74,12 @@ export function Sidebar({
   hiddenNavItems,
 }: SidebarProps) {
   const [channelFilter, setChannelFilter] = useState("");
+  const [channelsExpanded, setChannelsExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(CHANNELS_BATCH_SIZE);
+  const scrollRegionRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const showLabels = !collapsed || mobileOpen;
+  const isFiltering = channelFilter.trim().length > 0;
 
   const hiddenSet = useMemo(() => new Set(hiddenNavItems), [hiddenNavItems]);
 
@@ -88,6 +98,36 @@ export function Sidebar({
     if (!q) return channels;
     return channels.filter((c) => c.title.toLowerCase().includes(q));
   }, [channels, channelFilter]);
+
+  useEffect(() => {
+    setVisibleCount(CHANNELS_BATCH_SIZE);
+  }, [channelFilter]);
+
+  const effectiveLimit = !isFiltering && !channelsExpanded ? INITIAL_VISIBLE_CHANNELS : visibleCount;
+  const visibleChannels = useMemo(
+    () => filteredChannels.slice(0, effectiveLimit),
+    [filteredChannels, effectiveLimit],
+  );
+  const remainingCount = Math.max(0, filteredChannels.length - visibleChannels.length);
+
+  useEffect(() => {
+    if (!showLabels || (!channelsExpanded && !isFiltering) || remainingCount <= 0) return;
+    const sentinel = loadMoreSentinelRef.current;
+    const root = scrollRegionRef.current;
+    if (!sentinel || !root || typeof IntersectionObserver === "undefined") return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + CHANNELS_BATCH_SIZE, filteredChannels.length));
+        }
+      },
+      { root, rootMargin: "140px 0px" },
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [showLabels, mobileOpen, channelsExpanded, isFiltering, remainingCount, filteredChannels.length]);
 
   return (
     <>
@@ -149,7 +189,7 @@ export function Sidebar({
           </button>
         </div>
 
-        <div className="sidebar-scroll-region">
+        <div ref={scrollRegionRef} className="sidebar-scroll-region">
           <nav className="sidebar-nav" aria-label="Main navigation">
             {visibleUserItems.map(({ id, label, icon: Icon }) => {
               const isActive = activeSection === id;
@@ -211,7 +251,7 @@ export function Sidebar({
                 onChange={(e) => setChannelFilter(e.target.value)}
               />
               <div className="sidebar-channels-list">
-                {filteredChannels.map((ch) => {
+                {visibleChannels.map((ch) => {
                   const isCurrentChannel =
                     activeSection === "channel" && activeChannelId === ch.id;
                   return (
@@ -227,7 +267,13 @@ export function Sidebar({
                       title={ch.title}
                     >
                       {ch.avatarUrl ? (
-                        <img src={ch.avatarUrl} alt={ch.title} className="sidebar-ch-avatar" />
+                        <img
+                          src={ch.avatarUrl}
+                          alt={ch.title}
+                          className="sidebar-ch-avatar"
+                          loading="lazy"
+                          decoding="async"
+                        />
                       ) : (
                         <span className="sidebar-ch-avatar video-avatar-fallback">
                           {ch.title.slice(0, 1).toUpperCase()}
@@ -242,6 +288,56 @@ export function Sidebar({
                     </button>
                   );
                 })}
+
+                {isFiltering && filteredChannels.length === 0 && (
+                  <div className="sidebar-channels-empty">No matching channels</div>
+                )}
+
+                {!isFiltering && !channelsExpanded && remainingCount > 0 && (
+                  <button
+                    type="button"
+                    className="sidebar-channel-item sidebar-channels-toggle"
+                    onClick={() => {
+                      setChannelsExpanded(true);
+                      setVisibleCount(CHANNELS_BATCH_SIZE);
+                    }}
+                  >
+                    <ChevronDown size={15} />
+                    <span>Show {remainingCount} more</span>
+                  </button>
+                )}
+
+                {(channelsExpanded || isFiltering) && remainingCount > 0 && (
+                  <div ref={loadMoreSentinelRef} className="sidebar-channels-sentinel">
+                    <button
+                      type="button"
+                      className="sidebar-channels-load-btn"
+                      onClick={() =>
+                        setVisibleCount((prev) =>
+                          Math.min(prev + CHANNELS_BATCH_SIZE, filteredChannels.length),
+                        )
+                      }
+                    >
+                      Showing {visibleChannels.length} of {filteredChannels.length} · Load more
+                    </button>
+                  </div>
+                )}
+
+                {!isFiltering &&
+                  channelsExpanded &&
+                  filteredChannels.length > INITIAL_VISIBLE_CHANNELS && (
+                    <button
+                      type="button"
+                      className="sidebar-channel-item sidebar-channels-toggle"
+                      onClick={() => {
+                        setChannelsExpanded(false);
+                        setVisibleCount(CHANNELS_BATCH_SIZE);
+                      }}
+                    >
+                      <ChevronUp size={15} />
+                      <span>Show less</span>
+                    </button>
+                  )}
               </div>
             </div>
           )}
