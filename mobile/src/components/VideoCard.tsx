@@ -1,4 +1,4 @@
-import React, { memo } from "react";
+import { memo } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { Bookmark, Check, MoreVertical, Radio } from "lucide-react-native";
 import { formatViewCount } from "../lib/filters";

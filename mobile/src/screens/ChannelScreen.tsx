@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -211,7 +211,7 @@ export function ChannelScreen({
             <View style={styles.footer}>
               <ActivityIndicator size="small" color={colors.textMuted} />
             </View>
-          ) : null
+          ) : undefined
         }
         ListEmptyComponent={
           loading ? (

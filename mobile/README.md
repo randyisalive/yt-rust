@@ -1,4 +1,4 @@
-# yt-rust Mobile Companion (React Native / Expo)
+# yt-rust Mobile Companion (React Native / Expo SDK 58)
 
 Native iOS & Android companion app for `yt-rust` that connects directly to your self-hosted `yt-server` (over Tailscale or local Wi-Fi, e.g. `http://100.119.160.66:3010`).
 

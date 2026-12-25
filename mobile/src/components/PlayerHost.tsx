@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -128,7 +128,7 @@ export function PlayerHost({
   onReportProgress,
 }: PlayerHostProps) {
   const isMini = mode === "mini";
-  const webViewRef = useRef<WebView | null>(null);
+  const webViewRef = useRef<WebView<{}> | null>(null);
   const progressRef = useRef({ time: 0, duration: 0, started: false });
   const onReportProgressRef = useRef(onReportProgress);
   onReportProgressRef.current = onReportProgress;
@@ -261,7 +261,7 @@ export function PlayerHost({
       {/* Persistent stage row: column in Full mode (pinned 16:9), row in Mini mode */}
       <View style={isMini ? styles.miniRow : styles.fullStageWrap}>
         <View style={isMini ? styles.miniVideoBox : styles.fullVideoBox}>
-          <WebView
+          <WebView<{}>
             ref={webViewRef}
             source={webViewSource}
             style={styles.webview}

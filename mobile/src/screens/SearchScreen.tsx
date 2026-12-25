@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -256,7 +256,7 @@ export function SearchScreen({
               <View style={styles.footer}>
                 <ActivityIndicator size="small" color={colors.textMuted} />
               </View>
-            ) : null
+            ) : undefined
           }
           ListEmptyComponent={
             loading ? (
