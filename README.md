@@ -35,11 +35,11 @@ cargo clippy --workspace --all-targets
 Deploy `yt-rust` as a lightweight headless Rust + React web server (`crates/yt-server`) with built-in bandwidth monitoring and multi-account support:
 
 ```bash
-# Build and start on http://localhost:3000 (override with YT_PORT=8080)
+# Build and start on http://localhost:3010 (override with YT_PORT=8080)
 docker compose up -d --build
 
 # Check health & live bandwidth / resource logs
-curl http://localhost:3000/api/health
+curl http://localhost:3010/api/health
 tail -f logs/bandwidth.log logs/resources.log
 ```
 

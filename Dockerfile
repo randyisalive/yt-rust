@@ -27,11 +27,11 @@ COPY --from=backend /app/target/release/yt-server /app/yt-server
 COPY --from=frontend /app/dist /app/dist
 USER ytrust
 ENV YT_HOST=0.0.0.0 \
-    YT_PORT=3000 \
+    YT_PORT=3010 \
     YT_DATA_DIR=/data \
     YT_LOG_DIR=/app/logs \
     YT_STATIC_DIR=/app/dist
-EXPOSE 3000
+EXPOSE 3010
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:3000/api/health || exit 1
+  CMD curl -fsS http://127.0.0.1:3010/api/health || exit 1
 ENTRYPOINT ["/app/yt-server"]

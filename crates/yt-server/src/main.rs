@@ -263,7 +263,7 @@ async fn main() {
     let port: u16 = std::env::var("YT_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(3000);
+        .unwrap_or(3010);
     let data_dir = PathBuf::from(std::env::var("YT_DATA_DIR").unwrap_or_else(|_| "./data".to_string()));
     let log_dir = PathBuf::from(std::env::var("YT_LOG_DIR").unwrap_or_else(|_| "./logs".to_string()));
     let static_dir = PathBuf::from(std::env::var("YT_STATIC_DIR").unwrap_or_else(|_| "./dist".to_string()));
@@ -1464,7 +1464,7 @@ async fn embed_handler(
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("localhost:3000");
+        .unwrap_or("localhost:3010");
     let proto = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())

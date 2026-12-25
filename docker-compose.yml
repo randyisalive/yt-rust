@@ -6,7 +6,7 @@ services:
     container_name: yt-rust
     restart: unless-stopped
     ports:
-      - "${YT_PORT:-3000}:3000"
+      - "${YT_PORT:-3010}:3010"
     environment:
       YT_HOST: "0.0.0.0"
       YT_PORT: "3010"
@@ -18,7 +18,7 @@ services:
       - yt_rust_data:/data
       - ./logs:/app/logs
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3010/api/health"]
       interval: 30s
       timeout: 5s
       retries: 3
