@@ -13,6 +13,9 @@ WORKDIR /app
 COPY Cargo.toml ./
 COPY crates ./crates
 COPY src-tauri ./src-tauri
+ENV CARGO_PROFILE_RELEASE_LTO=false \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
+    CARGO_BUILD_JOBS=2
 RUN cargo build --release -p yt-server
 
 # Stage 3: Minimal production runtime image
