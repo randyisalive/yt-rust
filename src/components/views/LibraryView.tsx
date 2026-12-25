@@ -1,7 +1,10 @@
-import { Bookmark, Clock, Heart, RefreshCw } from "lucide-react";
+import { Bookmark, Clock, Heart } from "lucide-react";
 import type { FeedResponse, VideoSummary } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
+import { RefreshButton } from "../ui/RefreshButton";
 import { ScrollableBar } from "../ui/ScrollableBar";
+import { StateCard } from "../ui/StateCard";
+import { VideoGridSkeleton } from "../ui/VideoGridSkeleton";
 
 export type LibraryTab = "WTW" | "WL" | "LL";
 
@@ -12,7 +15,11 @@ interface LibraryViewProps {
   wantToWatchVideos: VideoSummary[];
   wantToWatchIds: Set<string>;
   loading: boolean;
+  error: string | null;
+  isAuthenticated: boolean;
   onRefresh: () => void;
+  onSignIn: () => void;
+  onBrowseHome: () => void;
   onSelectVideo: (video: VideoSummary) => void;
   onOpenChannel: (channelId: string) => void;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
@@ -21,6 +28,12 @@ interface LibraryViewProps {
   hoverPreviewEnabled: boolean;
 }
 
+const TAB_LABELS: Record<LibraryTab, string> = {
+  WTW: "Want to Watch",
+  WL: "Watch Later",
+  LL: "Liked Videos",
+};
+
 export function LibraryView({
   activePlaylist,
   onChangePlaylist,
@@ -28,7 +41,11 @@ export function LibraryView({
   wantToWatchVideos,
   wantToWatchIds,
   loading,
+  error,
+  isAuthenticated,
   onRefresh,
+  onSignIn,
+  onBrowseHome,
   onSelectVideo,
   onOpenChannel,
   onToggleWantToWatch,
@@ -37,6 +54,7 @@ export function LibraryView({
   hoverPreviewEnabled,
 }: LibraryViewProps) {
   const videos = activePlaylist === "WTW" ? wantToWatchVideos : (feed?.videos ?? []);
+  const needsSignIn = activePlaylist !== "WTW" && !isAuthenticated;
 
   return (
     <div className="feed-container">
@@ -44,16 +62,13 @@ export function LibraryView({
         <div className="feed-toolbar-left">
           <h1>Library</h1>
         </div>
-
-        <button className="primary-btn compact-btn" onClick={onRefresh} disabled={loading}>
-          <RefreshCw size={14} className={loading ? "spin" : ""} />
-          <span>Refresh</span>
-        </button>
+        <RefreshButton onClick={onRefresh} busy={loading} label="Refresh playlist" />
       </div>
 
       <ScrollableBar ariaLabel="Library playlists">
         <button
           type="button"
+          aria-pressed={activePlaylist === "WTW"}
           className={`chip-button ${activePlaylist === "WTW" ? "chip-active" : ""}`}
           onClick={() => onChangePlaylist("WTW")}
         >
@@ -62,6 +77,7 @@ export function LibraryView({
         </button>
         <button
           type="button"
+          aria-pressed={activePlaylist === "WL"}
           className={`chip-button ${activePlaylist === "WL" ? "chip-active" : ""}`}
           onClick={() => onChangePlaylist("WL")}
         >
@@ -70,6 +86,7 @@ export function LibraryView({
         </button>
         <button
           type="button"
+          aria-pressed={activePlaylist === "LL"}
           className={`chip-button ${activePlaylist === "LL" ? "chip-active" : ""}`}
           onClick={() => onChangePlaylist("LL")}
         >
@@ -78,21 +95,40 @@ export function LibraryView({
         </button>
       </ScrollableBar>
 
-      {videos.length === 0 ? (
-        <div className="empty-state-card">
-          <h2>
-            {loading
-              ? "Loading playlist..."
-              : activePlaylist === "WTW"
-                ? "No videos tagged Want to Watch yet"
-                : "No videos in this playlist yet"}
-          </h2>
-          {activePlaylist === "WTW" && (
-            <p className="muted-text">
-              Click the bookmark icon on any video card or inside the player to save it here.
-            </p>
-          )}
-        </div>
+      {error && videos.length === 0 ? (
+        <StateCard
+          tone="error"
+          title={`Couldn't load ${TAB_LABELS[activePlaylist]}`}
+          message={error}
+          actions={[{ label: "Retry", onClick: onRefresh }]}
+        />
+      ) : loading && videos.length === 0 ? (
+        <VideoGridSkeleton count={8} />
+      ) : videos.length === 0 ? (
+        needsSignIn ? (
+          <StateCard
+            title={`Sign in to see ${TAB_LABELS[activePlaylist]}`}
+            message="This playlist lives in your YouTube account."
+            actions={[{ label: "Sign in", onClick: onSignIn }]}
+          />
+        ) : activePlaylist === "WTW" ? (
+          <StateCard
+            title="No saved videos yet"
+            message={
+              <>
+                Open the <strong>⋮</strong> menu on any video and choose “Save to Want to Watch”, or
+                use the <strong>Want to Watch</strong> button on the watch page.
+              </>
+            }
+            actions={[{ label: "Browse Home", onClick: onBrowseHome }]}
+          />
+        ) : (
+          <StateCard
+            title={`${TAB_LABELS[activePlaylist]} is empty`}
+            message="Videos you add on YouTube appear here."
+            actions={[{ label: "Refresh", onClick: onRefresh, variant: "ghost" }]}
+          />
+        )
       ) : (
         <div className="video-grid">
           {videos.map((video) => (

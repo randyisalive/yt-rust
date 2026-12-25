@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
 import { VideoCard } from "./components/feed/VideoCard";
 import { HomeFeedView } from "./components/feed/HomeFeedView";
@@ -75,6 +75,7 @@ import {
 } from "./lib/ipc";
 import { filterOutAiVideos } from "./lib/aiFilter";
 import { filterOutMutedTopics } from "./lib/topicFilter";
+import { clearScroll } from "./lib/scrollMemory";
 import {
   DEFAULT_PREFERENCES,
   type AppInfo,
@@ -97,6 +98,22 @@ import {
 const STORAGE_HOME_MODE = "yt-rust:home-mode";
 const STORAGE_SELECTED_CHANNELS = "yt-rust:selected-home-channels";
 const STORAGE_PREFS = "yt-rust:preferences";
+
+const SECTION_TITLES: Partial<Record<NavSection, string>> = {
+  home: "Home",
+  subscriptions: "Subscriptions",
+  history: "Watch history",
+  library: "Library",
+  user_stats: "User stats",
+  settings: "Settings",
+  changelog: "Changelog",
+  code_stats: "Code stats",
+  system: "Roadmap & status",
+};
+
+function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 function readStoredJson<T>(key: string, fallback: T): T {
   try {
@@ -132,6 +149,19 @@ export function App() {
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const aiCheckedRef = useRef<Set<string>>(new Set());
+  // Scroll memory for .main-scroll sections (Home keeps its own inside HomeFeedView).
+  const scrollMemoryRef = useRef<Map<string, number>>(new Map());
+  const currentSectionRef = useRef<NavSection>("home");
+  const restoreTargetRef = useRef<NavSection | null>(null);
+  const goBackRef = useRef<() => void>(() => {});
+  const lastChannelRequestRef = useRef<{ id: string; tab: string } | null>(null);
+  const [viewErrors, setViewErrors] = useState<Record<string, string | null>>({});
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 769px) and (max-width: 1100px)").matches,
+  );
+  const setViewError = useCallback((key: string, msg: string | null) => {
+    setViewErrors((prev) => (prev[key] === msg ? prev : { ...prev, [key]: msg }));
+  }, []);
   const macNative = isMacDesktop();
 
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
@@ -457,20 +487,37 @@ export function App() {
     }
   }, [selectedChannelIds]);
 
+  const scrollContentTop = useCallback(
+    (behavior: ScrollBehavior) => {
+      const el =
+        activeSection === "home"
+          ? document.querySelector<HTMLElement>(".home-feed-scroll")
+          : mainScrollRef.current;
+      el?.scrollTo({ top: 0, behavior });
+    },
+    [activeSection],
+  );
+
   const navigate = useCallback(
     (next: NavSection) => {
       if (next === activeSection) {
-        mainScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        scrollContentTop("smooth");
         return;
       }
       if (next !== "player" && activeSection !== "player") {
         setPrevSection(activeSection);
       }
+      if (next === "home") clearScroll("home");
       setActiveSection(next);
-      mainScrollRef.current?.scrollTo({ top: 0, behavior: "auto" });
     },
-    [activeSection],
+    [activeSection, scrollContentTop],
   );
+
+  // Returning (Back / Esc / minimize) keeps the scroll offset of the section we return to.
+  const returnToSection = useCallback((target: NavSection) => {
+    restoreTargetRef.current = target;
+    setActiveSection(target);
+  }, []);
 
   const refreshDiagnostics = useCallback(async () => {
     setRefreshing(true);
@@ -514,6 +561,7 @@ export function App() {
   const fetchSubscriptions = useCallback(
     async (forceRefresh = false) => {
       setSubsLoading(true);
+      setViewError("subs", null);
       try {
         const [feed, channels] = await Promise.all([
           getSubscriptionsFeed(forceRefresh),
@@ -522,11 +570,13 @@ export function App() {
         setSubsFeed(feed);
         setGuideChannels(channels);
         scanVideosForAi(feed.videos);
+      } catch (err) {
+        setViewError("subs", errMsg(err));
       } finally {
         setSubsLoading(false);
       }
     },
-    [scanVideosForAi],
+    [scanVideosForAi, setViewError],
   );
 
   const fetchSelectedChannelsFeed = useCallback(
@@ -627,32 +677,44 @@ export function App() {
     return interleaved;
   }, [selectedChannelIds, selectedChannelCache, subsFeed?.videos]);
 
-  const fetchHistory = useCallback(async (forceRefresh = false) => {
-    setHistoryLoading(true);
-    try {
-      const groups = await getWatchHistory(forceRefresh);
-      setHistoryGroups(groups);
-    } finally {
-      setHistoryLoading(false);
-    }
-  }, []);
-
-  const fetchLibrary = useCallback(async (tab: LibraryTab) => {
-    setActivePlaylist(tab);
-    setLibraryLoading(true);
-    try {
-      if (tab === "WTW") {
-        const list = await getWantToWatch();
-        setWantToWatchVideos(list);
-        setWantToWatchIds(new Set(list.map((v) => v.id)));
-      } else {
-        const feed = await getLibraryPlaylist(tab);
-        setLibraryFeed(feed);
+  const fetchHistory = useCallback(
+    async (forceRefresh = false) => {
+      setHistoryLoading(true);
+      setViewError("history", null);
+      try {
+        const groups = await getWatchHistory(forceRefresh);
+        setHistoryGroups(groups);
+      } catch (err) {
+        setViewError("history", errMsg(err));
+      } finally {
+        setHistoryLoading(false);
       }
-    } finally {
-      setLibraryLoading(false);
-    }
-  }, []);
+    },
+    [setViewError],
+  );
+
+  const fetchLibrary = useCallback(
+    async (tab: LibraryTab) => {
+      setActivePlaylist(tab);
+      setLibraryLoading(true);
+      setViewError("library", null);
+      try {
+        if (tab === "WTW") {
+          const list = await getWantToWatch();
+          setWantToWatchVideos(list);
+          setWantToWatchIds(new Set(list.map((v) => v.id)));
+        } else {
+          const feed = await getLibraryPlaylist(tab);
+          setLibraryFeed(feed);
+        }
+      } catch (err) {
+        setViewError("library", errMsg(err));
+      } finally {
+        setLibraryLoading(false);
+      }
+    },
+    [setViewError],
+  );
 
   const handleToggleWantToWatch = useCallback(async (video: VideoSummary, want: boolean) => {
     // Optimistic instant UI feedback.
@@ -679,18 +741,26 @@ export function App() {
       if (activeSection !== "channel" && activeSection !== "player") {
         setPrevSection(activeSection);
       }
+      lastChannelRequestRef.current = { id: channelId, tab };
       setActiveSection("channel");
-      mainScrollRef.current?.scrollTo({ top: 0 });
+      if (activeSection === "channel") {
+        mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
+      }
+      // Don't flash the previous channel's videos while the new one loads.
+      setChannelPage((prev) => (prev && prev.channel.id === channelId ? prev : null));
       setChannelLoading(true);
+      setViewError("channel", null);
       try {
         const page = await getChannelPage(channelId, tab);
         setChannelPage(page);
         scanVideosForAi(page.videos);
+      } catch (err) {
+        setViewError("channel", errMsg(err));
       } finally {
         setChannelLoading(false);
       }
     },
-    [activeSection, scanVideosForAi],
+    [activeSection, scanVideosForAi, setViewError],
   );
 
   const openVideoNow = useCallback(
@@ -699,7 +769,6 @@ export function App() {
         setPrevSection(activeSection);
       }
       setActiveSection("player");
-      mainScrollRef.current?.scrollTo({ top: 0 });
 
       // If clicking the exact video already playing in Mini-Player, just expand without reloading!
       if (activeVideo?.id === video.id && streamSet) {
@@ -757,38 +826,60 @@ export function App() {
     setStreamSet(null);
     setCommentsOpen(false);
     if (activeSection === "player") {
-      setActiveSection(prevSection === "player" ? "home" : prevSection);
+      returnToSection(prevSection === "player" ? "home" : prevSection);
     }
-  }, [activeSection, prevSection]);
+  }, [activeSection, prevSection, returnToSection]);
 
   const minimizePlayer = useCallback(() => {
     if (activeSection === "player") {
-      setActiveSection(prevSection === "player" ? "home" : prevSection);
+      returnToSection(prevSection === "player" ? "home" : prevSection);
     }
-  }, [activeSection, prevSection]);
+  }, [activeSection, prevSection, returnToSection]);
 
   const expandPlayer = useCallback(() => {
     if (activeSection !== "player") {
       setPrevSection(activeSection);
       setActiveSection("player");
-      mainScrollRef.current?.scrollTo({ top: 0 });
     }
   }, [activeSection]);
 
-  const runSearch = useCallback(async (query: string, filterParams: string | null = null) => {
-    setSearchQuery(query);
-    setSearchFilterParams(filterParams);
-    setSearchLoading(true);
-    setActiveSection("search");
-    mainScrollRef.current?.scrollTo({ top: 0 });
-    try {
-      const res = await searchYouTube(query, filterParams, null);
-      setSearchFeed(res);
-      scanVideosForAi(res.videos);
-    } finally {
-      setSearchLoading(false);
+  // Back / Esc: leave the current page and land where the user was, scroll position included.
+  const goBack = useCallback(() => {
+    if (activeSection === "player") {
+      minimizePlayer();
+      return;
     }
-  }, [scanVideosForAi]);
+    if (activeSection === "home") return;
+    returnToSection(prevSection !== activeSection && prevSection !== "player" ? prevSection : "home");
+  }, [activeSection, prevSection, minimizePlayer, returnToSection]);
+  goBackRef.current = goBack;
+
+  const runSearch = useCallback(
+    async (query: string, filterParams: string | null = null) => {
+      if (activeSection !== "search" && activeSection !== "player") {
+        setPrevSection(activeSection);
+      }
+      setSearchQuery(query);
+      setSearchFilterParams(filterParams);
+      setSearchLoading(true);
+      setViewError("search", null);
+      setActiveSection("search");
+      if (activeSection === "search") {
+        mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
+      }
+      try {
+        const res = await searchYouTube(query, filterParams, null);
+        setSearchFeed(res);
+        scanVideosForAi(res.videos);
+      } catch (err) {
+        setSearchFeed(null);
+        setViewError("search", errMsg(err));
+      } finally {
+        setSearchLoading(false);
+      }
+    },
+    [activeSection, scanVideosForAi, setViewError],
+  );
 
   const handleToggleWatched = useCallback(async (video: VideoSummary, watched: boolean) => {
     const progress = await markVideoWatched(
@@ -897,15 +988,40 @@ export function App() {
     }
   }, [searchFeed?.continuation, searchQuery, searchFilterParams, loadingMoreSearch]);
 
-  // Global Cmd+K / Ctrl+K shortcut & online/offline listeners.
+  // Global shortcuts: Cmd/Ctrl+K palette, Esc = Back, online/offline listeners.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const t = e.target as HTMLElement | null;
+        const tag = t?.tagName;
+        const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t?.isContentEditable;
+        const modalOpen = document.querySelector(".modal-backdrop");
+        if (!typing && !modalOpen) {
+          e.preventDefault();
+          const input = document.querySelector<HTMLInputElement>(".search-input");
+          if (input && input.offsetParent !== null) {
+            input.focus();
+            input.select();
+          } else {
+            document.querySelector<HTMLButtonElement>(".mobile-search-trigger")?.click();
+          }
+        }
+      }
       if (e.key === "Escape") {
+        const t = e.target as HTMLElement | null;
+        const tag = t?.tagName;
+        const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t?.isContentEditable;
+        // Something transient is open: let it close itself first (modal, menu, dropdown, drawer).
+        const transientOpen = document.querySelector(
+          ".modal-backdrop, .video-action-menu, .account-dropdown, .suggestions-dropdown, .player-more-menu, .sidebar-mobile-open",
+        );
         setMobileMenuOpen(false);
+        if (typing || transientOpen || document.fullscreenElement || e.defaultPrevented) return;
+        goBackRef.current();
       }
     };
     const onOnline = () => setIsOnline(true);
@@ -1288,17 +1404,51 @@ export function App() {
     [openVideo],
   );
 
-  // Always scroll content pane smoothly/immediately to top when expanding from Mini-Player
-  // or opening a video so the playing video is immediately in view!
+  // Always jump to the top when opening / expanding the player so the video is immediately in view.
   useEffect(() => {
     if (activeSection !== "player") return;
-    mainScrollRef.current?.scrollTo({ top: 0, behavior: "auto" });
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
     const raf = window.requestAnimationFrame(() => {
-      mainScrollRef.current?.scrollTo({ top: 0, behavior: "auto" });
-      window.scrollTo({ top: 0, behavior: "auto" });
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
     });
     return () => window.cancelAnimationFrame(raf);
   }, [activeSection, activeVideo?.id]);
+
+  // Scroll handling on section change (runs before paint so there is no flash):
+  //  - returning (Back / Esc / minimize) restores the remembered offset
+  //  - any fresh navigation starts at the top
+  // Home keeps its own scroller + memory inside HomeFeedView.
+  useLayoutEffect(() => {
+    currentSectionRef.current = activeSection;
+    const el = mainScrollRef.current;
+    if (!el || activeSection === "home" || activeSection === "player") {
+      restoreTargetRef.current = null;
+      return;
+    }
+    const top =
+      restoreTargetRef.current === activeSection ? (scrollMemoryRef.current.get(activeSection) ?? 0) : 0;
+    restoreTargetRef.current = null;
+    el.scrollTo({ top, behavior: "instant" });
+    scrollMemoryRef.current.set(activeSection, top);
+  }, [activeSection]);
+
+  // Window title reflects the current location.
+  useEffect(() => {
+    let title = SECTION_TITLES[activeSection] ?? "yt-rust";
+    if (activeSection === "player" && activeVideo) title = activeVideo.title;
+    else if (activeSection === "search") title = `Search: ${searchQuery}`;
+    else if (activeSection === "channel" && channelPage) title = channelPage.channel.title;
+    document.title = `${title} · yt-rust`;
+  }, [activeSection, activeVideo, searchQuery, channelPage]);
+
+  // Auto-collapse the sidebar to icons on narrow desktop windows.
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 769px) and (max-width: 1100px)");
+    const onChange = () => setIsNarrow(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   // Redirect away from developer-only pages if Developer mode is turned off.
   useEffect(() => {
@@ -1367,6 +1517,7 @@ export function App() {
         account={authState.account}
         accounts={authState.accounts ?? []}
         onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
+        sidebarLocked={isNarrow}
         onOpenMobileMenu={() => setMobileMenuOpen(true)}
         onGoHome={() => handleSelectSection("home")}
         onOpenAbout={() => setAboutOpen(true)}
@@ -1398,7 +1549,8 @@ export function App() {
             void fetchLibrary("WTW");
           }}
           wantToWatchCount={wantToWatchIds.size}
-          collapsed={sidebarCollapsed}
+          collapsed={sidebarCollapsed || isNarrow}
+          collapseLocked={isNarrow}
           onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
@@ -1419,9 +1571,16 @@ export function App() {
 
           <main
             ref={mainScrollRef}
+            id="main-content"
+            tabIndex={-1}
             className={`main-scroll ${hasMiniPlayer ? "main-with-mini-player" : ""} ${activeSection === "player" ? "main-player-active" : ""} ${activeSection === "home" ? "main-scroll-home" : ""}`}
             onScroll={(e) => {
-              const shouldShow = e.currentTarget.scrollTop > 520;
+              const top = e.currentTarget.scrollTop;
+              const section = currentSectionRef.current;
+              if (section !== "home" && section !== "player") {
+                scrollMemoryRef.current.set(section, top);
+              }
+              const shouldShow = top > 520;
               setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
             }}
           >
@@ -1438,6 +1597,16 @@ export function App() {
               onMinimize={minimizePlayer}
               onExpand={expandPlayer}
               onClose={closePlayer}
+              onRetry={() => {
+                if (activeVideo) {
+                  setPlayerError(null);
+                  setPlayerLoading(true);
+                  void resolveVideoPlayer(activeVideo.id, true)
+                    .then((resolved) => setStreamSet(resolved))
+                    .catch((err) => setPlayerError(errMsg(err)))
+                    .finally(() => setPlayerLoading(false));
+                }
+              }}
               onFloatingChange={setPlayerFloating}
               onOpenChannel={(id) => void openChannel(id)}
               onReportProgress={handleReportProgress}
@@ -1576,10 +1745,16 @@ export function App() {
               feed={subsFeed}
               loading={subsLoading}
               loadingMore={loadingMoreSubs}
+              error={viewErrors.subs ?? null}
+              isAuthenticated={authState.isAuthenticated}
               hideAiVideos={prefs.hideAiVideos}
               strictAiKeywords={prefs.strictAiKeywords}
               onToggleHideAi={toggleHideAi}
               onRefresh={() => void fetchSubscriptions(true)}
+              onSignIn={() => {
+                setSkipOnboarding(false);
+                void handleSignIn();
+              }}
               onLoadMore={() => void handleLoadMoreSubs()}
               onSelectVideo={handleSelectVideoStable}
               onOpenChannel={handleOpenChannelStable}
@@ -1598,10 +1773,15 @@ export function App() {
               page={channelPage}
               loading={channelLoading}
               loadingMore={loadingMoreChannel}
+              error={viewErrors.channel ?? null}
+              onRetry={() => {
+                const req = lastChannelRequestRef.current;
+                if (req) void openChannel(req.id, req.tab);
+              }}
               hideAiVideos={prefs.hideAiVideos}
               strictAiKeywords={prefs.strictAiKeywords}
               onToggleHideAi={toggleHideAi}
-              onBack={() => navigate(prevSection)}
+              onBack={() => goBack()}
               onChangeTab={(tab) => {
                 if (channelPage) void openChannel(channelPage.channel.id, tab);
               }}
@@ -1632,7 +1812,14 @@ export function App() {
             <HistoryView
               groups={historyGroups}
               loading={historyLoading}
+              error={viewErrors.history ?? null}
+              isAuthenticated={authState.isAuthenticated}
               onRefresh={() => void fetchHistory(true)}
+              onSignIn={() => {
+                setSkipOnboarding(false);
+                void handleSignIn();
+              }}
+              onBrowseHome={() => navigate("home")}
               onSelectVideo={handleSelectVideoStable}
               onOpenChannel={handleOpenChannelStable}
               onRemoveItem={(v) => {
@@ -1658,7 +1845,14 @@ export function App() {
               wantToWatchVideos={wantToWatchVideos}
               wantToWatchIds={wantToWatchIds}
               loading={libraryLoading}
+              error={viewErrors.library ?? null}
+              isAuthenticated={authState.isAuthenticated}
               onRefresh={() => void fetchLibrary(activePlaylist)}
+              onSignIn={() => {
+                setSkipOnboarding(false);
+                void handleSignIn();
+              }}
+              onBrowseHome={() => navigate("home")}
               onSelectVideo={handleSelectVideoStable}
               onOpenChannel={handleOpenChannelStable}
               onToggleWantToWatch={handleToggleWantToWatchStable}
@@ -1671,12 +1865,16 @@ export function App() {
           {activeSection === "search" && (
             <SearchView
               query={searchQuery}
+              filterParams={searchFilterParams}
               feed={searchFeed}
               loading={searchLoading}
               loadingMore={loadingMoreSearch}
+              error={viewErrors.search ?? null}
               hideAiVideos={prefs.hideAiVideos}
               strictAiKeywords={prefs.strictAiKeywords}
               statsForNerds={prefs.statsForNerds}
+              onBack={() => goBack()}
+              onRetry={() => void runSearch(searchQuery, searchFilterParams)}
               onToggleHideAi={toggleHideAi}
               onFilter={(p) => void runSearch(searchQuery, p)}
               onLoadMore={() => void handleLoadMoreSearch()}
@@ -1808,7 +2006,7 @@ export function App() {
         onSubmit={(params) => void handleCreateLocalAccount(params)}
       />
 
-      {showBackToTop && (
+      {showBackToTop && activeSection !== "home" && (
         <button
           type="button"
           className={`back-to-top-btn ${hasMiniPlayer || playerFloating ? "back-to-top-with-mini" : ""}`}

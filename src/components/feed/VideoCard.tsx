@@ -172,6 +172,7 @@ export const VideoCard = memo(function VideoCard({
       onMouseLeave={stopPreview}
       role="button"
       tabIndex={0}
+      aria-label={[video.title, video.channelTitle, video.durationText].filter(Boolean).join(", ")}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();

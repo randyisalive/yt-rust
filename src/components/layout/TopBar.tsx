@@ -47,6 +47,7 @@ interface TopBarProps {
   account: Account | null;
   accounts: Account[];
   onToggleSidebar: () => void;
+  sidebarLocked?: boolean;
   onOpenMobileMenu: () => void;
   onGoHome: () => void;
   onOpenAbout: () => void;
@@ -66,6 +67,7 @@ export function TopBar({
   account,
   accounts,
   onToggleSidebar,
+  sidebarLocked = false,
   onOpenMobileMenu,
   onGoHome,
   onOpenAbout,
@@ -209,6 +211,7 @@ export function TopBar({
         <button
           type="button"
           className="icon-button topbar-menu-btn desktop-only-btn"
+          hidden={sidebarLocked}
           onClick={onToggleSidebar}
           aria-label="Toggle sidebar"
           title="Toggle sidebar"
@@ -263,7 +266,9 @@ export function TopBar({
             ref={searchInputRef}
             className="search-input"
             type="text"
-            placeholder="Search"
+            placeholder="Search ( / )"
+            aria-label="Search YouTube"
+            aria-keyshortcuts="/"
             value={query}
             autoComplete="off"
             autoCorrect="off"
@@ -273,6 +278,14 @@ export function TopBar({
             onFocus={() => setFocused(true)}
             onBlur={() => window.setTimeout(() => setFocused(false), 160)}
             onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setFocused(false);
+                setActiveIndex(-1);
+                searchInputRef.current?.blur();
+                return;
+              }
               if (!showDropdown) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
@@ -280,9 +293,6 @@ export function TopBar({
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setActiveIndex((prev) => (prev <= 0 ? combinedItems.length - 1 : prev - 1));
-              } else if (e.key === "Escape") {
-                setFocused(false);
-                setActiveIndex(-1);
               }
             }}
           />

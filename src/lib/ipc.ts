@@ -102,15 +102,6 @@ const PREVIEW_AUTH_STATE: AuthState = {
   hasKeychainSession: false,
 };
 
-const PREVIEW_FEED_RESPONSE: FeedResponse = {
-  videos: [],
-  continuation: null,
-  source: "empty",
-  isStale: false,
-  fetchedAt: null,
-  latencyMs: 0,
-};
-
 // App / Diagnostics
 export async function getAppInfo(): Promise<AppInfo> {
   if (isTauriRuntime()) return invoke<AppInfo>("get_app_info");
@@ -328,9 +319,7 @@ export async function onAuthStateChanged(
 // Home Feed
 export async function getHomeFeed(forceRefresh = false): Promise<FeedResponse> {
   if (isTauriRuntime()) return invoke<FeedResponse>("get_home_feed", { forceRefresh });
-  return apiGet<FeedResponse>(`/api/feed/home?forceRefresh=${forceRefresh}`).catch(
-    () => PREVIEW_FEED_RESPONSE,
-  );
+  return apiGet<FeedResponse>(`/api/feed/home?forceRefresh=${forceRefresh}`);
 }
 export async function loadMoreHomeFeed(continuation: string): Promise<FeedResponse> {
   if (isTauriRuntime()) return invoke<FeedResponse>("load_more_home_feed", { continuation });
@@ -393,9 +382,7 @@ export async function getPreviewStreamUrl(videoId: string): Promise<string | nul
 // Subscriptions & Channels
 export async function getSubscriptionsFeed(forceRefresh = false): Promise<FeedResponse> {
   if (isTauriRuntime()) return invoke<FeedResponse>("get_subscriptions_feed", { forceRefresh });
-  return apiGet<FeedResponse>(`/api/feed/subscriptions?forceRefresh=${forceRefresh}`).catch(
-    () => PREVIEW_FEED_RESPONSE,
-  );
+  return apiGet<FeedResponse>(`/api/feed/subscriptions?forceRefresh=${forceRefresh}`);
 }
 export async function loadMoreSubscriptionsFeed(continuation: string): Promise<FeedResponse> {
   if (isTauriRuntime()) return invoke<FeedResponse>("load_more_subscriptions_feed", { continuation });
@@ -432,7 +419,7 @@ export async function setChannelSubscription(
 // History & Two-Way Watchtime Sync
 export async function getWatchHistory(forceRefresh = false): Promise<HistoryGroup[]> {
   if (isTauriRuntime()) return invoke<HistoryGroup[]>("get_watch_history", { forceRefresh });
-  return apiGet<HistoryGroup[]>("/api/history").catch(() => []);
+  return apiGet<HistoryGroup[]>("/api/history");
 }
 export async function reportWatchProgress(params: {
   videoId: string;
@@ -497,7 +484,7 @@ export async function searchYouTube(
   const qs = new URLSearchParams({ query });
   if (filterParams) qs.set("filterParams", filterParams);
   if (continuation) qs.set("continuation", continuation);
-  return apiGet<FeedResponse>(`/api/search?${qs.toString()}`).catch(() => PREVIEW_FEED_RESPONSE);
+  return apiGet<FeedResponse>(`/api/search?${qs.toString()}`);
 }
 export async function getSearchSuggestions(query: string): Promise<string[]> {
   if (isTauriRuntime()) return invoke<string[]>("get_search_suggestions", { query });
@@ -507,9 +494,7 @@ export async function getSearchSuggestions(query: string): Promise<string[]> {
 }
 export async function getLibraryPlaylist(playlistId: string): Promise<FeedResponse> {
   if (isTauriRuntime()) return invoke<FeedResponse>("get_library_playlist", { playlistId });
-  return apiGet<FeedResponse>(`/api/library/${encodeURIComponent(playlistId)}`).catch(
-    () => PREVIEW_FEED_RESPONSE,
-  );
+  return apiGet<FeedResponse>(`/api/library/${encodeURIComponent(playlistId)}`);
 }
 export async function rateVideo(
   videoId: string,

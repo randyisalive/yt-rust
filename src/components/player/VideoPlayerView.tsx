@@ -40,6 +40,7 @@ interface VideoPlayerViewProps {
   onMinimize: () => void;
   onExpand: () => void;
   onClose: () => void;
+  onRetry?: () => void;
   onOpenChannel?: (channelId: string) => void;
   onReportProgress?: (watchedSeconds: number, durationSeconds: number, isFinal: boolean) => void;
   onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
@@ -86,6 +87,7 @@ export function VideoPlayerView({
   onMinimize,
   onExpand,
   onClose,
+  onRetry,
   onOpenChannel,
   onReportProgress,
   onReportAi,
@@ -326,11 +328,12 @@ export function VideoPlayerView({
     };
   }, [hasReportProgress, video.id, video.durationSeconds]);
 
-  // Keyboard shortcuts (`I`/`P` mini-player, `T` theater, `F` fullscreen, `?` help).
+  // Keyboard shortcuts (`Space`/`K` play/pause, `I`/`P` mini-player, `T` theater, `F` fullscreen, `?` help).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
 
@@ -338,6 +341,11 @@ export function VideoPlayerView({
         e.preventDefault();
         if (isMini) onExpand();
         else onMinimize();
+        return;
+      }
+      if (key === "k" || (key === " " && tag !== "BUTTON" && tag !== "A" && target?.getAttribute("role") !== "button")) {
+        e.preventDefault();
+        togglePlayPause();
         return;
       }
       if (isMini) return;
@@ -354,7 +362,7 @@ export function VideoPlayerView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMini, onExpand, onMinimize]);
+  }, [isMini, onExpand, onMinimize, togglePlayPause]);
 
   const title = streamSet?.details.title ?? video.title;
   const author = streamSet?.details.author ?? video.channelTitle ?? "Unknown Channel";
@@ -449,9 +457,10 @@ export function VideoPlayerView({
             <button
               className="ghost-toolbar-btn player-back-btn"
               onClick={onBack}
-              title="Back (minimizes to Mini-Player)"
+              title="Back (Esc) — keeps playing in mini-player"
+              aria-label="Back to previous page"
             >
-              <ArrowLeft size={15} />
+              <ArrowLeft size={16} />
               <span>Back</span>
             </button>
           </div>
@@ -459,13 +468,23 @@ export function VideoPlayerView({
           <div className="player-topbar-right">
             {streamSet?.hasPremiumQuality && (
               <span className="premium-badge">
-                <Crown size={11} />
+                <Crown size={12} />
                 1080p Premium
               </span>
             )}
-            {loading && <span className="muted-text">Syncing details…</span>}
-            {error && <span className="muted-text">{error}</span>}
+            {loading && <span className="muted-text">Loading details…</span>}
           </div>
+        </div>
+      )}
+
+      {!isMini && error && (
+        <div className="feed-banner feed-banner-error feed-banner-row" role="alert">
+          <span>Couldn&apos;t load full video details: {error}</span>
+          {onRetry && (
+            <button type="button" className="ghost-toolbar-btn" onClick={onRetry}>
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -585,6 +604,9 @@ export function VideoPlayerView({
                 {onRate && (
                   <>
                     <button
+                      type="button"
+                      aria-label="Like video"
+                      aria-pressed={rating === "LIKE"}
                       className={`chip-button ${rating === "LIKE" ? "chip-active" : ""}`}
                       onClick={() => {
                         const next = rating === "LIKE" ? "INDIFFERENT" : "LIKE";
@@ -592,9 +614,12 @@ export function VideoPlayerView({
                         onRate(next);
                       }}
                     >
-                      <ThumbsUp size={14} />
+                      <ThumbsUp size={15} />
                     </button>
                     <button
+                      type="button"
+                      aria-label="Dislike video"
+                      aria-pressed={rating === "DISLIKE"}
                       className={`chip-button ${rating === "DISLIKE" ? "chip-active" : ""}`}
                       onClick={() => {
                         const next = rating === "DISLIKE" ? "INDIFFERENT" : "DISLIKE";
@@ -602,34 +627,40 @@ export function VideoPlayerView({
                         onRate(next);
                       }}
                     >
-                      <ThumbsDown size={14} />
+                      <ThumbsDown size={15} />
                     </button>
                   </>
                 )}
 
                 {onToggleComments && (
                   <button
+                    type="button"
+                    aria-pressed={Boolean(commentsOpen)}
                     className={`chip-button ${commentsOpen ? "chip-active" : ""}`}
                     onClick={onToggleComments}
                   >
-                    <MessageSquare size={14} />
+                    <MessageSquare size={15} />
                     <span>Comments</span>
                   </button>
                 )}
 
                 {onToggleWantToWatch && (
                   <button
+                    type="button"
+                    aria-pressed={isWantToWatch}
                     className={`chip-button ${isWantToWatch ? "chip-active" : ""}`}
                     onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
                     title={isWantToWatch ? "Remove from Want to Watch" : "Tag as Want to Watch"}
                   >
-                    <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
+                    <Bookmark size={15} fill={isWantToWatch ? "currentColor" : "none"} />
                     <span>{isWantToWatch ? "Saved" : "Want to Watch"}</span>
                   </button>
                 )}
 
                 {onReportAi && (
                   <button
+                    type="button"
+                    aria-pressed={Boolean(video.isAiGenerated)}
                     className={`chip-button ${video.isAiGenerated ? "chip-ai-flagged" : ""}`}
                     onClick={() => onReportAi(video, video.isAiGenerated ? -1 : 1)}
                     title={
@@ -638,24 +669,26 @@ export function VideoPlayerView({
                         : "Self-report this video as AI-generated"
                     }
                   >
-                    {video.isAiGenerated ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+                    {video.isAiGenerated ? <ShieldCheck size={15} /> : <ShieldAlert size={15} />}
                     <span>{video.isAiGenerated ? "Not AI" : "Report AI"}</span>
                   </button>
                 )}
 
                 {onMuteTopic && (
                   <button
+                    type="button"
                     className="chip-button"
                     onClick={() => onMuteTopic(video)}
                     title="Don't recommend videos about this topic"
                   >
-                    <Ban size={14} />
+                    <Ban size={15} />
                     <span>Don&apos;t Recommend</span>
                   </button>
                 )}
 
                 {onFlagChannelAi && channelId && (
                   <button
+                    type="button"
                     className="chip-button"
                     onClick={() => onFlagChannelAi(channelId, author, true)}
                     title="Flag this entire channel as AI-generated so all its videos are hidden"
@@ -665,33 +698,38 @@ export function VideoPlayerView({
                 )}
 
                 <button
+                  type="button"
+                  aria-pressed={theaterMode}
                   className="chip-button hide-on-mobile"
                   onClick={() => setTheaterMode((v) => !v)}
                   title="Theater mode (T)"
                 >
-                  {theaterMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  {theaterMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                   <span>Theater</span>
                 </button>
 
                 <button
+                  type="button"
+                  aria-label="Keyboard shortcuts"
+                  aria-pressed={showShortcuts}
                   className={`chip-button hide-on-mobile ${showShortcuts ? "chip-active" : ""}`}
                   onClick={() => setShowShortcuts((v) => !v)}
                   title="Keyboard shortcuts (?)"
                 >
-                  <Keyboard size={14} />
+                  <Keyboard size={15} />
                 </button>
               </ScrollableBar>
             </div>
 
             {showShortcuts && (
               <div className="shortcuts-strip mono">
+                <span><kbd>Space</kbd>/<kbd>K</kbd> Play/Pause</span>
+                <span><kbd>Esc</kbd> Back / Mini-Player</span>
+                <span><kbd>/</kbd> Search</span>
                 <span><kbd>I</kbd>/<kbd>P</kbd> Mini-Player</span>
                 <span><kbd>T</kbd> Theater</span>
                 <span><kbd>F</kbd> Fullscreen</span>
                 <span><kbd>⌘K</kbd> Command Palette</span>
-                <span><kbd>Space</kbd>/<kbd>K</kbd> Play/Pause</span>
-                <span><kbd>J</kbd>/<kbd>L</kbd> -/+10s</span>
-                <span><kbd>M</kbd> Mute</span>
                 <span><kbd>?</kbd> Toggle Shortcuts</span>
               </div>
             )}

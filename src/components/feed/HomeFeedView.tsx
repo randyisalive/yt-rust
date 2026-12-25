@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
-import { Filter, RefreshCw, ShieldBan, Sparkles, Users, X, Zap } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Filter, ShieldBan, Sparkles, Users, X, Zap } from "lucide-react";
 import { filterOutAiVideos } from "../../lib/aiFilter";
 import { filterOutMutedTopics } from "../../lib/topicFilter";
+import { readScroll, saveScroll } from "../../lib/scrollMemory";
+import { useSessionState } from "../../lib/useSessionState";
 import type {
   Channel,
   FeedResponse,
@@ -10,7 +12,11 @@ import type {
   WatchedFilter,
 } from "../../types/app";
 import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
+import { RefreshButton } from "../ui/RefreshButton";
 import { ScrollableBar } from "../ui/ScrollableBar";
+import { StateCard } from "../ui/StateCard";
+import { VideoGridSkeleton } from "../ui/VideoGridSkeleton";
+import { WatchStatusSelect } from "../ui/WatchStatusSelect";
 import { VideoCard } from "./VideoCard";
 
 interface HomeFeedViewProps {
@@ -91,10 +97,27 @@ export function HomeFeedView({
   wantToWatchIds,
   onToggleWantToWatch,
 }: HomeFeedViewProps) {
-  const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
-  const [hideShorts, setHideShorts] = useState(hideShortsDefault);
-  const [liveOnly, setLiveOnly] = useState(false);
+  const [watchedFilter, setWatchedFilter] = useSessionState<WatchedFilter>("yt-rust:home-watched", "all");
+  const [hideShorts, setHideShorts] = useSessionState("yt-rust:home-hide-shorts", hideShortsDefault);
+  const [liveOnly, setLiveOnly] = useSessionState("yt-rust:home-live-only", false);
   const [channelQuery, setChannelQuery] = useState("");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const firstModeRender = useRef(true);
+
+  // Coming back from a video / channel: land exactly where the user left off.
+  useLayoutEffect(() => {
+    scrollRef.current?.scrollTo({ top: readScroll("home"), behavior: "instant" });
+  }, []);
+
+  // Switching feed mode starts a fresh list at the top.
+  useEffect(() => {
+    if (firstModeRender.current) {
+      firstModeRender.current = false;
+      return;
+    }
+    saveScroll("home", 0);
+    scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
+  }, [mode]);
 
   const activeFeed = mode === "for_you" ? homeFeed : mode === "subscriptions" ? subsFeed : null;
 
@@ -153,6 +176,7 @@ export function HomeFeedView({
         <ScrollableBar variant="paired-right" ariaLabel="Feed modes and filters">
           <button
             type="button"
+            aria-pressed={isAllChipActive}
             className={`chip-button ${isAllChipActive ? "chip-active" : ""}`}
             onClick={() => {
               onChangeMode("for_you");
@@ -165,6 +189,7 @@ export function HomeFeedView({
 
           <button
             type="button"
+            aria-pressed={mode === "subscriptions"}
             className={`chip-button ${mode === "subscriptions" ? "chip-active" : ""}`}
             onClick={() => onChangeMode("subscriptions")}
           >
@@ -173,31 +198,18 @@ export function HomeFeedView({
 
           <button
             type="button"
+            aria-pressed={mode === "selected_channels"}
             className={`chip-button ${mode === "selected_channels" ? "chip-active" : ""}`}
             onClick={() => onChangeMode("selected_channels")}
           >
             Selected{selectedChannelIds.length > 0 ? ` (${selectedChannelIds.length})` : ""}
           </button>
 
-          {(
-            [
-              ["unwatched", "Unwatched"],
-              ["continue_watching", "In Progress"],
-              ["watched", "Watched"],
-            ] as Array<[WatchedFilter, string]>
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`chip-button ${watchedFilter === id ? "chip-active" : ""}`}
-              onClick={() => setWatchedFilter((prev) => (prev === id ? "all" : id))}
-            >
-              {label}
-            </button>
-          ))}
+          <WatchStatusSelect value={watchedFilter} onChange={setWatchedFilter} />
 
           <button
             type="button"
+            aria-pressed={hideShorts}
             className={`chip-button ${hideShorts ? "chip-active" : ""}`}
             onClick={() => setHideShorts((v) => !v)}
           >
@@ -206,6 +218,7 @@ export function HomeFeedView({
 
           <button
             type="button"
+            aria-pressed={liveOnly}
             className={`chip-button ${liveOnly ? "chip-active" : ""}`}
             onClick={() => setLiveOnly((v) => !v)}
           >
@@ -214,25 +227,15 @@ export function HomeFeedView({
 
           <button
             type="button"
+            aria-pressed={hideAiVideos}
             className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
             onClick={onToggleHideAi}
             title="Hide videos flagged as AI-generated / altered or synthetic content"
           >
-            <ShieldBan size={13} />
+            <ShieldBan size={14} />
             <span>
               {hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}
             </span>
-          </button>
-
-          <button
-            type="button"
-            className="chip-button chip-refresh"
-            onClick={onRefresh}
-            disabled={isBusy}
-            title="Refresh feed"
-          >
-            <RefreshCw size={12} className={isBusy ? "spin" : ""} />
-            <span>{isBusy ? "Refreshing..." : "Refresh"}</span>
           </button>
 
           {statsForNerds && activeFeed && (
@@ -240,7 +243,7 @@ export function HomeFeedView({
               className={`source-pill source-${activeFeed.source}`}
               title="Feed source and Rust read latency (Stats for nerds)"
             >
-              <Zap size={11} />
+              <Zap size={12} />
               <span>
                 {SOURCE_LABELS[activeFeed.source] ?? activeFeed.source} ·{" "}
                 {activeFeed.latencyMs.toFixed(1)} ms
@@ -249,6 +252,9 @@ export function HomeFeedView({
             </span>
           )}
         </ScrollableBar>
+        <div className="home-chips-trailing">
+          <RefreshButton onClick={onRefresh} busy={isBusy} label="Refresh feed" />
+        </div>
       </div>
 
       {/* Row 2: Pinned 68px Channel Avatar Row (red dot under channels with new/live videos) */}
@@ -307,7 +313,11 @@ export function HomeFeedView({
       )}
 
       {/* Independently scrolling Video Grid region */}
-      <div className="home-feed-scroll">
+      <div
+        className="home-feed-scroll"
+        ref={scrollRef}
+        onScroll={(e) => saveScroll("home", e.currentTarget.scrollTop)}
+      >
         <div className="home-feed-inner">
           {mode === "selected_channels" && isAuthenticated && (
             <div className="channel-selector-compact">
@@ -338,66 +348,66 @@ export function HomeFeedView({
             </div>
           )}
 
-          {error && <div className="feed-banner feed-banner-error">{error}</div>}
-
-          {!isAuthenticated && rawVideos.length === 0 && !isBusy && (
-            <div className="empty-state-card">
-              <Sparkles size={22} className="empty-state-icon" />
-              <h2>Sign in to load your personalized YouTube feeds</h2>
-              <p className="muted-text">
-                Switch freely between For You recommendations, chronological Subscriptions, or your
-                own hand-picked Selected Subscriptions feed.
-              </p>
-              <div className="empty-state-actions">
-                <button className="primary-btn" onClick={onSignIn}>
-                  Continue with Google
-                </button>
-                {developerMode && (
-                  <button className="ghost-toolbar-btn" onClick={onOpenSystem}>
-                    View Roadmap &amp; Diagnostics
-                  </button>
-                )}
-              </div>
+          {error && rawVideos.length > 0 && (
+            <div className="feed-banner feed-banner-error feed-banner-row" role="alert">
+              <span>Couldn&apos;t refresh feed: {error}</span>
+              <button type="button" className="ghost-toolbar-btn" onClick={onRefresh}>
+                Retry
+              </button>
             </div>
           )}
 
-          {isAuthenticated &&
+          {error && rawVideos.length === 0 && !isBusy && (
+            <StateCard
+              tone="error"
+              title="Couldn't load your feed"
+              message={error}
+              actions={[{ label: "Retry", onClick: onRefresh }]}
+            />
+          )}
+
+          {!error && !isAuthenticated && rawVideos.length === 0 && !isBusy && (
+            <StateCard
+              icon={<Sparkles size={22} className="empty-state-icon" />}
+              title="Sign in to load your personalized YouTube feeds"
+              message="Switch freely between For You recommendations, chronological Subscriptions, or your own hand-picked Selected Subscriptions feed."
+              actions={[
+                { label: "Continue with Google", onClick: onSignIn },
+                ...(developerMode
+                  ? [{ label: "View Roadmap & Diagnostics", onClick: onOpenSystem, variant: "ghost" as const }]
+                  : []),
+              ]}
+            />
+          )}
+
+          {!error &&
+            isAuthenticated &&
             mode === "selected_channels" &&
             selectedChannelIds.length === 0 &&
             !isBusy && (
-              <div className="empty-state-card">
-                <Users size={22} className="empty-state-icon" />
-                <h2>Pick your favorite channels above</h2>
-                <p className="muted-text">
-                  Tap one or more subscribed channel avatars above to curate a distraction-free
-                  homepage of only their uploads.
-                </p>
-              </div>
+              <StateCard
+                icon={<Users size={22} className="empty-state-icon" />}
+                title="Pick your favorite channels above"
+                message="Tap one or more subscribed channel avatars above to curate a distraction-free homepage of only their uploads."
+              />
             )}
 
-          {isBusy && rawVideos.length === 0 && (
-            <div className="video-grid" aria-busy="true">
-              {Array.from({ length: 16 }).map((_, idx) => (
-                <div key={idx} className="video-skeleton">
-                  <div className="skeleton-thumb" />
-                </div>
-              ))}
-            </div>
-          )}
+          {isBusy && rawVideos.length === 0 && <VideoGridSkeleton count={16} />}
 
           {rawVideos.length > 0 && filteredVideos.length === 0 && !isBusy && (
-            <div className="empty-state-card">
-              <h2>No videos match the active filter</h2>
-              <button
-                className="ghost-toolbar-btn"
-                onClick={() => {
-                  setWatchedFilter("all");
-                  setLiveOnly(false);
-                }}
-              >
-                Reset filters
-              </button>
-            </div>
+            <StateCard
+              title="No videos match the active filter"
+              message="Try changing the watch status, turning off Live, or showing AI-flagged videos."
+              actions={[
+                {
+                  label: "Reset filters",
+                  onClick: () => {
+                    setWatchedFilter("all");
+                    setLiveOnly(false);
+                  },
+                },
+              ]}
+            />
           )}
 
           {filteredVideos.length > 0 && (

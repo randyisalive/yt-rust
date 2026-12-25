@@ -1,20 +1,27 @@
 import { useMemo, useState } from "react";
-import { LayoutGrid, List, RefreshCw, ShieldBan } from "lucide-react";
+import { ShieldBan } from "lucide-react";
 import { filterOutAiVideos } from "../../lib/aiFilter";
 import { filterOutMutedTopics } from "../../lib/topicFilter";
 import type { FeedResponse, VideoSummary, WatchedFilter } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 import { InfiniteScrollSentinel } from "../ui/InfiniteScrollSentinel";
+import { RefreshButton } from "../ui/RefreshButton";
 import { ScrollableBar } from "../ui/ScrollableBar";
+import { StateCard } from "../ui/StateCard";
+import { VideoGridSkeleton } from "../ui/VideoGridSkeleton";
+import { WatchStatusSelect } from "../ui/WatchStatusSelect";
 
 interface SubscriptionsViewProps {
   feed: FeedResponse | null;
   loading: boolean;
   loadingMore: boolean;
+  error: string | null;
+  isAuthenticated: boolean;
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
   onToggleHideAi: () => void;
   onRefresh: () => void;
+  onSignIn: () => void;
   onLoadMore: () => void;
   onSelectVideo: (video: VideoSummary) => void;
   onOpenChannel: (channelId: string) => void;
@@ -31,10 +38,13 @@ export function SubscriptionsView({
   feed,
   loading,
   loadingMore,
+  error,
+  isAuthenticated,
   hideAiVideos,
   strictAiKeywords,
   onToggleHideAi,
   onRefresh,
+  onSignIn,
   onLoadMore,
   onSelectVideo,
   onOpenChannel,
@@ -46,7 +56,6 @@ export function SubscriptionsView({
   onToggleWantToWatch,
   hoverPreviewEnabled,
 }: SubscriptionsViewProps) {
-  const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [hideShorts, setHideShorts] = useState(true);
   const [liveOnly, setLiveOnly] = useState(false);
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
@@ -79,58 +88,41 @@ export function SubscriptionsView({
     return { visible: afterTopics.visible, hiddenCount: afterAi.hiddenCount };
   }, [feed?.videos, hideShorts, liveOnly, watchedFilter, search, hideAiVideos, strictAiKeywords, mutedTopics]);
 
+  const hasVideos = (feed?.videos.length ?? 0) > 0;
+  const filtersActive = watchedFilter !== "all" || liveOnly || search.trim().length > 0;
+
+  const resetFilters = () => {
+    setWatchedFilter("all");
+    setLiveOnly(false);
+    setSearch("");
+  };
+
   return (
     <div className="feed-container">
       <div className="feed-toolbar">
         <div className="feed-toolbar-left">
           <h1>Subscriptions</h1>
-          <span className="pill-muted">{filtered.length} videos</span>
+          {hasVideos && <span className="pill-muted">{filtered.length} videos</span>}
         </div>
 
         <div className="feed-toolbar-right">
           <input
             className="filter-input"
-            placeholder="Filter recent uploads..."
+            type="search"
+            placeholder="Filter recent uploads…"
+            aria-label="Filter recent uploads"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          <button
-            className="icon-button"
-            onClick={() => setLayout((l) => (l === "grid" ? "list" : "grid"))}
-            title="Toggle grid/list"
-          >
-            {layout === "grid" ? <List size={17} /> : <LayoutGrid size={17} />}
-          </button>
-          <button className="primary-btn compact-btn" onClick={onRefresh} disabled={loading}>
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-            <span>Refresh</span>
-          </button>
+          <RefreshButton onClick={onRefresh} busy={loading} label="Refresh subscriptions" />
         </div>
       </div>
 
       <ScrollableBar ariaLabel="Subscriptions filters">
-        {(
-          [
-            ["all", "All"],
-            ["unwatched", "Unwatched"],
-            ["continue_watching", "Continue Watching"],
-            ["watched", "Watched"],
-          ] as Array<[WatchedFilter, string]>
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className={`chip-button ${watchedFilter === id ? "chip-active" : ""}`}
-            onClick={() => setWatchedFilter(id)}
-          >
-            {label}
-          </button>
-        ))}
-
-        <span className="bar-divider" aria-hidden="true" />
-
+        <WatchStatusSelect value={watchedFilter} onChange={setWatchedFilter} />
         <button
           type="button"
+          aria-pressed={hideShorts}
           className={`chip-button ${hideShorts ? "chip-active" : ""}`}
           onClick={() => setHideShorts((v) => !v)}
         >
@@ -138,6 +130,7 @@ export function SubscriptionsView({
         </button>
         <button
           type="button"
+          aria-pressed={liveOnly}
           className={`chip-button ${liveOnly ? "chip-active" : ""}`}
           onClick={() => setLiveOnly((v) => !v)}
         >
@@ -145,26 +138,60 @@ export function SubscriptionsView({
         </button>
         <button
           type="button"
+          aria-pressed={hideAiVideos}
           className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
           onClick={onToggleHideAi}
+          title="Hide videos flagged as AI-generated"
         >
-          <ShieldBan size={13} />
+          <ShieldBan size={14} />
           <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
         </button>
       </ScrollableBar>
 
-      {filtered.length === 0 ? (
-        <div className="empty-state-card">
-          <h2>{loading ? "Loading subscriptions..." : "No subscription videos match filters"}</h2>
-        </div>
+      {error && !hasVideos ? (
+        <StateCard
+          tone="error"
+          title="Couldn't load your subscriptions"
+          message={error}
+          actions={[{ label: "Retry", onClick: onRefresh }]}
+        />
+      ) : loading && !hasVideos ? (
+        <VideoGridSkeleton count={12} />
+      ) : !hasVideos && !isAuthenticated ? (
+        <StateCard
+          title="Sign in to see your subscriptions"
+          message="New uploads from the channels you follow show up here."
+          actions={[{ label: "Sign in", onClick: onSignIn }]}
+        />
+      ) : filtered.length === 0 ? (
+        <StateCard
+          title={hasVideos ? "No videos match your filters" : "No recent uploads yet"}
+          message={
+            hasVideos
+              ? "Try loosening a filter or clearing the search."
+              : "Check back later, or refresh to look for new uploads."
+          }
+          actions={
+            hasVideos && filtersActive
+              ? [{ label: "Clear filters", onClick: resetFilters }]
+              : [{ label: "Refresh", onClick: onRefresh }]
+          }
+        />
       ) : (
         <>
-          <div className={layout === "grid" ? "video-grid" : "video-list"}>
+          {error && (
+            <div className="feed-banner feed-banner-error feed-banner-row">
+              <span>Couldn't refresh: {error}</span>
+              <button type="button" className="ghost-toolbar-btn" onClick={onRefresh}>
+                Retry
+              </button>
+            </div>
+          )}
+          <div className="video-grid">
             {filtered.map((video) => (
               <VideoCard
                 key={video.id}
                 video={video}
-                layout={layout}
                 onSelect={onSelectVideo}
                 onOpenChannel={onOpenChannel}
                 onToggleWatched={onToggleWatched}

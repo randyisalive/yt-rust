@@ -11,6 +11,7 @@ import {
   FileText,
   History,
   Home,
+  Info,
   Library,
   PieChart,
   Play,
@@ -21,6 +22,7 @@ import {
 import type { AppInfo, Channel, NavSection } from "../../types/app";
 
 interface SidebarProps {
+  collapseLocked?: boolean;
   activeSection: NavSection;
   activeLibraryTab?: string;
   activeChannelId?: string | null;
@@ -63,6 +65,7 @@ const INITIAL_VISIBLE_CHANNELS = 8;
 const CHANNELS_BATCH_SIZE = 30;
 
 export function Sidebar({
+  collapseLocked = false,
   activeSection,
   activeLibraryTab,
   activeChannelId,
@@ -154,6 +157,7 @@ export function Sidebar({
     const links: Array<{
       key: string;
       label: string;
+      icon: typeof Home;
       isActive: boolean;
       onClick: () => void;
     }> = [];
@@ -162,6 +166,7 @@ export function Sidebar({
       links.push({
         key: "user_stats",
         label: "User Stats",
+        icon: BarChart3,
         isActive: activeSection === "user_stats",
         onClick: () => onSelectSection("user_stats"),
       });
@@ -170,6 +175,7 @@ export function Sidebar({
     links.push({
       key: "settings",
       label: "Settings",
+      icon: Settings,
       isActive: activeSection === "settings",
       onClick: () => onSelectSection("settings"),
     });
@@ -180,6 +186,7 @@ export function Sidebar({
           links.push({
             key: dev.id,
             label: dev.label,
+            icon: dev.icon,
             isActive: activeSection === dev.id,
             onClick: () => onSelectSection(dev.id),
           });
@@ -190,6 +197,7 @@ export function Sidebar({
     links.push({
       key: "about",
       label: appInfo ? `About · v${appInfo.version}` : "About · v0.8.12",
+      icon: Info,
       isActive: false,
       onClick: onOpenAbout,
     });
@@ -263,6 +271,7 @@ export function Sidebar({
         <button
           type="button"
           className="sidebar-edge-toggle desktop-only-btn"
+          hidden={collapseLocked}
           onClick={onToggleCollapse}
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
@@ -300,6 +309,7 @@ export function Sidebar({
               <button
                 key={key}
                 type="button"
+                aria-current={isActive ? "page" : undefined}
                 className={`nav-item ${isActive ? "nav-item-active" : ""}`}
                 onClick={() => {
                   onClick();
@@ -319,7 +329,7 @@ export function Sidebar({
             ))}
           </nav>
 
-          {showLabels && (
+          {showLabels ? (
             <div className="sidebar-more-section">
               <div className="sidebar-more-heading">More</div>
               <div className="sidebar-more-links">
@@ -327,6 +337,7 @@ export function Sidebar({
                   <button
                     key={link.key}
                     type="button"
+                    aria-current={link.isActive ? "page" : undefined}
                     className={`sidebar-more-link ${link.isActive ? "sidebar-more-link-active" : ""}`}
                     onClick={() => {
                       link.onClick();
@@ -338,6 +349,28 @@ export function Sidebar({
                 ))}
               </div>
             </div>
+          ) : (
+            <nav className="sidebar-nav sidebar-more-icons" aria-label="More navigation">
+              <div className="sidebar-collapsed-divider" aria-hidden="true" />
+              {moreLinks.map(({ key, label, icon: Icon, isActive, onClick }) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-current={isActive ? "page" : undefined}
+                  aria-label={label}
+                  title={label}
+                  className={`nav-item ${isActive ? "nav-item-active" : ""}`}
+                  onClick={() => {
+                    onClick();
+                    onCloseMobile();
+                  }}
+                >
+                  <span className="nav-icon-wrap" aria-hidden="true">
+                    <Icon size={18} strokeWidth={isActive ? 2.2 : 1.7} />
+                  </span>
+                </button>
+              ))}
+            </nav>
           )}
 
           {/* Mobile drawer keeps full searchable/infinite-scroll subscriptions list */}
