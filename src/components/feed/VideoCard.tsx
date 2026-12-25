@@ -1,11 +1,22 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { Ban, Bookmark, Check, Eye, EyeOff, Radio, ShieldAlert, Trash2 } from "lucide-react";
+import {
+  Ban,
+  Bookmark,
+  Check,
+  Eye,
+  EyeOff,
+  MoreVertical,
+  Radio,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import {
   canHoverPreview,
   setActiveHoverPreview,
   subscribeHoverPreview,
 } from "../../lib/hoverPreview";
-import { getPreviewStreamUrl, isTauriRuntime, prefetchVideo } from "../../lib/ipc";
+import { getPreviewStreamUrl, prefetchVideo } from "../../lib/ipc";
 import type { VideoSummary } from "../../types/app";
 
 interface VideoCardProps {
@@ -39,11 +50,16 @@ export const VideoCard = memo(function VideoCard({
   const previewTimerRef = useRef<number | null>(null);
   const hoverTokenRef = useRef(0);
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const [previewReady, setPreviewReady] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const metaParts = [video.viewCountText, video.publishedText].filter(Boolean);
   const isWatched = video.percentWatched >= 85;
+  const hasActions = Boolean(
+    onToggleWantToWatch || onMuteTopic || onToggleWatched || onReportAi || onRemove,
+  );
 
   // Global single-slot coordinator: only one preview ever plays at once,
   // and scrolling immediately clears it for 120fps scrolling.
@@ -56,6 +72,25 @@ export const VideoCard = memo(function VideoCard({
       }
     });
   }, [video.id]);
+
+  // Close the labeled action menu on outside click or Escape.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
 
   // Clean up timers on unmount.
   useEffect(() => {
@@ -87,15 +122,14 @@ export const VideoCard = memo(function VideoCard({
   };
 
   const handleMouseEnter = () => {
+    if (menuOpen) return;
     const token = ++hoverTokenRef.current;
 
-    // 1. Hover-to-Prefetch: pre-resolve player metadata after 160ms hover.
     prefetchTimerRef.current = window.setTimeout(() => {
       void prefetchVideo(video.id);
     }, 160);
 
-    // 2. Spotless Control-Free Hover Video Preview: native muted <video> served from Rust proxy.
-    if (hoverPreviewEnabled && canHoverPreview() && isTauriRuntime()) {
+    if (hoverPreviewEnabled && canHoverPreview()) {
       previewTimerRef.current = window.setTimeout(() => {
         void getPreviewStreamUrl(video.id).then((url) => {
           if (!url || hoverTokenRef.current !== token) return;
@@ -109,8 +143,12 @@ export const VideoCard = memo(function VideoCard({
 
   return (
     <article
-      className={`video-card ${layout === "list" ? "video-card-list" : ""}`}
+      className={`video-card ${layout === "list" ? "video-card-list" : ""} ${menuOpen ? "video-card-menu-open" : ""}`}
       onClick={() => {
+        if (menuOpen) {
+          setMenuOpen(false);
+          return;
+        }
         stopPreview();
         onSelect?.(video);
       }}
@@ -245,53 +283,111 @@ export const VideoCard = memo(function VideoCard({
           {metaParts.length > 0 && <div className="video-meta">{metaParts.join(" • ")}</div>}
         </div>
 
-        <div className="video-card-actions" onClick={(e) => e.stopPropagation()}>
-          {onToggleWantToWatch && (
+        {hasActions && (
+          <div
+            ref={menuWrapRef}
+            className="video-menu-wrap"
+            onClick={(e) => e.stopPropagation()}
+          >
             <button
-              className={`icon-button-xs ${isWantToWatch ? "text-saved" : ""}`}
-              title={isWantToWatch ? "Remove from Want to Watch" : "Tag as Want to Watch"}
-              onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
+              type="button"
+              className={`video-menu-trigger ${menuOpen ? "video-menu-trigger-open" : ""}`}
+              aria-label="More actions"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title="More actions"
+              onClick={() => {
+                stopPreview();
+                setMenuOpen((v) => !v);
+              }}
             >
-              <Bookmark size={13} fill={isWantToWatch ? "currentColor" : "none"} />
+              <MoreVertical size={16} />
             </button>
-          )}
-          {onMuteTopic && (
-            <button
-              className="icon-button-xs"
-              title="Don't recommend this video topic"
-              onClick={() => onMuteTopic(video)}
-            >
-              <Ban size={13} />
-            </button>
-          )}
-          {onToggleWatched && (
-            <button
-              className="icon-button-xs"
-              title={isWatched ? "Mark as unwatched" : "Mark as watched"}
-              onClick={() => onToggleWatched(video, !isWatched)}
-            >
-              {isWatched ? <EyeOff size={13} /> : <Eye size={13} />}
-            </button>
-          )}
-          {onReportAi && (
-            <button
-              className={`icon-button-xs ${video.isAiGenerated ? "text-amber" : ""}`}
-              title={video.isAiGenerated ? "Mark as Not AI" : "Report as AI-generated"}
-              onClick={() => onReportAi(video, video.isAiGenerated ? -1 : 1)}
-            >
-              <ShieldAlert size={13} />
-            </button>
-          )}
-          {onRemove && (
-            <button
-              className="icon-button-xs"
-              title="Remove from history"
-              onClick={() => onRemove(video)}
-            >
-              <Trash2 size={13} />
-            </button>
-          )}
-        </div>
+
+            {menuOpen && (
+              <div className="video-action-menu" role="menu">
+                {onToggleWantToWatch && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`video-action-item ${isWantToWatch ? "text-saved" : ""}`}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onToggleWantToWatch(video, !isWantToWatch);
+                    }}
+                  >
+                    <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
+                    <span>
+                      {isWantToWatch ? "Remove from Want to Watch" : "Save to Want to Watch"}
+                    </span>
+                  </button>
+                )}
+
+                {onToggleWatched && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="video-action-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onToggleWatched(video, !isWatched);
+                    }}
+                  >
+                    {isWatched ? <EyeOff size={14} /> : <Eye size={14} />}
+                    <span>{isWatched ? "Mark as unwatched" : "Mark as watched"}</span>
+                  </button>
+                )}
+
+                {onMuteTopic && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="video-action-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onMuteTopic(video);
+                    }}
+                  >
+                    <Ban size={14} />
+                    <span>Don&apos;t recommend this topic</span>
+                  </button>
+                )}
+
+                {onReportAi && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`video-action-item ${video.isAiGenerated ? "text-green" : "text-amber"}`}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onReportAi(video, video.isAiGenerated ? -1 : 1);
+                    }}
+                  >
+                    {video.isAiGenerated ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+                    <span>
+                      {video.isAiGenerated ? "Mark as Not AI" : "Report as AI-generated"}
+                    </span>
+                  </button>
+                )}
+
+                {onRemove && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="video-action-item video-action-danger"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onRemove(video);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    <span>Remove from history</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </article>
   );

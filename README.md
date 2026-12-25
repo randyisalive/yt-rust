@@ -30,6 +30,24 @@ cargo clippy --workspace --all-targets
 
 > On macOS with Homebrew `rustup`, add `/opt/homebrew/opt/rustup/bin` to your `PATH` before running `cargo` or `npm run tauri dev`.
 
+## Docker Compose Deployment (Self-Hosted Server)
+
+Deploy `yt-rust` as a lightweight headless Rust + React web server (`crates/yt-server`) with built-in bandwidth monitoring and multi-account support:
+
+```bash
+# Build and start on http://localhost:3000 (override with YT_PORT=8080)
+docker compose up -d --build
+
+# Check health & live bandwidth / resource logs
+curl http://localhost:3000/api/health
+tail -f logs/bandwidth.log logs/resources.log
+```
+
+- Data (SQLite WAL DB, thumbnail cache, `0600` multi-account `sessions.json`) persists in the `yt_rust_data` Docker volume (`/data`).
+- Logs (`yt-rust-server.log`, `bandwidth.log`, `resources.log`) are mounted to `./logs`.
+- In browser/server mode, click **Sign in** (or **Add another account** in the TopBar account switcher) to import a YouTube `Cookie` header from your browser DevTools.
+- Open **User & Server Stats** to view live throughput, session/today/all-time egress & upstream RX, category breakdown, and the 24-hour bandwidth chart.
+
 ## Versioning
 
 Bump all manifests (`Cargo.toml`, `src-tauri/tauri.conf.json`, `package.json`) and create an annotated Git tag:

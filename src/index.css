@@ -3576,6 +3576,361 @@ body,
   border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+/* =========================================================================
+   v0.8.12 Labeled Card Action Menu, Account Switcher, Cookie Modal & Bandwidth
+   ========================================================================= */
+.video-card-menu-open {
+  position: relative;
+  z-index: 35;
+}
+
+.video-menu-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.video-menu-trigger {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.video-card:hover .video-menu-trigger,
+.video-card:focus-within .video-menu-trigger,
+.video-menu-trigger-open {
+  opacity: 1;
+}
+
+.video-menu-trigger:hover,
+.video-menu-trigger-open {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.video-action-menu {
+  position: absolute;
+  top: 32px;
+  right: 0;
+  min-width: 224px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid #353535;
+  background: #1a1a1a;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.video-action-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 110ms ease;
+}
+
+.video-action-item:hover {
+  background: var(--bg-hover);
+}
+
+.video-action-danger {
+  color: #ff6b81;
+}
+
+.video-action-danger:hover {
+  background: rgba(255, 0, 51, 0.14);
+}
+
+/* Multi-Account Switcher Dropdown */
+.account-switcher-wrap {
+  position: relative;
+}
+
+.account-pill-btn {
+  cursor: pointer;
+  padding-right: 10px;
+  color: var(--text);
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.account-pill-btn:hover {
+  background: var(--bg-hover);
+  border-color: #3f3f3f;
+}
+
+.account-count-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+
+.account-chevron {
+  color: var(--text-muted);
+}
+
+.account-dropdown {
+  position: absolute;
+  top: 42px;
+  right: 0;
+  width: 276px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid #353535;
+  background: #181818;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.8);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-dropdown-header {
+  padding: 6px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.account-dropdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.account-dropdown-item {
+  display: flex;
+  align-items: center;
+  border-radius: 9px;
+  padding-right: 4px;
+}
+
+.account-dropdown-item:hover,
+.account-dropdown-item-active {
+  background: var(--bg-hover);
+}
+
+.account-dropdown-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.account-dropdown-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.account-dropdown-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-premium-inline {
+  color: #ff6b81;
+  flex-shrink: 0;
+}
+
+.account-dropdown-handle {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-dropdown-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 5px 4px;
+}
+
+/* Cookie Import Modal (Docker / Web Mode) */
+.cookie-import-badge {
+  background: rgba(96, 165, 250, 0.14);
+  color: #60a5fa;
+}
+
+.cookie-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.cookie-textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.cookie-textarea:focus {
+  border-color: #60a5fa;
+}
+
+/* Bandwidth Monitoring Dashboard */
+.bw-mini-card {
+  background: var(--bg);
+}
+
+.bw-breakdown {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bw-breakdown-bar {
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  display: flex;
+}
+
+.bw-seg {
+  display: block;
+  height: 100%;
+}
+
+.bw-seg-media {
+  background: #ff0033;
+}
+
+.bw-seg-api {
+  background: #3b82f6;
+}
+
+.bw-seg-embed {
+  background: #a855f7;
+}
+
+.bw-seg-static {
+  background: #22c55e;
+}
+
+.bw-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.bw-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bw-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.bw-chart-24h {
+  margin-top: 16px;
+  height: 110px;
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 4px;
+  align-items: end;
+}
+
+.bw-hour-col {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  position: relative;
+}
+
+.bw-hour-bar-wrap {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+
+.bw-hour-bar {
+  width: 100%;
+  border-radius: 3px 3px 1px 1px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.bw-hour-bar-active {
+  background: linear-gradient(180deg, #3b82f6, #1d4ed8);
+}
+
+.bw-hour-label {
+  font-size: 9px;
+  color: var(--text-muted);
+  position: absolute;
+  bottom: -14px;
+  white-space: nowrap;
+}
+
+.bandwidth-section .resource-log-path {
+  margin-top: 22px;
+}
+
 /* Ensure native window dragging works cleanly on empty header regions */
 [data-tauri-drag-region] {
   -webkit-app-region: drag;

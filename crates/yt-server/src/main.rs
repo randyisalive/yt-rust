@@ -1,0 +1,1540 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use tower_http::cors::CorsLayer;
+use tower_http::services::{ServeDir, ServeFile};
+use tracing::{info, warn};
+use tracing_subscriber::EnvFilter;
+use yt_core::player::proxy::{build_embed_html_for_origin, is_allowed_media_host, is_valid_video_id};
+use yt_core::{
+    Account, AppInfo, AuthClient, BandwidthCategory, BandwidthStats, BandwidthTracker, Database,
+    FeedKind, GoogleSession, InnerTubeClient, MemoryCache, MultiAccountSessionStore,
+    PlaybackStreamSet, PlayerResolver, SessionStore, StreamProxy, ThumbnailCache, VideoSummary,
+    WatchProgress, WatchtimeSyncClient,
+};
+
+#[derive(Clone)]
+struct ServerState {
+    db: Database,
+    cache: MemoryCache,
+    thumbnail_cache: ThumbnailCache,
+    auth_client: AuthClient,
+    innertube: InnerTubeClient,
+    player_resolver: PlayerResolver,
+    watchtime_sync: WatchtimeSyncClient,
+    stream_proxy: StreamProxy,
+    bandwidth: BandwidthTracker,
+    account_sessions: Arc<MultiAccountSessionStore>,
+    session_store: Arc<dyn SessionStore>,
+    data_dir: PathBuf,
+    log_dir: PathBuf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthState {
+    is_authenticated: bool,
+    account: Option<Account>,
+    accounts: Vec<Account>,
+    has_keychain_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FeedResponse {
+    videos: Vec<VideoSummary>,
+    continuation: Option<String>,
+    source: String,
+    is_stale: bool,
+    fetched_at: Option<i64>,
+    latency_ms: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceSnapshot {
+    timestamp: String,
+    app_version: String,
+    rss_mb: f64,
+    l1_feed_entries: u64,
+    l1_player_entries: u64,
+    l1_hits: u64,
+    l1_misses: u64,
+    l1_hit_rate_percent: f64,
+    proxy_cached_chunks: u64,
+    proxy_cached_mb: f64,
+    proxy_hits: u64,
+    proxy_misses: u64,
+    proxy_hit_rate_percent: f64,
+    proxy_prefetched_chunks: u64,
+    proxy_bytes_served_mb: f64,
+    estimated_saved_mb: f64,
+    thumbnail_cache_files: u64,
+    thumbnail_cache_mb: f64,
+    sqlite_db_mb: f64,
+    js_heap_mb: Option<f64>,
+    log_file_path: String,
+}
+
+fn read_process_rss_mb() -> f64 {
+    #[cfg(target_os = "linux")]
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<f64>() {
+                        return (kb / 1024.0 * 10.0).round() / 10.0;
+                    }
+                }
+            }
+        }
+    }
+    let pid = std::process::id().to_string();
+    if let Ok(out) = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+    {
+        if out.status.success() {
+            if let Ok(kb) = String::from_utf8_lossy(&out.stdout).trim().parse::<f64>() {
+                return (kb / 1024.0 * 10.0).round() / 10.0;
+            }
+        }
+    }
+    0.0
+}
+
+fn build_auth_state(state: &ServerState, error: Option<String>) -> AuthState {
+    let has_keychain_session = state
+        .session_store
+        .load()
+        .map(|o| o.is_some())
+        .unwrap_or(false);
+    let account = state.db.get_active_account().ok().flatten();
+    let accounts = state.db.list_accounts().unwrap_or_default();
+    AuthState {
+        is_authenticated: has_keychain_session && account.is_some(),
+        account,
+        accounts,
+        has_keychain_session,
+        error,
+    }
+}
+
+fn api_err(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(serde_json::json!({ "error": msg.into() }))).into_response()
+}
+
+fn categorize_path(path: &str) -> BandwidthCategory {
+    if path.starts_with("/api/") {
+        BandwidthCategory::Api
+    } else if path.starts_with("/stream/") {
+        BandwidthCategory::Media
+    } else if path.starts_with("/embed/") {
+        BandwidthCategory::Embed
+    } else {
+        BandwidthCategory::Static
+    }
+}
+
+async fn bandwidth_middleware(
+    State(state): State<ServerState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let category = categorize_path(req.uri().path());
+    let ingress_len = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    state.bandwidth.record_request();
+    state.bandwidth.record_ingress(ingress_len);
+
+    let resp = next.run(req).await;
+    let egress_hint = resp
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    if egress_hint > 0 {
+        state.bandwidth.record_egress(egress_hint, category);
+    }
+    resp
+}
+
+async fn append_resource_log(
+    state: &ServerState,
+    reason: &str,
+    js_heap_mb: Option<f64>,
+) -> ResourceSnapshot {
+    let cache = state.cache.stats().await;
+    let proxy = state.stream_proxy.stats();
+    let thumbs = state.thumbnail_cache.stats();
+    let db_bytes = state.db.health().map(|h| h.size_bytes).unwrap_or(0);
+    let rss_mb = read_process_rss_mb();
+
+    let saved_bytes = (cache.hits as f64) * 450_000.0 + (proxy.cache_hits as f64) * (1024.0 * 1024.0);
+    let estimated_saved_mb = ((saved_bytes / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let proxy_cached_mb = ((proxy.cached_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let proxy_bytes_served_mb =
+        ((proxy.bytes_served as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let thumb_mb = ((thumbs.total_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let db_mb = ((db_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let timestamp = chrono::Utc::now().to_rfc3339();
+    let log_path = state.log_dir.join("resources.log");
+
+    let snap = ResourceSnapshot {
+        timestamp: timestamp.clone(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        rss_mb,
+        l1_feed_entries: cache.feed_entries,
+        l1_player_entries: cache.player_entries,
+        l1_hits: cache.hits,
+        l1_misses: cache.misses,
+        l1_hit_rate_percent: (cache.hit_rate_percent * 10.0).round() / 10.0,
+        proxy_cached_chunks: proxy.cached_chunks,
+        proxy_cached_mb,
+        proxy_hits: proxy.cache_hits,
+        proxy_misses: proxy.cache_misses,
+        proxy_hit_rate_percent: (proxy.hit_rate_percent * 10.0).round() / 10.0,
+        proxy_prefetched_chunks: proxy.prefetched_chunks,
+        proxy_bytes_served_mb,
+        estimated_saved_mb,
+        thumbnail_cache_files: thumbs.file_count,
+        thumbnail_cache_mb: thumb_mb,
+        sqlite_db_mb: db_mb,
+        js_heap_mb: js_heap_mb.map(|h| (h * 10.0).round() / 10.0),
+        log_file_path: log_path.display().to_string(),
+    };
+
+    if std::fs::create_dir_all(&state.log_dir).is_ok() {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let heap_str = snap
+                .js_heap_mb
+                .map(|h| format!("{h:.1} MB"))
+                .unwrap_or_else(|| "n/a".to_string());
+            let _ = writeln!(
+                file,
+                "[{}] v{} ({}) | RSS: {:.1} MB | JS Heap: {} | L1 Cache: {:.1}% hit ({}h/{}m) | Proxy RAM: {:.2} MB | Disk Thumbs: {:.2} MB | SQLite WAL: {:.2} MB | Est. Network Saved: {:.2} MB",
+                snap.timestamp,
+                snap.app_version,
+                reason,
+                snap.rss_mb,
+                heap_str,
+                snap.l1_hit_rate_percent,
+                snap.l1_hits,
+                snap.l1_misses,
+                snap.proxy_cached_mb,
+                snap.thumbnail_cache_mb,
+                snap.sqlite_db_mb,
+                snap.estimated_saved_mb,
+            );
+        }
+    }
+
+    snap
+}
+
+#[tokio::main]
+async fn main() {
+    let host = std::env::var("YT_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+    let port: u16 = std::env::var("YT_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3000);
+    let data_dir = PathBuf::from(std::env::var("YT_DATA_DIR").unwrap_or_else(|_| "./data".to_string()));
+    let log_dir = PathBuf::from(std::env::var("YT_LOG_DIR").unwrap_or_else(|_| "./logs".to_string()));
+    let static_dir = PathBuf::from(std::env::var("YT_STATIC_DIR").unwrap_or_else(|_| "./dist".to_string()));
+
+    let _ = std::fs::create_dir_all(&data_dir);
+    let _ = std::fs::create_dir_all(&log_dir);
+
+    let file_appender = tracing_appender::rolling::daily(&log_dir, "yt-rust-server.log");
+    let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("yt_server=info,yt_core=info,warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(non_blocking)
+        .with_ansi(false)
+        .try_init();
+
+    let db = Database::open(data_dir.join("yt-rust.db")).expect("failed to open SQLite WAL db");
+    let _ = db.increment_counter("stat:app_launches");
+    let cache = MemoryCache::new();
+    let thumbnail_cache = ThumbnailCache::new(data_dir.join("thumbnails"), 200 * 1024 * 1024);
+    let bandwidth = BandwidthTracker::new();
+
+    let auth_client = AuthClient::new();
+    let shared_http = auth_client.inner_client().clone();
+    let innertube = InnerTubeClient::from_client(shared_http.clone()).with_bandwidth(bandwidth.clone());
+    let player_resolver = PlayerResolver::from_client(shared_http.clone());
+    let watchtime_sync = WatchtimeSyncClient::from_client(shared_http.clone());
+    let stream_proxy = StreamProxy::start_optimized_with_bandwidth(bandwidth.clone())
+        .await
+        .expect("failed to start internal stream proxy");
+
+    let account_sessions = Arc::new(MultiAccountSessionStore::open(
+        data_dir.join("sessions.json"),
+        Some(data_dir.join("session.json")),
+    ));
+    let session_store: Arc<dyn SessionStore> = account_sessions.clone();
+
+    let prewarm = innertube.clone();
+    tokio::spawn(async move {
+        prewarm.prewarm().await;
+    });
+
+    let state = ServerState {
+        db,
+        cache,
+        thumbnail_cache,
+        auth_client,
+        innertube,
+        player_resolver,
+        watchtime_sync,
+        stream_proxy,
+        bandwidth,
+        account_sessions,
+        session_store,
+        data_dir,
+        log_dir,
+    };
+
+    // Background telemetry flush every 30s + log append every 5 min.
+    let bg = state.clone();
+    tokio::spawn(async move {
+        let _ = append_resource_log(&bg, "startup", None).await;
+        let _ = bg.bandwidth.append_log(&bg.db, &bg.log_dir, "startup");
+        let mut tick = 0u64;
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            tick += 1;
+            let _ = bg.bandwidth.flush_to_db(&bg.db);
+            if tick % 10 == 0 {
+                let _ = append_resource_log(&bg, "periodic", None).await;
+                let _ = bg.bandwidth.append_log(&bg.db, &bg.log_dir, "periodic");
+            }
+        }
+    });
+
+    let api = Router::new()
+        .route("/health", get(health_handler))
+        .route("/app_info", get(app_info_handler))
+        .route("/db_health", get(db_health_handler))
+        .route("/cache_stats", get(cache_stats_handler))
+        .route("/user_stats", get(user_stats_handler))
+        .route("/thumbnail_cache_stats", get(thumb_stats_handler))
+        .route("/bandwidth", get(bandwidth_handler))
+        .route("/bandwidth/reset", post(bandwidth_reset_handler))
+        .route("/resource_stats", post(resource_stats_handler))
+        .route("/clear_cache", post(clear_cache_handler))
+        .route("/record_video_open", post(record_video_open_handler))
+        // Auth & Multi-Account
+        .route("/auth", get(get_auth_handler))
+        .route("/auth/import_cookies", post(import_cookies_handler))
+        .route("/auth/switch", post(switch_account_handler))
+        .route("/auth/remove", post(remove_account_handler))
+        .route("/auth/refresh", post(refresh_account_handler))
+        .route("/auth/sign_out", post(sign_out_handler))
+        // Feeds & Channels
+        .route("/feed/home", get(home_feed_handler))
+        .route("/feed/home/more", post(home_more_handler))
+        .route("/feed/subscriptions", get(subs_feed_handler))
+        .route("/feed/subscriptions/more", post(subs_more_handler))
+        .route("/guide", get(guide_handler))
+        .route("/channel/{id}", get(channel_handler))
+        .route("/channel/{id}/subscribe", post(channel_subscribe_handler))
+        // History
+        .route("/history", get(history_handler))
+        .route("/history/progress", post(history_progress_handler))
+        .route("/history/mark", post(history_mark_handler))
+        .route("/history/progress/{id}", get(history_get_progress_handler))
+        .route("/history/{id}", delete(history_remove_handler))
+        // Discover / Library / Want to Watch / Muted Topics
+        .route("/search", get(search_handler))
+        .route("/search/suggestions", get(search_suggestions_handler))
+        .route("/library/{id}", get(library_handler))
+        .route("/rate", post(rate_handler))
+        .route("/comments/{id}", get(comments_handler))
+        .route("/recommendations/{id}", get(recommendations_handler))
+        .route("/want_to_watch", get(get_wtw_handler).post(set_wtw_handler))
+        .route("/want_to_watch/ids", get(get_wtw_ids_handler))
+        .route(
+            "/muted_topics",
+            get(list_muted_topics_handler)
+                .post(add_muted_topic_handler)
+                .delete(remove_muted_topic_handler),
+        )
+        // AI engine
+        .route("/ai/check_batch", post(ai_check_batch_handler))
+        .route("/ai/report", post(ai_report_handler))
+        .route("/ai/flag_channel", post(ai_flag_channel_handler))
+        .route("/ai/channels", get(ai_list_channels_handler))
+        // Player & Preview
+        .route("/player/{id}", get(player_handler))
+        .route("/player/{id}/prefetch", post(prefetch_handler))
+        .route("/preview/{id}", get(preview_handler));
+
+    let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
+
+    let app = Router::new()
+        .nest("/api", api)
+        .route("/embed/{id}", get(embed_handler))
+        .route("/stream/{token}", get(stream_passthrough_handler))
+        .fallback_service(spa)
+        .layer(middleware::from_fn_with_state(state.clone(), bandwidth_middleware))
+        .layer(CorsLayer::permissive())
+        .with_state(state);
+
+    let addr: SocketAddr = format!("{host}:{port}").parse().expect("invalid YT_HOST:YT_PORT");
+    info!(%addr, static_dir = %static_dir.display(), "yt-rust headless server listening");
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("failed to bind server socket");
+    axum::serve(listener, app).await.expect("server exited unexpectedly");
+}
+
+// =========================================================================
+// System & Telemetry
+// =========================================================================
+async fn health_handler() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+}
+
+async fn app_info_handler(State(state): State<ServerState>) -> Json<AppInfo> {
+    Json(AppInfo {
+        name: "yt-rust-server".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        display_version: format!("v{}-server", env!("CARGO_PKG_VERSION")),
+        git_sha: "docker".to_string(),
+        build_profile: if cfg!(debug_assertions) { "debug" } else { "release" }.to_string(),
+        build_date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+        target: std::env::consts::ARCH.to_string(),
+        data_dir: state.data_dir.display().to_string(),
+        log_dir: state.log_dir.display().to_string(),
+        schema_version: yt_core::cache::db::CURRENT_SCHEMA_VERSION,
+    })
+}
+
+async fn db_health_handler(State(state): State<ServerState>) -> Response {
+    match state.db.health() {
+        Ok(h) => Json(h).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn cache_stats_handler(State(state): State<ServerState>) -> Json<yt_core::CacheStats> {
+    Json(state.cache.stats().await)
+}
+
+async fn user_stats_handler(State(state): State<ServerState>) -> Response {
+    match state.db.user_stats() {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn thumb_stats_handler(State(state): State<ServerState>) -> Json<yt_core::ThumbnailCacheStats> {
+    Json(state.thumbnail_cache.stats())
+}
+
+async fn bandwidth_handler(State(state): State<ServerState>) -> Json<BandwidthStats> {
+    Json(state.bandwidth.snapshot(&state.db, Some(&state.log_dir)))
+}
+
+async fn bandwidth_reset_handler(State(state): State<ServerState>) -> Response {
+    match state.bandwidth.reset(&state.db) {
+        Ok(()) => Json(state.bandwidth.snapshot(&state.db, Some(&state.log_dir))).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ResourceReq {
+    reason: Option<String>,
+    js_heap_mb: Option<f64>,
+}
+
+async fn resource_stats_handler(
+    State(state): State<ServerState>,
+    body: Option<Json<ResourceReq>>,
+) -> Json<ResourceSnapshot> {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    Json(append_resource_log(&state, req.reason.as_deref().unwrap_or("manual"), req.js_heap_mb).await)
+}
+
+async fn clear_cache_handler(State(state): State<ServerState>) -> Response {
+    state.cache.clear();
+    match state.db.clear_feed_cache() {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn record_video_open_handler(State(state): State<ServerState>) -> Json<serde_json::Value> {
+    let count = state.db.increment_counter("stat:videos_opened").unwrap_or(0);
+    Json(serde_json::json!({ "count": count }))
+}
+
+// =========================================================================
+// Auth & Multi-Account
+// =========================================================================
+async fn get_auth_handler(State(state): State<ServerState>) -> Json<AuthState> {
+    Json(build_auth_state(&state, None))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportCookiesReq {
+    cookie_header: String,
+}
+
+async fn import_cookies_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<ImportCookiesReq>,
+) -> Response {
+    let pairs: Vec<(String, String)> = req
+        .cookie_header
+        .split(';')
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+
+    let Some(session) = GoogleSession::from_cookie_pairs(pairs) else {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Missing required YouTube cookies (SAPISID and SID/SSID/HSID/LOGIN_INFO).",
+        );
+    };
+
+    let account = match state.auth_client.fetch_account_profile(&session).await {
+        Ok(acc) => acc,
+        Err(err) => {
+            warn!(error = %err, "Failed fetching profile from imported cookies");
+            Account {
+                id: format!("google-{}", chrono::Utc::now().timestamp()),
+                display_name: "YouTube Account".to_string(),
+                handle: None,
+                avatar_url: None,
+                is_premium: false,
+                updated_at: chrono::Utc::now().timestamp(),
+            }
+        }
+    };
+
+    if let Err(err) = state.account_sessions.save_for_account(&account.id, &session) {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    let _ = state.db.upsert_account(&account);
+    let _ = state.db.set_active_account_id(Some(&account.id));
+    let _ = state.db.clear_active_feed_cache();
+    state.cache.clear();
+
+    Json(build_auth_state(&state, None)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountIdReq {
+    account_id: String,
+}
+
+async fn switch_account_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<AccountIdReq>,
+) -> Response {
+    match state.account_sessions.set_active(&req.account_id) {
+        Ok(true) => {
+            let _ = state.db.set_active_account_id(Some(&req.account_id));
+            let _ = state.db.clear_active_feed_cache();
+            state.cache.clear();
+            Json(build_auth_state(&state, None)).into_response()
+        }
+        Ok(false) => api_err(StatusCode::NOT_FOUND, "Account session not found"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn remove_account_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<AccountIdReq>,
+) -> Response {
+    let next_active = state
+        .account_sessions
+        .remove_account(&req.account_id)
+        .unwrap_or(None);
+    let _ = state.db.delete_account(&req.account_id);
+    let _ = state.db.set_active_account_id(next_active.as_deref());
+    let _ = state.db.clear_active_feed_cache();
+    state.cache.clear();
+    Json(build_auth_state(&state, None)).into_response()
+}
+
+async fn refresh_account_handler(State(state): State<ServerState>) -> Response {
+    let Ok(Some(session)) = state.session_store.load() else {
+        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    match state.auth_client.fetch_account_profile(&session).await {
+        Ok(account) => {
+            let _ = state.account_sessions.save_for_account(&account.id, &session);
+            let _ = state.db.upsert_account(&account);
+            let _ = state.db.set_active_account_id(Some(&account.id));
+            Json(build_auth_state(&state, None)).into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn sign_out_handler(State(state): State<ServerState>) -> Json<AuthState> {
+    let _ = state.account_sessions.clear_all();
+    let _ = state.db.clear_user_data();
+    state.cache.clear();
+    Json(AuthState {
+        is_authenticated: false,
+        account: None,
+        accounts: Vec::new(),
+        has_keychain_session: false,
+        error: None,
+    })
+}
+
+// =========================================================================
+// Feeds & Channels
+// =========================================================================
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RefreshQuery {
+    force_refresh: Option<bool>,
+}
+
+async fn home_feed_handler(
+    State(state): State<ServerState>,
+    Query(q): Query<RefreshQuery>,
+) -> Response {
+    let start = Instant::now();
+    let force = q.force_refresh.unwrap_or(false);
+    let Ok(Some(session)) = state.session_store.load() else {
+        return Json(FeedResponse {
+            videos: Vec::new(),
+            continuation: None,
+            source: "empty".to_string(),
+            is_stale: false,
+            fetched_at: None,
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+        .into_response();
+    };
+
+    if !force {
+        if let Ok((videos, cont, fetched)) = state.db.load_feed_page(FeedKind::Home, "", 120) {
+            if !videos.is_empty() {
+                return Json(FeedResponse {
+                    videos,
+                    continuation: cont,
+                    source: "sqlite".to_string(),
+                    is_stale: false,
+                    fetched_at: fetched,
+                    latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+                })
+                .into_response();
+            }
+        }
+    }
+
+    match state.innertube.fetch_home(&session, None).await {
+        Ok(page) => {
+            let _ = state.db.save_feed_page(
+                FeedKind::Home,
+                "",
+                &page.videos,
+                page.continuation.as_deref(),
+                page.fetched_at,
+                false,
+            );
+            Json(FeedResponse {
+                videos: page.videos,
+                continuation: page.continuation,
+                source: "network".to_string(),
+                is_stale: false,
+                fetched_at: Some(page.fetched_at),
+                latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+            })
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ContinuationReq {
+    continuation: String,
+}
+
+async fn home_more_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<ContinuationReq>,
+) -> Response {
+    let start = Instant::now();
+    let Ok(Some(session)) = state.session_store.load() else {
+        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    match state
+        .innertube
+        .fetch_home(&session, Some(&req.continuation))
+        .await
+    {
+        Ok(page) => {
+            let _ = state.db.save_feed_page(
+                FeedKind::Home,
+                "",
+                &page.videos,
+                page.continuation.as_deref(),
+                page.fetched_at,
+                true,
+            );
+            Json(FeedResponse {
+                videos: page.videos,
+                continuation: page.continuation,
+                source: "network".to_string(),
+                is_stale: false,
+                fetched_at: Some(page.fetched_at),
+                latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+            })
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn subs_feed_handler(
+    State(state): State<ServerState>,
+    Query(q): Query<RefreshQuery>,
+) -> Response {
+    let start = Instant::now();
+    let force = q.force_refresh.unwrap_or(false);
+    let Ok(Some(session)) = state.session_store.load() else {
+        return Json(FeedResponse {
+            videos: Vec::new(),
+            continuation: None,
+            source: "empty".to_string(),
+            is_stale: false,
+            fetched_at: None,
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+        .into_response();
+    };
+
+    if !force {
+        if let Ok((videos, cont, fetched)) =
+            state.db.load_feed_page(FeedKind::Subscriptions, "", 120)
+        {
+            if !videos.is_empty() {
+                return Json(FeedResponse {
+                    videos,
+                    continuation: cont,
+                    source: "sqlite".to_string(),
+                    is_stale: false,
+                    fetched_at: fetched,
+                    latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+                })
+                .into_response();
+            }
+        }
+    }
+
+    match state.innertube.fetch_subscriptions(&session, None).await {
+        Ok(page) => {
+            let _ = state.db.save_feed_page(
+                FeedKind::Subscriptions,
+                "",
+                &page.videos,
+                page.continuation.as_deref(),
+                page.fetched_at,
+                false,
+            );
+            Json(FeedResponse {
+                videos: page.videos,
+                continuation: page.continuation,
+                source: "network".to_string(),
+                is_stale: false,
+                fetched_at: Some(page.fetched_at),
+                latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+            })
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn subs_more_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<ContinuationReq>,
+) -> Response {
+    let start = Instant::now();
+    let Ok(Some(session)) = state.session_store.load() else {
+        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    match state
+        .innertube
+        .fetch_subscriptions(&session, Some(&req.continuation))
+        .await
+    {
+        Ok(page) => {
+            let _ = state.db.save_feed_page(
+                FeedKind::Subscriptions,
+                "",
+                &page.videos,
+                page.continuation.as_deref(),
+                page.fetched_at,
+                true,
+            );
+            Json(FeedResponse {
+                videos: page.videos,
+                continuation: page.continuation,
+                source: "network".to_string(),
+                is_stale: false,
+                fetched_at: Some(page.fetched_at),
+                latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+            })
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn guide_handler(
+    State(state): State<ServerState>,
+    Query(q): Query<RefreshQuery>,
+) -> Response {
+    let force = q.force_refresh.unwrap_or(false);
+    if !force {
+        if let Ok(cached) = state.db.load_subscribed_channels() {
+            if !cached.is_empty() {
+                return Json(cached).into_response();
+            }
+        }
+    }
+    let Ok(Some(session)) = state.session_store.load() else {
+        return Json(Vec::<yt_core::Channel>::new()).into_response();
+    };
+    match state.innertube.fetch_guide_channels(&session).await {
+        Ok(channels) => {
+            let _ = state.db.save_subscribed_channels(&channels);
+            Json(channels).into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ChannelQuery {
+    tab: Option<String>,
+    continuation: Option<String>,
+}
+
+async fn channel_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    Query(q): Query<ChannelQuery>,
+) -> Response {
+    let Ok(Some(session)) = state.session_store.load() else {
+        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    let tab = q.tab.as_deref().unwrap_or("videos");
+    match state
+        .innertube
+        .fetch_channel(&session, &id, tab, q.continuation.as_deref())
+        .await
+    {
+        Ok(page) => {
+            let total = page.videos.len();
+            let watched = page.videos.iter().filter(|v| v.percent_watched >= 85).count();
+            Json(serde_json::json!({
+                "channel": page.channel,
+                "videos": page.videos,
+                "continuation": page.continuation,
+                "tab": tab,
+                "watchedCount": watched,
+                "totalCount": total,
+            }))
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SubscribeReq {
+    subscribe: bool,
+}
+
+async fn channel_subscribe_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    Json(req): Json<SubscribeReq>,
+) -> Response {
+    let Ok(Some(session)) = state.session_store.load() else {
+        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    match state
+        .innertube
+        .set_channel_subscription(&session, &id, req.subscribe)
+        .await
+    {
+        Ok(()) => Json(req.subscribe).into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+// =========================================================================
+// History
+// =========================================================================
+async fn history_handler(State(state): State<ServerState>) -> Response {
+    let local = state.db.list_recent_watch_history(120).unwrap_or_default();
+    let mut groups = Vec::new();
+    if let Ok(Some(session)) = state.session_store.load() {
+        if let Ok(page) = state.innertube.fetch_history(&session, None).await {
+            groups = page.groups;
+        }
+    }
+    if !local.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        for g in &groups {
+            for v in &g.videos {
+                seen.insert(v.id.clone());
+            }
+        }
+        let local_only: Vec<VideoSummary> = local.into_iter().filter(|v| !seen.contains(&v.id)).collect();
+        if !local_only.is_empty() {
+            groups.insert(
+                0,
+                yt_core::HistoryGroup {
+                    label: "Watched in yt-rust".to_string(),
+                    videos: local_only,
+                },
+            );
+        }
+    }
+    Json(groups).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProgressReq {
+    video_id: String,
+    channel_id: Option<String>,
+    title: Option<String>,
+    channel_title: Option<String>,
+    thumbnail_url: Option<String>,
+    duration_text: Option<String>,
+    watched_seconds: u64,
+    duration_seconds: u64,
+    watchtime_url: Option<String>,
+    is_final: bool,
+}
+
+async fn history_progress_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<ProgressReq>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    let percent = if req.duration_seconds > 0 {
+        ((req.watched_seconds as f64 / req.duration_seconds as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8
+    } else {
+        0
+    };
+    let progress = WatchProgress {
+        video_id: req.video_id.clone(),
+        channel_id: req.channel_id.clone(),
+        watched_seconds: req.watched_seconds,
+        duration_seconds: req.duration_seconds,
+        percent,
+        is_watched: percent >= 85,
+        last_watched_at: now,
+        synced_to_google: false,
+    };
+
+    if let Some(title) = req.title.clone() {
+        let _ = state.db.upsert_video_metadata(&VideoSummary {
+            id: req.video_id.clone(),
+            channel_id: req.channel_id.clone(),
+            channel_title: req.channel_title,
+            channel_avatar_url: None,
+            title,
+            thumbnail_url: req.thumbnail_url,
+            duration_seconds: if req.duration_seconds > 0 {
+                Some(req.duration_seconds)
+            } else {
+                None
+            },
+            duration_text: req.duration_text,
+            view_count_text: None,
+            published_text: None,
+            is_live: false,
+            is_short: false,
+            percent_watched: percent,
+            is_ai_generated: false,
+            ai_score: 0,
+            ai_reasons: None,
+            user_ai_report: 0,
+            updated_at: now,
+        });
+    }
+    let _ = state.db.upsert_watch_progress(&progress);
+
+    if let (Some(url), Ok(Some(session))) = (req.watchtime_url, state.session_store.load()) {
+        let _ = state
+            .watchtime_sync
+            .send_watchtime(&session, &url, req.watched_seconds, req.duration_seconds, req.is_final)
+            .await;
+    }
+
+    Json(progress).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkWatchedReq {
+    video_id: String,
+    channel_id: Option<String>,
+    duration_seconds: u64,
+    watched: bool,
+}
+
+async fn history_mark_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<MarkWatchedReq>,
+) -> Response {
+    let progress = WatchProgress {
+        video_id: req.video_id,
+        channel_id: req.channel_id,
+        watched_seconds: if req.watched { req.duration_seconds } else { 0 },
+        duration_seconds: req.duration_seconds,
+        percent: if req.watched { 100 } else { 0 },
+        is_watched: req.watched,
+        last_watched_at: chrono::Utc::now().timestamp(),
+        synced_to_google: false,
+    };
+    let _ = state.db.upsert_watch_progress(&progress);
+    Json(progress).into_response()
+}
+
+async fn history_get_progress_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Json<Option<WatchProgress>> {
+    Json(state.db.get_watch_progress(&id).ok().flatten())
+}
+
+async fn history_remove_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let _ = state.db.remove_watch_progress(&id);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+// =========================================================================
+// Search, Library, Comments, Recommendations, Want to Watch, Muted Topics
+// =========================================================================
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchQuery {
+    query: String,
+    filter_params: Option<String>,
+    continuation: Option<String>,
+}
+
+async fn search_handler(
+    State(state): State<ServerState>,
+    Query(q): Query<SearchQuery>,
+) -> Response {
+    let start = Instant::now();
+    let session = state.session_store.load().ok().flatten();
+    match state
+        .innertube
+        .search(
+            session.as_ref(),
+            &q.query,
+            q.filter_params.as_deref(),
+            q.continuation.as_deref(),
+        )
+        .await
+    {
+        Ok(page) => Json(FeedResponse {
+            videos: page.videos,
+            continuation: page.continuation,
+            source: "network".to_string(),
+            is_stale: false,
+            fetched_at: Some(page.fetched_at),
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SuggestQuery {
+    query: String,
+}
+
+async fn search_suggestions_handler(
+    State(state): State<ServerState>,
+    Query(q): Query<SuggestQuery>,
+) -> Json<Vec<String>> {
+    Json(state.innertube.search_suggestions(&q.query).await.unwrap_or_default())
+}
+
+async fn library_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Response {
+    let start = Instant::now();
+    let Ok(Some(session)) = state.session_store.load() else {
+        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    match state.innertube.fetch_playlist(&session, &id).await {
+        Ok(page) => Json(FeedResponse {
+            videos: page.videos,
+            continuation: page.continuation,
+            source: "network".to_string(),
+            is_stale: false,
+            fetched_at: Some(page.fetched_at),
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RateReq {
+    video_id: String,
+    rating: String,
+}
+
+async fn rate_handler(State(state): State<ServerState>, Json(req): Json<RateReq>) -> Response {
+    let Ok(Some(session)) = state.session_store.load() else {
+        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    match state.innertube.rate_video(&session, &req.video_id, &req.rating).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn comments_handler(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
+    let session = state.session_store.load().ok().flatten();
+    match state.innertube.fetch_comments(session.as_ref(), &id).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn recommendations_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Json<Vec<VideoSummary>> {
+    let session = state.session_store.load().ok().flatten();
+    let mut videos = state
+        .innertube
+        .fetch_recommendations(session.as_ref(), &id)
+        .await
+        .unwrap_or_default();
+    let ids: Vec<String> = videos.iter().map(|v| v.id.clone()).collect();
+    if let Ok(ai_map) = state.db.get_cached_ai_statuses(&ids) {
+        for v in &mut videos {
+            if let Some(s) = ai_map.get(&v.id) {
+                v.is_ai_generated = s.is_ai_generated;
+                v.ai_score = s.ai_score;
+                v.ai_reasons = s.ai_reasons.clone();
+                v.user_ai_report = s.user_ai_report;
+            }
+            if let Ok(Some(p)) = state.db.get_watch_progress(&v.id) {
+                v.percent_watched = v.percent_watched.max(p.percent);
+            }
+        }
+    }
+    Json(videos)
+}
+
+async fn get_wtw_handler(State(state): State<ServerState>) -> Json<Vec<VideoSummary>> {
+    Json(state.db.list_want_to_watch(200).unwrap_or_default())
+}
+
+async fn get_wtw_ids_handler(State(state): State<ServerState>) -> Json<Vec<String>> {
+    Json(state.db.list_want_to_watch_ids().unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct SetWtwReq {
+    video: VideoSummary,
+    want: bool,
+}
+
+async fn set_wtw_handler(State(state): State<ServerState>, Json(req): Json<SetWtwReq>) -> Json<Vec<String>> {
+    let _ = state.db.set_want_to_watch(&req.video, req.want);
+    Json(state.db.list_want_to_watch_ids().unwrap_or_default())
+}
+
+async fn list_muted_topics_handler(State(state): State<ServerState>) -> Json<Vec<yt_core::MutedTopic>> {
+    Json(state.db.list_muted_topics().unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddTopicReq {
+    topic: String,
+    source_video_id: Option<String>,
+}
+
+async fn add_muted_topic_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<AddTopicReq>,
+) -> Json<Vec<yt_core::MutedTopic>> {
+    let _ = state.db.add_muted_topic(&req.topic, req.source_video_id.as_deref());
+    Json(state.db.list_muted_topics().unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct TopicQuery {
+    topic: String,
+}
+
+async fn remove_muted_topic_handler(
+    State(state): State<ServerState>,
+    Query(q): Query<TopicQuery>,
+) -> Json<Vec<yt_core::MutedTopic>> {
+    let _ = state.db.remove_muted_topic(&q.topic);
+    Json(state.db.list_muted_topics().unwrap_or_default())
+}
+
+// =========================================================================
+// AI Engine
+// =========================================================================
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AiCheckInput {
+    video_id: String,
+    channel_id: Option<String>,
+    title: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AiCheckResult {
+    video_id: String,
+    is_ai_generated: bool,
+    ai_score: u8,
+    ai_reasons: Option<String>,
+    user_ai_report: i8,
+}
+
+async fn ai_check_batch_handler(
+    State(state): State<ServerState>,
+    Json(items): Json<Vec<AiCheckInput>>,
+) -> Json<Vec<AiCheckResult>> {
+    let ids: Vec<String> = items.iter().map(|i| i.video_id.clone()).collect();
+    let cached = state.db.get_cached_ai_statuses(&ids).unwrap_or_default();
+    let mut results = Vec::new();
+    let mut to_fetch = Vec::new();
+
+    for item in items {
+        if let Some(s) = cached.get(&item.video_id) {
+            results.push(AiCheckResult {
+                video_id: item.video_id,
+                is_ai_generated: s.is_ai_generated,
+                ai_score: s.ai_score,
+                ai_reasons: s.ai_reasons.clone(),
+                user_ai_report: s.user_ai_report,
+            });
+        } else {
+            to_fetch.push(item);
+        }
+    }
+
+    to_fetch.truncate(16);
+    if !to_fetch.is_empty() {
+        let session = state.session_store.load().ok().flatten();
+        let sem = Arc::new(Semaphore::new(6));
+        let mut handles = Vec::new();
+        for item in to_fetch {
+            let client = state.innertube.clone();
+            let db = state.db.clone();
+            let sess = session.clone();
+            let permit_sem = sem.clone();
+            handles.push(tokio::spawn(async move {
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return None;
+                };
+                let (ch_flagged, ch_confirmed) = item
+                    .channel_id
+                    .as_deref()
+                    .and_then(|cid| db.channel_ai_reputation(cid).ok())
+                    .unwrap_or((false, 0));
+                if let Ok(eval) = client
+                    .evaluate_video_ai(sess.as_ref(), &item.video_id, &item.title, ch_flagged, ch_confirmed, None)
+                    .await
+                {
+                    let reasons = if eval.reasons.is_empty() {
+                        None
+                    } else {
+                        Some(eval.reasons.join(" · "))
+                    };
+                    let _ = db.set_video_ai_eval(&item.video_id, eval.is_ai_generated, eval.score, reasons.as_deref(), 0);
+                    return Some(AiCheckResult {
+                        video_id: item.video_id,
+                        is_ai_generated: eval.is_ai_generated,
+                        ai_score: eval.score,
+                        ai_reasons: reasons,
+                        user_ai_report: 0,
+                    });
+                }
+                None
+            }));
+        }
+        for h in handles {
+            if let Ok(Some(r)) = h.await {
+                results.push(r);
+            }
+        }
+    }
+
+    Json(results)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportAiReq {
+    video_id: String,
+    report: i8,
+}
+
+async fn ai_report_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<ReportAiReq>,
+) -> Json<AiCheckResult> {
+    let clamped = req.report.clamp(-1, 1);
+    let (is_ai, score, reasons) = match clamped {
+        1 => (true, 100, Some("Reported as AI by you")),
+        -1 => (false, 0, Some("Marked as Not AI by you")),
+        _ => (false, 0, None),
+    };
+    let _ = state.db.set_video_ai_eval(&req.video_id, is_ai, score, reasons, clamped);
+    Json(AiCheckResult {
+        video_id: req.video_id,
+        is_ai_generated: is_ai,
+        ai_score: score,
+        ai_reasons: reasons.map(String::from),
+        user_ai_report: clamped,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlagChannelReq {
+    channel_id: String,
+    title: String,
+    flagged: bool,
+}
+
+async fn ai_flag_channel_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<FlagChannelReq>,
+) -> Json<Vec<yt_core::FlaggedAiChannel>> {
+    let _ = state.db.flag_channel_ai(&req.channel_id, &req.title, req.flagged);
+    Json(state.db.list_flagged_ai_channels().unwrap_or_default())
+}
+
+async fn ai_list_channels_handler(
+    State(state): State<ServerState>,
+) -> Json<Vec<yt_core::FlaggedAiChannel>> {
+    Json(state.db.list_flagged_ai_channels().unwrap_or_default())
+}
+
+// =========================================================================
+// Player, Preview, Embed & Stream Passthrough
+// =========================================================================
+async fn resolve_cached(state: &ServerState, video_id: &str) -> Result<PlaybackStreamSet, String> {
+    let key = format!("v2:{video_id}");
+    if let Some(raw) = state.cache.get_player_json(&key).await {
+        if let Ok(parsed) = serde_json::from_str::<PlaybackStreamSet>(&raw) {
+            return Ok(parsed);
+        }
+    }
+    let session = state.session_store.load().ok().flatten();
+    let resolved = state
+        .player_resolver
+        .resolve(session.as_ref(), video_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(json) = serde_json::to_string(&resolved) {
+        state.cache.insert_player_json(key, json).await;
+    }
+    Ok(resolved)
+}
+
+async fn player_handler(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
+    match resolve_cached(&state, &id).await {
+        Ok(set) => Json(set).into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn prefetch_handler(State(state): State<ServerState>, Path(id): Path<String>) -> Json<bool> {
+    Json(resolve_cached(&state, &id).await.is_ok())
+}
+
+async fn preview_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Json<Option<String>> {
+    let Ok(set) = resolve_cached(&state, &id).await else {
+        return Json(None);
+    };
+    let pick = set
+        .progressive_formats
+        .iter()
+        .filter(|f| f.mime_type.starts_with("video/mp4") && f.height.unwrap_or(0) <= 720)
+        .min_by_key(|f| f.height.unwrap_or(9999))
+        .or_else(|| set.video_formats.iter().find(|f| f.itag == 135))
+        .or_else(|| set.video_formats.iter().find(|f| f.itag == 136))
+        .or_else(|| {
+            set.video_formats
+                .iter()
+                .filter(|f| f.mime_type.starts_with("video/mp4") && f.codec.starts_with("avc1") && f.height.unwrap_or(0) >= 480)
+                .min_by_key(|f| f.height.unwrap_or(9999))
+        });
+
+    let Some(fmt) = pick else {
+        return Json(None);
+    };
+    let _ = state.stream_proxy.register_stream(
+        &id,
+        fmt.itag,
+        fmt.url.clone(),
+        fmt.user_agent.clone(),
+        fmt.content_length,
+    );
+    Json(Some(format!("/stream/{id}_{}", fmt.itag)))
+}
+
+#[derive(Deserialize, Default)]
+struct EmbedQuery {
+    start: Option<u64>,
+    preview: Option<u8>,
+}
+
+async fn embed_handler(
+    Path(id): Path<String>,
+    Query(q): Query<EmbedQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_valid_video_id(&id) {
+        return (StatusCode::BAD_REQUEST, "Invalid video ID").into_response();
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost:3000");
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    let origin = format!("{proto}://{host}");
+    let html = build_embed_html_for_origin(&id, q.start.unwrap_or(0), q.preview == Some(1), &origin);
+    (
+        [(header::REFERRER_POLICY, "strict-origin-when-cross-origin")],
+        Html(html),
+    )
+        .into_response()
+}
+
+async fn stream_passthrough_handler(
+    State(state): State<ServerState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((remote_url, user_agent, _)) = state.stream_proxy.lookup_stream(&token) else {
+        return (StatusCode::NOT_FOUND, "Unknown stream").into_response();
+    };
+    if !is_allowed_media_host(&remote_url) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("bytes=0-1048575");
+
+    let mut req = state
+        .auth_client
+        .inner_client()
+        .get(&remote_url)
+        .header("Range", range);
+    if let Some(ua) = user_agent {
+        req = req.header("User-Agent", ua);
+    }
+
+    let Ok(resp) = req.send().await else {
+        return (StatusCode::BAD_GATEWAY, "Upstream error").into_response();
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .cloned();
+    let content_range = resp
+        .headers()
+        .get(header::CONTENT_RANGE)
+        .cloned();
+
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::BAD_GATEWAY, "Stream read error").into_response(),
+    };
+    let len = bytes.len() as u64;
+    state.bandwidth.record_upstream(len, 0);
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .header(header::ACCEPT_RANGES, "bytes");
+    if let Some(ct) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, ct);
+    }
+    if let Some(cr) = content_range {
+        builder = builder.header(header::CONTENT_RANGE, cr);
+    }
+    builder.body(Body::from(bytes)).unwrap_or_else(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, "Response build error").into_response()
+    })
+}

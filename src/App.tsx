@@ -8,6 +8,7 @@ import { TopBar } from "./components/layout/TopBar";
 import { AboutModal } from "./components/modals/AboutModal";
 import { CommandPalette } from "./components/modals/CommandPalette";
 import { FlagAiModal, type FlagAiRequest } from "./components/modals/FlagAiModal";
+import { ImportCookiesModal } from "./components/modals/ImportCookiesModal";
 import { MuteTopicModal } from "./components/modals/MuteTopicModal";
 import { SwitchVideoModal } from "./components/modals/SwitchVideoModal";
 import { OnboardingView } from "./components/onboarding/OnboardingView";
@@ -23,6 +24,7 @@ import { SettingsView } from "./components/views/SettingsView";
 import { SubscriptionsView } from "./components/views/SubscriptionsView";
 import { UserStatsView } from "./components/views/UserStatsView";
 import {
+  addGoogleAccount,
   addMutedTopic,
   checkVideosAiBatch,
   clearAppCache,
@@ -42,7 +44,9 @@ import {
   getWantToWatch,
   getWantToWatchIds,
   getWatchHistory,
+  importCookieSession,
   isMacDesktop,
+  isTauriRuntime,
   listMutedTopics,
   loadMoreHomeFeed,
   loadMoreSubscriptionsFeed,
@@ -54,6 +58,7 @@ import {
   rateVideo,
   recordVideoOpen,
   refreshAccount,
+  removeAccount,
   removeHistoryItem,
   removeMutedTopic,
   reportVideoAi,
@@ -64,6 +69,7 @@ import {
   setWantToWatch,
   signOut,
   startGoogleSignIn,
+  switchAccount,
 } from "./lib/ipc";
 import { filterOutAiVideos } from "./lib/aiFilter";
 import { filterOutMutedTopics } from "./lib/topicFilter";
@@ -134,12 +140,16 @@ export function App() {
   const [authState, setAuthState] = useState<AuthState>({
     isAuthenticated: false,
     account: null,
+    accounts: [],
     hasKeychainSession: false,
   });
   const [authReady, setAuthReady] = useState(false);
   const [skipOnboarding, setSkipOnboarding] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [cookieModalOpen, setCookieModalOpen] = useState(false);
+  const [cookieImporting, setCookieImporting] = useState(false);
+  const [cookieError, setCookieError] = useState<string | null>(null);
 
   // Home feed & modes (For You / Subscriptions / Selected Subscriptions)
   const [homeMode, setHomeMode] = useState<HomeFeedMode>(() =>
@@ -1054,6 +1064,11 @@ export function App() {
 
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
+    if (!isTauriRuntime()) {
+      setCookieError(null);
+      setCookieModalOpen(true);
+      return;
+    }
     setSigningIn(true);
     try {
       await startGoogleSignIn();
@@ -1062,6 +1077,97 @@ export function App() {
       setAuthError(err instanceof Error ? err.message : String(err));
     }
   }, []);
+
+  const handleAddAccount = useCallback(async () => {
+    setAuthError(null);
+    if (!isTauriRuntime()) {
+      setCookieError(null);
+      setCookieModalOpen(true);
+      return;
+    }
+    setSigningIn(true);
+    try {
+      await addGoogleAccount();
+    } catch (err) {
+      setSigningIn(false);
+      setAuthError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleSwitchAccount = useCallback(
+    async (accountId: string) => {
+      try {
+        const next = await switchAccount(accountId);
+        setAuthState(next);
+        setHomeFeed(null);
+        setSubsFeed(null);
+        setGuideChannels([]);
+        setHistoryGroups([]);
+        setSelectedChannelCache({});
+        if (next.isAuthenticated) {
+          void fetchHome(true);
+          void fetchSubscriptions(true);
+        }
+        void refreshDiagnostics();
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [fetchHome, fetchSubscriptions, refreshDiagnostics],
+  );
+
+  const handleRemoveAccount = useCallback(
+    async (accountId: string) => {
+      try {
+        const next = await removeAccount(accountId);
+        setAuthState(next);
+        setHomeFeed(null);
+        setSubsFeed(null);
+        setGuideChannels([]);
+        setHistoryGroups([]);
+        setSelectedChannelCache({});
+        if (next.isAuthenticated) {
+          void fetchHome(true);
+          void fetchSubscriptions(true);
+        } else {
+          setActiveVideo(null);
+          setSkipOnboarding(false);
+        }
+        void refreshDiagnostics();
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [fetchHome, fetchSubscriptions, refreshDiagnostics],
+  );
+
+  const handleImportCookies = useCallback(
+    async (cookieHeader: string) => {
+      setCookieError(null);
+      setCookieImporting(true);
+      try {
+        const next = await importCookieSession(cookieHeader);
+        setAuthState(next);
+        setCookieModalOpen(false);
+        setSkipOnboarding(false);
+        setHomeFeed(null);
+        setSubsFeed(null);
+        setGuideChannels([]);
+        setHistoryGroups([]);
+        setSelectedChannelCache({});
+        if (next.isAuthenticated) {
+          void fetchHome(true);
+          void fetchSubscriptions(true);
+        }
+        void refreshDiagnostics();
+      } catch (err) {
+        setCookieError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setCookieImporting(false);
+      }
+    },
+    [fetchHome, fetchSubscriptions, refreshDiagnostics],
+  );
 
   const handleSignOut = useCallback(async () => {
     const next = await signOut();
@@ -1141,6 +1247,18 @@ export function App() {
     [openVideo],
   );
 
+  // Always scroll content pane smoothly/immediately to top when expanding from Mini-Player
+  // or opening a video so the playing video is immediately in view!
+  useEffect(() => {
+    if (activeSection !== "player") return;
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: "auto" });
+    const raf = window.requestAnimationFrame(() => {
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: "auto" });
+      window.scrollTo({ top: 0, behavior: "auto" });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeSection, activeVideo?.id]);
+
   if (authReady && !authState.isAuthenticated && !skipOnboarding) {
     return (
       <>
@@ -1158,6 +1276,13 @@ export function App() {
           appInfo={appInfo}
           dbHealth={dbHealth}
           cacheStats={cacheStats}
+        />
+        <ImportCookiesModal
+          open={cookieModalOpen}
+          loading={cookieImporting}
+          error={cookieError}
+          onClose={() => setCookieModalOpen(false)}
+          onSubmit={(hdr) => void handleImportCookies(hdr)}
         />
       </>
     );
@@ -1185,12 +1310,16 @@ export function App() {
         <TopBar
           appInfo={appInfo}
           account={authState.account}
+          accounts={authState.accounts ?? []}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenAbout={() => setAboutOpen(true)}
           onOpenSignIn={() => {
             setSkipOnboarding(false);
             void handleSignIn();
           }}
+          onAddAccount={() => void handleAddAccount()}
+          onSwitchAccount={(id) => void handleSwitchAccount(id)}
+          onRemoveAccount={(id) => void handleRemoveAccount(id)}
           onSignOut={() => void handleSignOut()}
           onRefreshAccount={() => void handleRefreshAccount()}
           onSearch={(q) => void runSearch(q)}
@@ -1328,7 +1457,7 @@ export function App() {
               strictAiKeywords={prefs.strictAiKeywords}
               hideShortsDefault={prefs.hideShortsDefault}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
-              showLatencyPill={prefs.showLatencyPill}
+              statsForNerds={prefs.statsForNerds}
               onToggleHideAi={toggleHideAi}
               mutedTopics={mutedTopicStrings}
               onMuteTopic={handleRequestMuteTopic}
@@ -1458,6 +1587,7 @@ export function App() {
               loadingMore={loadingMoreSearch}
               hideAiVideos={prefs.hideAiVideos}
               strictAiKeywords={prefs.strictAiKeywords}
+              statsForNerds={prefs.statsForNerds}
               onToggleHideAi={toggleHideAi}
               onFilter={(p) => void runSearch(searchQuery, p)}
               onLoadMore={() => void handleLoadMoreSearch()}
@@ -1564,6 +1694,14 @@ export function App() {
           setPendingMuteTopicVideo(null);
           void handleAddMutedTopics(topics, sourceId);
         }}
+      />
+
+      <ImportCookiesModal
+        open={cookieModalOpen}
+        loading={cookieImporting}
+        error={cookieError}
+        onClose={() => setCookieModalOpen(false)}
+        onSubmit={(hdr) => void handleImportCookies(hdr)}
       />
 
       {showBackToTop && (

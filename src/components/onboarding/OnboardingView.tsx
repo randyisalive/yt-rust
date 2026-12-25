@@ -41,7 +41,9 @@ export function OnboardingView({
           <span className="google-g" aria-hidden="true">
             G
           </span>
-          <span>{signingIn ? "Waiting for Google Sign-In..." : "Continue with Google"}</span>
+          <span>
+            {signingIn ? "Waiting for Google Sign-In..." : "Continue with Google"}
+          </span>
         </button>
 
         <button className="ghost-link-btn" onClick={onContinuePreview}>

@@ -5,10 +5,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
+use crate::bandwidth::HourlyBandwidthBucket;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -208,6 +209,12 @@ impl Database {
     }
 
     pub fn get_active_account(&self) -> Result<Option<Account>> {
+        let active_id = self.get_meta("active_account_id")?;
+        if let Some(id) = active_id {
+            if let Some(acc) = self.get_account_by_id(&id)? {
+                return Ok(Some(acc));
+            }
+        }
         let conn = self.conn.lock().expect("database mutex poisoned");
         conn.query_row(
             "SELECT id, display_name, handle, avatar_url, is_premium, updated_at
@@ -230,6 +237,188 @@ impl Database {
         .map_err(Into::into)
     }
 
+    pub fn set_active_account_id(&self, id: Option<&str>) -> Result<()> {
+        match id {
+            Some(v) => self.set_meta("active_account_id", v),
+            None => {
+                let conn = self.conn.lock().expect("database mutex poisoned");
+                conn.execute("DELETE FROM meta WHERE key = 'active_account_id';", [])?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn list_accounts(&self) -> Result<Vec<Account>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, display_name, handle, avatar_url, is_premium, updated_at
+             FROM accounts
+             ORDER BY updated_at DESC;",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Account {
+                id: row.get(0)?,
+                display_name: row.get(1)?,
+                handle: row.get(2)?,
+                avatar_url: row.get(3)?,
+                is_premium: row.get::<_, i64>(4)? != 0,
+                updated_at: row.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_account_by_id(&self, id: &str) -> Result<Option<Account>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.query_row(
+            "SELECT id, display_name, handle, avatar_url, is_premium, updated_at
+             FROM accounts
+             WHERE id = ?1;",
+            params![id],
+            |row| {
+                Ok(Account {
+                    id: row.get(0)?,
+                    display_name: row.get(1)?,
+                    handle: row.get(2)?,
+                    avatar_url: row.get(3)?,
+                    is_premium: row.get::<_, i64>(4)? != 0,
+                    updated_at: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn delete_account(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute("DELETE FROM accounts WHERE id = ?1;", params![id])?;
+        Ok(())
+    }
+
+    /// Clears active feed/channel caches when switching accounts while preserving saved accounts,
+    /// Want to Watch tags, muted topics, AI flags, watch progress, and bandwidth telemetry.
+    pub fn clear_active_feed_cache(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute_batch(
+            "
+            DELETE FROM feed_items;
+            DELETE FROM channels;
+            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';
+            ",
+        )?;
+        Ok(())
+    }
+
+    pub fn add_bandwidth_delta(
+        &self,
+        hour_bucket: i64,
+        egress: u64,
+        ingress: u64,
+        upstream_rx: u64,
+        upstream_tx: u64,
+        requests: u64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO bandwidth_hourly (
+                hour_bucket, egress_bytes, ingress_bytes, upstream_rx_bytes, upstream_tx_bytes, requests
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(hour_bucket) DO UPDATE SET
+                egress_bytes = bandwidth_hourly.egress_bytes + excluded.egress_bytes,
+                ingress_bytes = bandwidth_hourly.ingress_bytes + excluded.ingress_bytes,
+                upstream_rx_bytes = bandwidth_hourly.upstream_rx_bytes + excluded.upstream_rx_bytes,
+                upstream_tx_bytes = bandwidth_hourly.upstream_tx_bytes + excluded.upstream_tx_bytes,
+                requests = bandwidth_hourly.requests + excluded.requests;",
+            params![
+                hour_bucket,
+                egress as i64,
+                ingress as i64,
+                upstream_rx as i64,
+                upstream_tx as i64,
+                requests as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn query_bandwidth_totals(&self, since_hour: Option<i64>) -> Result<(u64, u64, u64, u64, u64)> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let row: (i64, i64, i64, i64, i64) = match since_hour {
+            Some(since) => conn.query_row(
+                "SELECT
+                    COALESCE(SUM(egress_bytes), 0),
+                    COALESCE(SUM(ingress_bytes), 0),
+                    COALESCE(SUM(upstream_rx_bytes), 0),
+                    COALESCE(SUM(upstream_tx_bytes), 0),
+                    COALESCE(SUM(requests), 0)
+                 FROM bandwidth_hourly
+                 WHERE hour_bucket >= ?1;",
+                params![since],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?,
+            None => conn.query_row(
+                "SELECT
+                    COALESCE(SUM(egress_bytes), 0),
+                    COALESCE(SUM(ingress_bytes), 0),
+                    COALESCE(SUM(upstream_rx_bytes), 0),
+                    COALESCE(SUM(upstream_tx_bytes), 0),
+                    COALESCE(SUM(requests), 0)
+                 FROM bandwidth_hourly;",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?,
+        };
+        Ok((
+            row.0.max(0) as u64,
+            row.1.max(0) as u64,
+            row.2.max(0) as u64,
+            row.3.max(0) as u64,
+            row.4.max(0) as u64,
+        ))
+    }
+
+    pub fn query_bandwidth_hourly(&self, hours: usize) -> Result<Vec<HourlyBandwidthBucket>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT hour_bucket, egress_bytes, ingress_bytes, upstream_rx_bytes, upstream_tx_bytes, requests
+             FROM bandwidth_hourly
+             ORDER BY hour_bucket DESC
+             LIMIT ?1;",
+        )?;
+        let rows = stmt.query_map(params![hours as i64], |r| {
+            let bucket: i64 = r.get(0)?;
+            let label = chrono::DateTime::from_timestamp(bucket * 3600, 0)
+                .map(|dt| dt.format("%H:00").to_string())
+                .unwrap_or_else(|| "00:00".to_string());
+            Ok(HourlyBandwidthBucket {
+                hour_bucket: bucket,
+                hour_label: label,
+                egress_bytes: r.get::<_, i64>(1)?.max(0) as u64,
+                ingress_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+                upstream_rx_bytes: r.get::<_, i64>(3)?.max(0) as u64,
+                upstream_tx_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+                requests: r.get::<_, i64>(5)?.max(0) as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn clear_bandwidth_history(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute("DELETE FROM bandwidth_hourly;", [])?;
+        Ok(())
+    }
+
     /// Wipes all user-specific tables on Sign Out while preserving database schema.
     pub fn clear_user_data(&self) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
@@ -240,7 +429,7 @@ impl Database {
             DELETE FROM channels;
             DELETE FROM watch_progress;
             DELETE FROM accounts;
-            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';
+            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%' OR key = 'active_account_id';
             ",
         )?;
         Ok(())
@@ -1250,6 +1439,15 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_muted_topics_created ON muted_topics(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS bandwidth_hourly (
+            hour_bucket INTEGER PRIMARY KEY,
+            egress_bytes INTEGER NOT NULL DEFAULT 0,
+            ingress_bytes INTEGER NOT NULL DEFAULT 0,
+            upstream_rx_bytes INTEGER NOT NULL DEFAULT 0,
+            upstream_tx_bytes INTEGER NOT NULL DEFAULT 0,
+            requests INTEGER NOT NULL DEFAULT 0
+        );
         ",
     )?;
 
@@ -1410,5 +1608,35 @@ mod tests {
         db.remove_muted_topic("DRAMA PODCAST")
             .expect("remove topic");
         assert!(db.list_muted_topics().expect("list after").is_empty());
+    }
+
+    #[test]
+    fn manages_multiple_accounts_and_active_selection() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let a1 = Account {
+            id: "@alpha".into(),
+            display_name: "Alpha".into(),
+            handle: Some("@alpha".into()),
+            avatar_url: None,
+            is_premium: true,
+            updated_at: 100,
+        };
+        let a2 = Account {
+            id: "@beta".into(),
+            display_name: "Beta".into(),
+            handle: Some("@beta".into()),
+            avatar_url: None,
+            is_premium: false,
+            updated_at: 200,
+        };
+        db.upsert_account(&a1).unwrap();
+        db.upsert_account(&a2).unwrap();
+        assert_eq!(db.list_accounts().unwrap().len(), 2);
+
+        db.set_active_account_id(Some("@alpha")).unwrap();
+        assert_eq!(db.get_active_account().unwrap().unwrap().id, "@alpha");
+
+        db.delete_account("@alpha").unwrap();
+        assert_eq!(db.get_active_account().unwrap().unwrap().id, "@beta");
     }
 }

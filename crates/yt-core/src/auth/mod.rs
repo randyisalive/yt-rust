@@ -4,7 +4,7 @@ pub mod signer;
 
 pub use client::AuthClient;
 pub use session::{
-    CachingSessionStore, FileSessionStore, GoogleSession, InMemorySessionStore,
-    KeyringSessionStore, SessionStore,
+    AccountSessionVault, CachingSessionStore, FileSessionStore, GoogleSession,
+    InMemorySessionStore, KeyringSessionStore, MultiAccountSessionStore, SessionStore,
 };
 pub use signer::{build_auth_headers, sapisidhash, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT_VERSION};

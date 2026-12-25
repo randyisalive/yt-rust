@@ -394,6 +394,17 @@ pub async fn log_resource_stats(
 }
 
 #[tauri::command]
+pub fn get_bandwidth_stats(state: State<'_, AppState>) -> yt_core::BandwidthStats {
+    state.bandwidth.snapshot(&state.db, Some(&state.log_dir))
+}
+
+#[tauri::command]
+pub fn reset_bandwidth_stats(state: State<'_, AppState>) -> Result<yt_core::BandwidthStats, String> {
+    state.bandwidth.reset(&state.db).map_err(|e| e.to_string())?;
+    Ok(state.bandwidth.snapshot(&state.db, Some(&state.log_dir)))
+}
+
+#[tauri::command]
 pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let url = "https://api.github.com/repos/user/yt-rust/releases/latest";

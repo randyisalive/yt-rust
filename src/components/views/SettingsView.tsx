@@ -325,16 +325,19 @@ export function SettingsView({
 
         <div className="settings-row">
           <div>
-            <div className="settings-label">Show cache &amp; latency pill</div>
+            <div className="settings-label">Stats for nerds</div>
             <div className="settings-desc">
-              Display source (`L1 moka` / `SQLite WAL`) and read latency on Home.
+              Show technical latency &amp; cache badges (e.g.{" "}
+              <code>Live InnerTube · 385.8 ms</code>) on Home and Search. Disabled by default.
             </div>
           </div>
           <label className="toggle-switch">
             <input
               type="checkbox"
-              checked={prefs.showLatencyPill}
-              onChange={(e) => onUpdate({ showLatencyPill: e.target.checked })}
+              checked={prefs.statsForNerds}
+              onChange={(e) =>
+                onUpdate({ statsForNerds: e.target.checked, showLatencyPill: e.target.checked })
+              }
             />
             <span className="toggle-slider" />
           </label>

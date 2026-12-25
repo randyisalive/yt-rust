@@ -5,6 +5,7 @@ import type {
   AiCheckResult,
   AppInfo,
   AuthState,
+  BandwidthStats,
   CacheStats,
   Channel,
   ChannelPageResponse,
@@ -30,24 +31,56 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+// REST helpers for self-hosted Docker / `yt-server` web deployment mode.
+async function apiGet<T>(path: string): Promise<T> {
+  const res = await fetch(path, { headers: { Accept: "application/json" } });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody?.error || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+async function apiPost<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody?.error || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+async function apiDelete<T>(path: string): Promise<T> {
+  const res = await fetch(path, { method: "DELETE", headers: { Accept: "application/json" } });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody?.error || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "0.8.11",
-  displayVersion: "v0.8.11-preview",
-  gitSha: "browser",
+  version: "0.8.12",
+  displayVersion: "v0.8.12-web",
+  gitSha: "web",
   buildProfile: "preview",
-  buildDate: "Web preview mode",
-  target: "web-preview",
-  dataDir: "(launch Tauri shell for native app data dir)",
-  logDir: "(repo root /logs)",
-  schemaVersion: 6,
+  buildDate: "Web mode",
+  target: "web",
+  dataDir: "/data",
+  logDir: "/app/logs",
+  schemaVersion: 7,
 };
 
 const PREVIEW_DB_HEALTH: DbHealth = {
   path: ":preview:",
   journalMode: "WAL",
   synchronousMode: "NORMAL",
-  schemaVersion: 1,
+  schemaVersion: 7,
   pageCount: 0,
   sizeBytes: 0,
   counts: { accounts: 0, channels: 0, videos: 0, feedItems: 0, watchProgress: 0 },
@@ -65,6 +98,7 @@ const PREVIEW_CACHE_STATS: CacheStats = {
 const PREVIEW_AUTH_STATE: AuthState = {
   isAuthenticated: false,
   account: null,
+  accounts: [],
   hasKeychainSession: false,
 };
 
@@ -74,88 +108,104 @@ const PREVIEW_FEED_RESPONSE: FeedResponse = {
   source: "empty",
   isStale: false,
   fetchedAt: null,
-  latencyMs: 0.2,
+  latencyMs: 0,
 };
 
 // App / Diagnostics
 export async function getAppInfo(): Promise<AppInfo> {
-  if (!isTauriRuntime()) return PREVIEW_APP_INFO;
-  return invoke<AppInfo>("get_app_info");
+  if (isTauriRuntime()) return invoke<AppInfo>("get_app_info");
+  return apiGet<AppInfo>("/api/app_info").catch(() => PREVIEW_APP_INFO);
 }
 export async function getDbHealth(): Promise<DbHealth> {
-  if (!isTauriRuntime()) return PREVIEW_DB_HEALTH;
-  return invoke<DbHealth>("get_db_health");
+  if (isTauriRuntime()) return invoke<DbHealth>("get_db_health");
+  return apiGet<DbHealth>("/api/db_health").catch(() => PREVIEW_DB_HEALTH);
 }
 export async function getCacheStats(): Promise<CacheStats> {
-  if (!isTauriRuntime()) return PREVIEW_CACHE_STATS;
-  return invoke<CacheStats>("get_cache_stats");
+  if (isTauriRuntime()) return invoke<CacheStats>("get_cache_stats");
+  return apiGet<CacheStats>("/api/cache_stats").catch(() => PREVIEW_CACHE_STATS);
 }
 export async function getThumbnailCacheStats(): Promise<ThumbnailCacheStats> {
-  if (!isTauriRuntime()) {
-    return { directory: "", fileCount: 0, totalBytes: 0, maxBytes: 200 * 1024 * 1024 };
-  }
-  return invoke<ThumbnailCacheStats>("get_thumbnail_cache_stats");
+  if (isTauriRuntime()) return invoke<ThumbnailCacheStats>("get_thumbnail_cache_stats");
+  return apiGet<ThumbnailCacheStats>("/api/thumbnail_cache_stats").catch(() => ({
+    directory: "",
+    fileCount: 0,
+    totalBytes: 0,
+    maxBytes: 200 * 1024 * 1024,
+  }));
 }
 export async function getUserStats(): Promise<UserStats> {
-  if (!isTauriRuntime()) {
-    return {
-      totalWatchedSeconds: 0,
-      videosCompleted: 0,
-      videosInProgress: 0,
-      avgCompletionPercent: 0,
-      totalCachedVideos: 0,
-      aiFlaggedVideos: 0,
-      subscribedChannels: 0,
-      liveChannels: 0,
-      channelsWithNew: 0,
-      appLaunches: 1,
-      videosOpened: 0,
-      dbSizeBytes: 0,
-      topChannels: [],
-      last7Days: [],
-    };
-  }
-  return invoke<UserStats>("get_user_stats");
+  if (isTauriRuntime()) return invoke<UserStats>("get_user_stats");
+  return apiGet<UserStats>("/api/user_stats").catch(() => ({
+    totalWatchedSeconds: 0,
+    videosCompleted: 0,
+    videosInProgress: 0,
+    avgCompletionPercent: 0,
+    totalCachedVideos: 0,
+    aiFlaggedVideos: 0,
+    subscribedChannels: 0,
+    liveChannels: 0,
+    channelsWithNew: 0,
+    appLaunches: 1,
+    videosOpened: 0,
+    dbSizeBytes: 0,
+    topChannels: [],
+    last7Days: [],
+  }));
+}
+export async function getBandwidthStats(): Promise<BandwidthStats | null> {
+  if (isTauriRuntime()) return invoke<BandwidthStats>("get_bandwidth_stats").catch(() => null);
+  return apiGet<BandwidthStats>("/api/bandwidth").catch(() => null);
+}
+export async function resetBandwidthStats(): Promise<BandwidthStats | null> {
+  if (isTauriRuntime()) return invoke<BandwidthStats>("reset_bandwidth_stats").catch(() => null);
+  return apiPost<BandwidthStats>("/api/bandwidth/reset").catch(() => null);
 }
 export async function recordVideoOpen(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke<number>("record_video_open").catch(() => {});
+  if (isTauriRuntime()) {
+    await invoke<number>("record_video_open").catch(() => {});
+    return;
+  }
+  await apiPost("/api/record_video_open").catch(() => {});
 }
 export async function logResourceStats(reason = "manual"): Promise<ResourceSnapshot | null> {
-  if (!isTauriRuntime()) return null;
   const perf = performance as Performance & { memory?: { usedJSHeapSize?: number } };
   const heapBytes = perf.memory?.usedJSHeapSize;
   const jsHeapMb = typeof heapBytes === "number" ? heapBytes / (1024 * 1024) : null;
-  return invoke<ResourceSnapshot>("log_resource_stats", { reason, jsHeapMb }).catch(() => null);
+  if (isTauriRuntime()) {
+    return invoke<ResourceSnapshot>("log_resource_stats", { reason, jsHeapMb }).catch(() => null);
+  }
+  return apiPost<ResourceSnapshot>("/api/resource_stats", { reason, jsHeapMb }).catch(() => null);
 }
 export async function clearAppCache(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  return invoke<void>("clear_app_cache");
+  if (isTauriRuntime()) return invoke<void>("clear_app_cache");
+  await apiPost("/api/clear_cache").catch(() => {});
 }
 export async function checkVideosAiBatch(
   items: Array<{ videoId: string; channelId: string | null; title: string }>,
 ): Promise<AiCheckResult[]> {
-  if (!isTauriRuntime() || items.length === 0) return [];
-  return invoke<AiCheckResult[]>("check_videos_ai_batch", { items }).catch(() => []);
+  if (items.length === 0) return [];
+  if (isTauriRuntime()) return invoke<AiCheckResult[]>("check_videos_ai_batch", { items }).catch(() => []);
+  return apiPost<AiCheckResult[]>("/api/ai/check_batch", items).catch(() => []);
 }
 export async function reportVideoAi(videoId: string, report: -1 | 0 | 1): Promise<AiCheckResult> {
-  return invoke<AiCheckResult>("report_video_ai", { videoId, report });
+  if (isTauriRuntime()) return invoke<AiCheckResult>("report_video_ai", { videoId, report });
+  return apiPost<AiCheckResult>("/api/ai/report", { videoId, report });
 }
 export async function flagChannelAi(
   channelId: string,
   title: string,
   flagged: boolean,
 ): Promise<FlaggedAiChannel[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<FlaggedAiChannel[]>("flag_channel_ai", { channelId, title, flagged });
+  if (isTauriRuntime()) return invoke<FlaggedAiChannel[]>("flag_channel_ai", { channelId, title, flagged });
+  return apiPost<FlaggedAiChannel[]>("/api/ai/flag_channel", { channelId, title, flagged }).catch(() => []);
 }
 export async function listFlaggedAiChannels(): Promise<FlaggedAiChannel[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<FlaggedAiChannel[]>("list_flagged_ai_channels").catch(() => []);
+  if (isTauriRuntime()) return invoke<FlaggedAiChannel[]>("list_flagged_ai_channels").catch(() => []);
+  return apiGet<FlaggedAiChannel[]>("/api/ai/channels").catch(() => []);
 }
 export async function getChangelog(): Promise<string> {
-  if (!isTauriRuntime()) return changelogRaw;
-  return invoke<string>("get_changelog");
+  if (isTauriRuntime()) return invoke<string>("get_changelog");
+  return changelogRaw;
 }
 export async function getCodeStats(): Promise<CodeStats> {
   if (!isTauriRuntime()) {
@@ -170,7 +220,7 @@ export async function getCodeStats(): Promise<CodeStats> {
   return invoke<CodeStats>("get_code_stats");
 }
 
-// Native macOS Now Playing, Menu Bar, Media Keys & Deep Links (v1.2.0)
+// Native macOS Now Playing, Menu Bar, Media Keys & Deep Links
 export function isMacDesktop(): boolean {
   return (
     isTauriRuntime() &&
@@ -207,8 +257,8 @@ export async function onDeepLinkOpenVideo(handler: (videoId: string) => void): P
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.0.0",
-      latestVersion: "1.0.0",
+      currentVersion: "0.8.12",
+      latestVersion: "0.8.12",
       hasUpdate: false,
       releaseUrl: null,
       releaseNotes: null,
@@ -217,24 +267,42 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
   return invoke<UpdateCheckResult>("check_for_updates");
 }
 
-// Auth
+// Auth & Multi-Account
 export async function getAuthState(): Promise<AuthState> {
-  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
-  return invoke<AuthState>("get_auth_state");
+  if (isTauriRuntime()) return invoke<AuthState>("get_auth_state");
+  return apiGet<AuthState>("/api/auth").catch(() => PREVIEW_AUTH_STATE);
 }
 export async function startGoogleSignIn(): Promise<void> {
   if (!isTauriRuntime()) {
-    throw new Error("Google sign-in opens a native window in the Tauri desktop app.");
+    throw new Error("COOKIE_IMPORT_REQUIRED");
   }
   return invoke<void>("start_google_sign_in");
 }
+export async function addGoogleAccount(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("COOKIE_IMPORT_REQUIRED");
+  }
+  return invoke<void>("add_google_account");
+}
+export async function importCookieSession(cookieHeader: string): Promise<AuthState> {
+  if (isTauriRuntime()) return invoke<AuthState>("import_cookie_session", { cookieHeader });
+  return apiPost<AuthState>("/api/auth/import_cookies", { cookieHeader });
+}
+export async function switchAccount(accountId: string): Promise<AuthState> {
+  if (isTauriRuntime()) return invoke<AuthState>("switch_account", { accountId });
+  return apiPost<AuthState>("/api/auth/switch", { accountId });
+}
+export async function removeAccount(accountId: string): Promise<AuthState> {
+  if (isTauriRuntime()) return invoke<AuthState>("remove_account", { accountId });
+  return apiPost<AuthState>("/api/auth/remove", { accountId });
+}
 export async function refreshAccount(): Promise<AuthState> {
-  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
-  return invoke<AuthState>("refresh_account");
+  if (isTauriRuntime()) return invoke<AuthState>("refresh_account");
+  return apiPost<AuthState>("/api/auth/refresh");
 }
 export async function signOut(): Promise<AuthState> {
-  if (!isTauriRuntime()) return PREVIEW_AUTH_STATE;
-  return invoke<AuthState>("sign_out");
+  if (isTauriRuntime()) return invoke<AuthState>("sign_out");
+  return apiPost<AuthState>("/api/auth/sign_out");
 }
 export async function onAuthStateChanged(
   handler: (state: AuthState) => void,
@@ -245,12 +313,14 @@ export async function onAuthStateChanged(
 
 // Home Feed
 export async function getHomeFeed(forceRefresh = false): Promise<FeedResponse> {
-  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
-  return invoke<FeedResponse>("get_home_feed", { forceRefresh });
+  if (isTauriRuntime()) return invoke<FeedResponse>("get_home_feed", { forceRefresh });
+  return apiGet<FeedResponse>(`/api/feed/home?forceRefresh=${forceRefresh}`).catch(
+    () => PREVIEW_FEED_RESPONSE,
+  );
 }
 export async function loadMoreHomeFeed(continuation: string): Promise<FeedResponse> {
-  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
-  return invoke<FeedResponse>("load_more_home_feed", { continuation });
+  if (isTauriRuntime()) return invoke<FeedResponse>("load_more_home_feed", { continuation });
+  return apiPost<FeedResponse>("/api/feed/home/more", { continuation });
 }
 export async function onHomeFeedUpdated(
   handler: (feed: FeedResponse) => void,
@@ -259,22 +329,26 @@ export async function onHomeFeedUpdated(
   return listen<FeedResponse>("feed:home-updated", (event) => handler(event.payload));
 }
 
-// Player & Prefetch (v0.4.0 / v0.8.0)
+// Player, Preview & Embed Server
 export async function resolveVideoPlayer(
   videoId: string,
   forceRefresh = false,
 ): Promise<PlaybackStreamSet> {
-  return invoke<PlaybackStreamSet>("resolve_video_player", { videoId, forceRefresh });
+  if (isTauriRuntime()) return invoke<PlaybackStreamSet>("resolve_video_player", { videoId, forceRefresh });
+  return apiGet<PlaybackStreamSet>(`/api/player/${encodeURIComponent(videoId)}`);
 }
 export async function prefetchVideo(videoId: string): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  return invoke<boolean>("prefetch_video", { videoId }).catch(() => false);
+  if (isTauriRuntime()) return invoke<boolean>("prefetch_video", { videoId }).catch(() => false);
+  return apiPost<boolean>(`/api/player/${encodeURIComponent(videoId)}/prefetch`).catch(() => false);
 }
+
 let cachedProxyBaseUrl: string | null = null;
 let proxyBaseUrlPromise: Promise<string | null> | null = null;
 
 export async function getProxyBaseUrl(): Promise<string | null> {
-  if (!isTauriRuntime()) return null;
+  if (!isTauriRuntime()) {
+    return typeof window !== "undefined" ? window.location.origin : null;
+  }
   if (cachedProxyBaseUrl) return cachedProxyBaseUrl;
   if (!proxyBaseUrlPromise) {
     proxyBaseUrlPromise = invoke<string>("get_proxy_base_url")
@@ -296,45 +370,55 @@ export async function getProxyStats(): Promise<ProxyStats | null> {
 }
 
 export async function getPreviewStreamUrl(videoId: string): Promise<string | null> {
-  if (!isTauriRuntime()) return null;
-  return invoke<string | null>("get_preview_stream_url", { videoId }).catch(() => null);
+  if (isTauriRuntime()) {
+    return invoke<string | null>("get_preview_stream_url", { videoId }).catch(() => null);
+  }
+  return apiGet<string | null>(`/api/preview/${encodeURIComponent(videoId)}`).catch(() => null);
 }
 
-// Subscriptions & Channels (v0.5.0)
+// Subscriptions & Channels
 export async function getSubscriptionsFeed(forceRefresh = false): Promise<FeedResponse> {
-  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
-  return invoke<FeedResponse>("get_subscriptions_feed", { forceRefresh });
+  if (isTauriRuntime()) return invoke<FeedResponse>("get_subscriptions_feed", { forceRefresh });
+  return apiGet<FeedResponse>(`/api/feed/subscriptions?forceRefresh=${forceRefresh}`).catch(
+    () => PREVIEW_FEED_RESPONSE,
+  );
 }
 export async function loadMoreSubscriptionsFeed(continuation: string): Promise<FeedResponse> {
-  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
-  return invoke<FeedResponse>("load_more_subscriptions_feed", { continuation });
+  if (isTauriRuntime()) return invoke<FeedResponse>("load_more_subscriptions_feed", { continuation });
+  return apiPost<FeedResponse>("/api/feed/subscriptions/more", { continuation });
 }
 export async function getGuideChannels(forceRefresh = false): Promise<Channel[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<Channel[]>("get_guide_channels", { forceRefresh });
+  if (isTauriRuntime()) return invoke<Channel[]>("get_guide_channels", { forceRefresh });
+  return apiGet<Channel[]>(`/api/guide?forceRefresh=${forceRefresh}`).catch(() => []);
 }
 export async function getChannelPage(
   channelId: string,
   tab = "videos",
   continuation?: string | null,
 ): Promise<ChannelPageResponse> {
-  return invoke<ChannelPageResponse>("get_channel_page", {
-    channelId,
-    tab,
-    continuation: continuation ?? null,
-  });
+  if (isTauriRuntime()) {
+    return invoke<ChannelPageResponse>("get_channel_page", {
+      channelId,
+      tab,
+      continuation: continuation ?? null,
+    });
+  }
+  const qs = new URLSearchParams({ tab });
+  if (continuation) qs.set("continuation", continuation);
+  return apiGet<ChannelPageResponse>(`/api/channel/${encodeURIComponent(channelId)}?${qs.toString()}`);
 }
 export async function setChannelSubscription(
   channelId: string,
   subscribe: boolean,
 ): Promise<boolean> {
-  return invoke<boolean>("set_channel_subscription", { channelId, subscribe });
+  if (isTauriRuntime()) return invoke<boolean>("set_channel_subscription", { channelId, subscribe });
+  return apiPost<boolean>(`/api/channel/${encodeURIComponent(channelId)}/subscribe`, { subscribe });
 }
 
-// History & Two-Way Watchtime Sync (v0.6.0)
+// History & Two-Way Watchtime Sync
 export async function getWatchHistory(forceRefresh = false): Promise<HistoryGroup[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<HistoryGroup[]>("get_watch_history", { forceRefresh });
+  if (isTauriRuntime()) return invoke<HistoryGroup[]>("get_watch_history", { forceRefresh });
+  return apiGet<HistoryGroup[]>("/api/history").catch(() => []);
 }
 export async function reportWatchProgress(params: {
   videoId: string;
@@ -348,7 +432,8 @@ export async function reportWatchProgress(params: {
   watchtimeUrl: string | null;
   isFinal: boolean;
 }): Promise<WatchProgress> {
-  return invoke<WatchProgress>("report_watch_progress", params);
+  if (isTauriRuntime()) return invoke<WatchProgress>("report_watch_progress", params);
+  return apiPost<WatchProgress>("/api/history/progress", params);
 }
 export async function markVideoWatched(
   videoId: string,
@@ -356,7 +441,15 @@ export async function markVideoWatched(
   durationSeconds: number,
   watched: boolean,
 ): Promise<WatchProgress> {
-  return invoke<WatchProgress>("mark_video_watched", {
+  if (isTauriRuntime()) {
+    return invoke<WatchProgress>("mark_video_watched", {
+      videoId,
+      channelId,
+      durationSeconds,
+      watched,
+    });
+  }
+  return apiPost<WatchProgress>("/api/history/mark", {
     videoId,
     channelId,
     durationSeconds,
@@ -364,78 +457,92 @@ export async function markVideoWatched(
   });
 }
 export async function removeHistoryItem(videoId: string): Promise<void> {
-  return invoke<void>("remove_history_item", { videoId });
+  if (isTauriRuntime()) return invoke<void>("remove_history_item", { videoId });
+  await apiDelete(`/api/history/${encodeURIComponent(videoId)}`).catch(() => {});
 }
 export async function getVideoProgress(videoId: string): Promise<WatchProgress | null> {
-  if (!isTauriRuntime()) return null;
-  return invoke<WatchProgress | null>("get_video_progress", { videoId });
+  if (isTauriRuntime()) return invoke<WatchProgress | null>("get_video_progress", { videoId });
+  return apiGet<WatchProgress | null>(`/api/history/progress/${encodeURIComponent(videoId)}`).catch(
+    () => null,
+  );
 }
 
-// Search, Playlists, Ratings & Comments (v0.7.0)
+// Search, Playlists, Ratings, Comments, Want to Watch & Muted Topics
 export async function searchYouTube(
   query: string,
   filterParams?: string | null,
   continuation?: string | null,
 ): Promise<FeedResponse> {
-  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
-  return invoke<FeedResponse>("search_youtube", {
-    query,
-    filterParams: filterParams ?? null,
-    continuation: continuation ?? null,
-  });
+  if (isTauriRuntime()) {
+    return invoke<FeedResponse>("search_youtube", {
+      query,
+      filterParams: filterParams ?? null,
+      continuation: continuation ?? null,
+    });
+  }
+  const qs = new URLSearchParams({ query });
+  if (filterParams) qs.set("filterParams", filterParams);
+  if (continuation) qs.set("continuation", continuation);
+  return apiGet<FeedResponse>(`/api/search?${qs.toString()}`).catch(() => PREVIEW_FEED_RESPONSE);
 }
 export async function getSearchSuggestions(query: string): Promise<string[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<string[]>("get_search_suggestions", { query });
+  if (isTauriRuntime()) return invoke<string[]>("get_search_suggestions", { query });
+  return apiGet<string[]>(`/api/search/suggestions?query=${encodeURIComponent(query)}`).catch(
+    () => [],
+  );
 }
 export async function getLibraryPlaylist(playlistId: string): Promise<FeedResponse> {
-  if (!isTauriRuntime()) return PREVIEW_FEED_RESPONSE;
-  return invoke<FeedResponse>("get_library_playlist", { playlistId });
+  if (isTauriRuntime()) return invoke<FeedResponse>("get_library_playlist", { playlistId });
+  return apiGet<FeedResponse>(`/api/library/${encodeURIComponent(playlistId)}`).catch(
+    () => PREVIEW_FEED_RESPONSE,
+  );
 }
 export async function rateVideo(
   videoId: string,
   rating: "LIKE" | "DISLIKE" | "INDIFFERENT",
 ): Promise<void> {
-  if (!isTauriRuntime()) return;
-  return invoke<void>("rate_video", { videoId, rating });
+  if (isTauriRuntime()) return invoke<void>("rate_video", { videoId, rating });
+  await apiPost("/api/rate", { videoId, rating }).catch(() => {});
 }
 export async function getVideoComments(videoId: string): Promise<CommentItem[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<CommentItem[]>("get_video_comments", { videoId });
+  if (isTauriRuntime()) return invoke<CommentItem[]>("get_video_comments", { videoId });
+  return apiGet<CommentItem[]>(`/api/comments/${encodeURIComponent(videoId)}`).catch(() => []);
 }
 export async function setWantToWatch(video: VideoSummary, want: boolean): Promise<string[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<string[]>("set_want_to_watch", { video, want });
+  if (isTauriRuntime()) return invoke<string[]>("set_want_to_watch", { video, want });
+  return apiPost<string[]>("/api/want_to_watch", { video, want }).catch(() => []);
 }
 export async function getWantToWatch(): Promise<VideoSummary[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<VideoSummary[]>("get_want_to_watch").catch(() => []);
+  if (isTauriRuntime()) return invoke<VideoSummary[]>("get_want_to_watch").catch(() => []);
+  return apiGet<VideoSummary[]>("/api/want_to_watch").catch(() => []);
 }
 export async function getWantToWatchIds(): Promise<string[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<string[]>("get_want_to_watch_ids").catch(() => []);
+  if (isTauriRuntime()) return invoke<string[]>("get_want_to_watch_ids").catch(() => []);
+  return apiGet<string[]>("/api/want_to_watch/ids").catch(() => []);
 }
 export async function getVideoRecommendations(videoId: string): Promise<VideoSummary[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<VideoSummary[]>("get_video_recommendations", { videoId }).catch(() => []);
+  if (isTauriRuntime()) return invoke<VideoSummary[]>("get_video_recommendations", { videoId }).catch(() => []);
+  return apiGet<VideoSummary[]>(`/api/recommendations/${encodeURIComponent(videoId)}`).catch(() => []);
 }
 export async function addMutedTopic(
   topic: string,
   sourceVideoId?: string | null,
 ): Promise<MutedTopic[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<MutedTopic[]>("add_muted_topic", {
-    topic,
-    sourceVideoId: sourceVideoId ?? null,
-  });
+  if (isTauriRuntime()) {
+    return invoke<MutedTopic[]>("add_muted_topic", {
+      topic,
+      sourceVideoId: sourceVideoId ?? null,
+    });
+  }
+  return apiPost<MutedTopic[]>("/api/muted_topics", { topic, sourceVideoId: sourceVideoId ?? null });
 }
 export async function removeMutedTopic(topic: string): Promise<MutedTopic[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<MutedTopic[]>("remove_muted_topic", { topic });
+  if (isTauriRuntime()) return invoke<MutedTopic[]>("remove_muted_topic", { topic });
+  return apiDelete<MutedTopic[]>(`/api/muted_topics?topic=${encodeURIComponent(topic)}`);
 }
 export async function listMutedTopics(): Promise<MutedTopic[]> {
-  if (!isTauriRuntime()) return [];
-  return invoke<MutedTopic[]>("list_muted_topics").catch(() => []);
+  if (isTauriRuntime()) return invoke<MutedTopic[]>("list_muted_topics").catch(() => []);
+  return apiGet<MutedTopic[]>("/api/muted_topics").catch(() => []);
 }
 
 export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
@@ -458,6 +565,7 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.8.9", title: "Black Screen & 403 PO-Token Fix", focus: "React hook crash fix + ErrorBoundary, 403 circuit breaker, 480p clean preview, auto-switch to Premium Player", status: "done" },
   { version: "v0.8.10", title: "Mini-Player Scale, Search History & Resource Log", focus: "Half-scale Mini-Player YouTube controls, search history + recommendation autocomplete, React.memo low-resource optimization & resources.log", status: "done" },
   { version: "v0.8.11", title: "Root Logs & Remove Rust Proxy Player", focus: "Write yt-rust.log & resources.log to <repo-root>/logs/, remove dual-element Rust Proxy player UI for a leaner single player", status: "done" },
+  { version: "v0.8.12", title: "Card Menu UX, Multi-Account, Bandwidth & Docker", focus: "Labeled ⋮ action menus, switchable 2+ accounts, Stats for nerds (off by default), expand auto-scroll, bandwidth monitoring & Docker Compose server", status: "done" },
   { version: "v0.9.0", title: "Updater & Beta Hardening", focus: "Auto-updater polish, release QA & InnerTube resilience", status: "planned" },
   { version: "v1.0.0", title: "Stable Production Release", focus: "Signed cross-platform builds & final v1.0.0 release", status: "planned" },
 ];

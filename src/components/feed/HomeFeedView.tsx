@@ -32,7 +32,7 @@ interface HomeFeedViewProps {
   strictAiKeywords: boolean;
   hideShortsDefault: boolean;
   hoverPreviewEnabled: boolean;
-  showLatencyPill: boolean;
+  statsForNerds: boolean;
   onToggleHideAi: () => void;
   mutedTopics: string[];
   onMuteTopic: (video: VideoSummary) => void;
@@ -74,7 +74,7 @@ export function HomeFeedView({
   strictAiKeywords,
   hideShortsDefault,
   hoverPreviewEnabled,
-  showLatencyPill,
+  statsForNerds,
   onToggleHideAi,
   mutedTopics,
   onMuteTopic,
@@ -147,10 +147,10 @@ export function HomeFeedView({
       <div className="feed-toolbar">
         <div className="feed-toolbar-left">
           <h1>Home</h1>
-          {showLatencyPill && activeFeed && (
+          {statsForNerds && activeFeed && (
             <span
               className={`source-pill source-${activeFeed.source}`}
-              title="Feed source and Rust read latency"
+              title="Feed source and Rust read latency (Stats for nerds)"
             >
               <Zap size={11} />
               <span>

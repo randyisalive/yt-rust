@@ -241,6 +241,174 @@ impl SessionStore for KeyringSessionStore {
     }
 }
 
+/// Persistent multi-account session vault stored in `sessions.json` (`0600` perms).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AccountSessionVault {
+    pub active_account_id: Option<String>,
+    pub sessions: BTreeMap<String, GoogleSession>,
+}
+
+/// Manages 2+ Google/YouTube account sessions cleanly in a single owner-only (`0600`) file
+/// with in-memory caching and automatic migration from legacy single-account `session.json`.
+pub struct MultiAccountSessionStore {
+    vault_path: PathBuf,
+    legacy_path: Option<PathBuf>,
+    state: Mutex<AccountSessionVault>,
+}
+
+impl MultiAccountSessionStore {
+    pub fn open(vault_path: impl AsRef<Path>, legacy_session_path: Option<PathBuf>) -> Self {
+        let vp = vault_path.as_ref().to_path_buf();
+        let mut vault = if vp.exists() {
+            std::fs::read_to_string(&vp)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<AccountSessionVault>(&raw).ok())
+                .unwrap_or_default()
+        } else {
+            AccountSessionVault::default()
+        };
+
+        // Seamless one-time migration from legacy single-account `session.json`.
+        if vault.sessions.is_empty() {
+            if let Some(ref lp) = legacy_session_path {
+                if lp.exists() {
+                    if let Ok(raw) = std::fs::read_to_string(lp) {
+                        if let Ok(sess) = serde_json::from_str::<GoogleSession>(&raw) {
+                            vault.active_account_id = Some("legacy".to_string());
+                            vault.sessions.insert("legacy".to_string(), sess);
+                            info!(from = %lp.display(), to = %vp.display(), "Migrated legacy session into multi-account vault");
+                        }
+                    }
+                }
+            }
+        }
+
+        let store = Self {
+            vault_path: vp,
+            legacy_path: legacy_session_path,
+            state: Mutex::new(vault),
+        };
+        let _ = store.persist_locked(&store.state.lock().expect("vault mutex poisoned"));
+        store
+    }
+
+    fn persist_locked(&self, vault: &AccountSessionVault) -> Result<()> {
+        if let Some(parent) = self.vault_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string(vault)?;
+        let tmp_path = self.vault_path.with_extension("json.tmp");
+        std::fs::write(&tmp_path, json.as_bytes())?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+
+        std::fs::rename(&tmp_path, &self.vault_path)?;
+        Ok(())
+    }
+
+    pub fn save_for_account(&self, account_id: &str, session: &GoogleSession) -> Result<()> {
+        let mut vault = self.state.lock().expect("vault mutex poisoned");
+        vault.sessions.remove("legacy");
+        vault
+            .sessions
+            .insert(account_id.to_string(), session.clone());
+        vault.active_account_id = Some(account_id.to_string());
+        self.persist_locked(&vault)?;
+        info!(account_id = %account_id, total = vault.sessions.len(), "Saved account session to multi-account vault");
+        Ok(())
+    }
+
+    pub fn set_active(&self, account_id: &str) -> Result<bool> {
+        let mut vault = self.state.lock().expect("vault mutex poisoned");
+        if !vault.sessions.contains_key(account_id) {
+            return Ok(false);
+        }
+        vault.active_account_id = Some(account_id.to_string());
+        self.persist_locked(&vault)?;
+        Ok(true)
+    }
+
+    pub fn active_account_id(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("vault mutex poisoned")
+            .active_account_id
+            .clone()
+    }
+
+    pub fn list_account_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .expect("vault mutex poisoned")
+            .sessions
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    pub fn load_for_account(&self, account_id: &str) -> Option<GoogleSession> {
+        self.state
+            .lock()
+            .expect("vault mutex poisoned")
+            .sessions
+            .get(account_id)
+            .cloned()
+    }
+
+    pub fn remove_account(&self, account_id: &str) -> Result<Option<String>> {
+        let mut vault = self.state.lock().expect("vault mutex poisoned");
+        vault.sessions.remove(account_id);
+        if vault.active_account_id.as_deref() == Some(account_id) {
+            vault.active_account_id = vault.sessions.keys().next().cloned();
+        }
+        let next_active = vault.active_account_id.clone();
+        self.persist_locked(&vault)?;
+        Ok(next_active)
+    }
+
+    pub fn clear_all(&self) -> Result<()> {
+        let mut vault = self.state.lock().expect("vault mutex poisoned");
+        vault.sessions.clear();
+        vault.active_account_id = None;
+        if self.vault_path.exists() {
+            std::fs::remove_file(&self.vault_path)?;
+        }
+        if let Some(ref lp) = self.legacy_path {
+            if lp.exists() {
+                let _ = std::fs::remove_file(lp);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SessionStore for MultiAccountSessionStore {
+    fn save(&self, session: &GoogleSession) -> Result<()> {
+        let target_id = self
+            .active_account_id()
+            .unwrap_or_else(|| "default".to_string());
+        self.save_for_account(&target_id, session)
+    }
+
+    fn load(&self) -> Result<Option<GoogleSession>> {
+        let vault = self.state.lock().expect("vault mutex poisoned");
+        if let Some(ref active) = vault.active_account_id {
+            if let Some(sess) = vault.sessions.get(active) {
+                return Ok(Some(sess.clone()));
+            }
+        }
+        Ok(vault.sessions.values().next().cloned())
+    }
+
+    fn clear(&self) -> Result<()> {
+        self.clear_all()
+    }
+}
+
 /// Test-friendly in-memory session store.
 #[derive(Default)]
 pub struct InMemorySessionStore {
@@ -309,5 +477,40 @@ mod tests {
         store.clear().unwrap();
         assert!(store.load().unwrap().is_none());
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn multi_account_vault_switches_and_removes_cleanly() {
+        let nonce = Utc::now().timestamp_nanos_opt().unwrap_or(2);
+        let vault_path = std::env::temp_dir().join(format!("yt-rust-vault-{nonce}.json"));
+        let store = MultiAccountSessionStore::open(&vault_path, None);
+
+        let s1 = GoogleSession::from_cookie_pairs(vec![
+            ("SAPISID".into(), "sap1".into()),
+            ("SID".into(), "sid1".into()),
+        ])
+        .unwrap();
+        let s2 = GoogleSession::from_cookie_pairs(vec![
+            ("SAPISID".into(), "sap2".into()),
+            ("SID".into(), "sid2".into()),
+        ])
+        .unwrap();
+
+        store.save_for_account("@first", &s1).unwrap();
+        store.save_for_account("@second", &s2).unwrap();
+        assert_eq!(store.active_account_id().as_deref(), Some("@second"));
+        assert_eq!(store.list_account_ids().len(), 2);
+        assert_eq!(store.load().unwrap().unwrap().sapisid, "sap2");
+
+        assert!(store.set_active("@first").unwrap());
+        assert_eq!(store.load().unwrap().unwrap().sapisid, "sap1");
+
+        let next = store.remove_account("@first").unwrap();
+        assert_eq!(next.as_deref(), Some("@second"));
+        assert_eq!(store.load().unwrap().unwrap().sapisid, "sap2");
+
+        store.clear_all().unwrap();
+        assert!(store.load().unwrap().is_none());
+        assert!(!vault_path.exists());
     }
 }

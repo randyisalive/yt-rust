@@ -14,6 +14,7 @@ interface SearchViewProps {
   loadingMore: boolean;
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
+  statsForNerds: boolean;
   onToggleHideAi: () => void;
   onFilter: (params: string | null) => void;
   onLoadMore: () => void;
@@ -42,6 +43,7 @@ export function SearchView({
   loadingMore,
   hideAiVideos,
   strictAiKeywords,
+  statsForNerds,
   onToggleHideAi,
   onFilter,
   onLoadMore,
@@ -66,7 +68,9 @@ export function SearchView({
       <div className="feed-toolbar">
         <div className="feed-toolbar-left">
           <h1>Search: &ldquo;{query}&rdquo;</h1>
-          {feed && <span className="pill-muted">{feed.latencyMs.toFixed(0)} ms</span>}
+          {statsForNerds && feed && (
+            <span className="pill-muted">{feed.latencyMs.toFixed(0)} ms</span>
+          )}
         </div>
       </div>
 

@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Check,
+  ChevronDown,
   Clock,
   Crown,
   Info,
@@ -8,7 +10,9 @@ import {
   Menu,
   RefreshCw,
   Search,
+  Trash2,
   User,
+  UserPlus,
   X,
 } from "lucide-react";
 import { getSearchSuggestions } from "../../lib/ipc";
@@ -40,9 +44,13 @@ function saveSearchHistory(items: string[]) {
 interface TopBarProps {
   appInfo: AppInfo | null;
   account: Account | null;
+  accounts: Account[];
   onOpenMobileMenu: () => void;
   onOpenAbout: () => void;
   onOpenSignIn: () => void;
+  onAddAccount: () => void;
+  onSwitchAccount: (accountId: string) => void;
+  onRemoveAccount: (accountId: string) => void;
   onSignOut: () => void;
   onRefreshAccount: () => void;
   onSearch: (query: string) => void;
@@ -52,9 +60,13 @@ interface TopBarProps {
 export function TopBar({
   appInfo,
   account,
+  accounts,
   onOpenMobileMenu,
   onOpenAbout,
   onOpenSignIn,
+  onAddAccount,
+  onSwitchAccount,
+  onRemoveAccount,
   onSignOut,
   onRefreshAccount,
   onSearch,
@@ -66,6 +78,27 @@ export function TopBar({
   const [focused, setFocused] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Close account switcher dropdown on outside click / Escape.
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAccountMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [accountMenuOpen]);
 
   // Live YouTube search recommendations (debounced to save network & CPU).
   useEffect(() => {
@@ -149,6 +182,7 @@ export function TopBar({
   };
 
   const showDropdown = focused && combinedItems.length > 0;
+  const savedAccounts = accounts.length > 0 ? accounts : account ? [account] : [];
 
   return (
     <header
@@ -338,42 +372,140 @@ export function TopBar({
         </button>
 
         {account ? (
-          <div className="account-pill">
-            {account.avatarUrl ? (
-              <img
-                className="account-avatar"
-                src={account.avatarUrl}
-                alt={account.displayName}
-                decoding="async"
-              />
-            ) : (
-              <span className="account-avatar account-avatar-fallback">
-                <User size={13} />
-              </span>
-            )}
-            <span className="account-name">{account.displayName}</span>
-            {account.isPremium && (
-              <span className="premium-badge" title="YouTube Premium detected">
-                <Crown size={11} />
-                <span className="premium-badge-text">Premium</span>
-              </span>
-            )}
+          <div className="account-switcher-wrap" ref={accountMenuRef}>
             <button
-              className="icon-button-xs"
-              onClick={onRefreshAccount}
-              title="Refresh account & Premium status"
-              aria-label="Refresh account"
+              type="button"
+              className="account-pill account-pill-btn"
+              aria-haspopup="menu"
+              aria-expanded={accountMenuOpen}
+              onClick={() => setAccountMenuOpen((v) => !v)}
+              title="Switch account or manage profile"
             >
-              <RefreshCw size={13} />
+              {account.avatarUrl ? (
+                <img
+                  className="account-avatar"
+                  src={account.avatarUrl}
+                  alt={account.displayName}
+                  decoding="async"
+                />
+              ) : (
+                <span className="account-avatar account-avatar-fallback">
+                  <User size={13} />
+                </span>
+              )}
+              <span className="account-name">{account.displayName}</span>
+              {account.isPremium && (
+                <span className="premium-badge" title="YouTube Premium detected">
+                  <Crown size={11} />
+                  <span className="premium-badge-text">Premium</span>
+                </span>
+              )}
+              {savedAccounts.length > 1 && (
+                <span className="account-count-pill">{savedAccounts.length}</span>
+              )}
+              <ChevronDown size={13} className="account-chevron" />
             </button>
-            <button
-              className="icon-button-xs"
-              onClick={onSignOut}
-              title="Sign out"
-              aria-label="Sign out"
-            >
-              <LogOut size={13} />
-            </button>
+
+            {accountMenuOpen && (
+              <div className="account-dropdown" role="menu" aria-label="Accounts">
+                <div className="account-dropdown-header">
+                  <span>Accounts ({savedAccounts.length})</span>
+                </div>
+
+                <div className="account-dropdown-list">
+                  {savedAccounts.map((acc) => {
+                    const isActive = acc.id === account.id;
+                    return (
+                      <div
+                        key={acc.id}
+                        className={`account-dropdown-item ${isActive ? "account-dropdown-item-active" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="account-dropdown-main"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            if (!isActive) onSwitchAccount(acc.id);
+                          }}
+                        >
+                          {acc.avatarUrl ? (
+                            <img src={acc.avatarUrl} alt={acc.displayName} className="account-avatar" />
+                          ) : (
+                            <span className="account-avatar account-avatar-fallback">
+                              <User size={13} />
+                            </span>
+                          )}
+                          <span className="account-dropdown-meta">
+                            <span className="account-dropdown-name">
+                              {acc.displayName}
+                              {acc.isPremium && (
+                                <Crown size={11} className="account-premium-inline" />
+                              )}
+                            </span>
+                            <span className="account-dropdown-handle">{acc.handle ?? acc.id}</span>
+                          </span>
+                          {isActive && <Check size={14} className="text-green" />}
+                        </button>
+                        {savedAccounts.length > 1 && (
+                          <button
+                            type="button"
+                            className="suggestion-remove-btn"
+                            title={`Remove ${acc.displayName}`}
+                            aria-label={`Remove ${acc.displayName}`}
+                            onClick={() => {
+                              setAccountMenuOpen(false);
+                              onRemoveAccount(acc.id);
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="account-dropdown-divider" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="video-action-item"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onAddAccount();
+                  }}
+                >
+                  <UserPlus size={14} />
+                  <span>Add another account</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="video-action-item"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onRefreshAccount();
+                  }}
+                >
+                  <RefreshCw size={14} />
+                  <span>Refresh profile &amp; Premium</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="video-action-item video-action-danger"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onSignOut();
+                  }}
+                >
+                  <LogOut size={14} />
+                  <span>Sign out of all accounts</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <button className="chip-button" onClick={onOpenSignIn}>
@@ -389,7 +521,7 @@ export function TopBar({
           aria-label="About & Build Info"
         >
           <Info size={18} />
-          <span className="topbar-ver">{appInfo ? `v${appInfo.version}` : "v0.8.10"}</span>
+          <span className="topbar-ver">{appInfo ? `v${appInfo.version}` : "v0.8.12"}</span>
         </button>
       </div>
     </header>

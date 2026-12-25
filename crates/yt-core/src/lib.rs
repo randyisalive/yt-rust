@@ -1,5 +1,6 @@
 pub mod ai_engine;
 pub mod auth;
+pub mod bandwidth;
 pub mod cache;
 pub mod config;
 pub mod error;
@@ -11,9 +12,10 @@ pub mod sync;
 pub use ai_engine::{evaluate_ai_signals, AiEvaluation};
 
 pub use auth::{
-    AuthClient, CachingSessionStore, FileSessionStore, GoogleSession, InMemorySessionStore,
-    KeyringSessionStore, SessionStore,
+    AccountSessionVault, AuthClient, CachingSessionStore, FileSessionStore, GoogleSession,
+    InMemorySessionStore, KeyringSessionStore, MultiAccountSessionStore, SessionStore,
 };
+pub use bandwidth::{BandwidthCategory, BandwidthStats, BandwidthTracker, HourlyBandwidthBucket};
 pub use cache::{
     CacheStats, CachedAiStatus, DailyWatchBucket, Database, DbHealth, FlaggedAiChannel,
     MemoryCache, MutedTopic, ThumbnailCache, ThumbnailCacheStats, TopChannelStat, UserStats,

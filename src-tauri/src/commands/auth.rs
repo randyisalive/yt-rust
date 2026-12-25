@@ -13,6 +13,8 @@ use crate::AppState;
 const AUTH_WINDOW_LABEL: &str = "google-auth";
 const GOOGLE_LOGIN_URL: &str =
     "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&continue=https%3A%2F%2Fwww.youtube.com%2F";
+const GOOGLE_ADD_ACCOUNT_URL: &str =
+    "https://accounts.google.com/AddSession?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F";
 const AUTH_EVENT_NAME: &str = "auth:state-changed";
 
 static AUTH_FLOW_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -22,30 +24,36 @@ static AUTH_FLOW_RUNNING: AtomicBool = AtomicBool::new(false);
 pub struct AuthState {
     pub is_authenticated: bool,
     pub account: Option<Account>,
+    #[serde(default)]
+    pub accounts: Vec<Account>,
     pub has_keychain_session: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-#[tauri::command]
-pub fn get_auth_state(state: State<'_, AppState>) -> Result<AuthState, String> {
+fn build_auth_state(state: &AppState, error: Option<String>) -> AuthState {
     let has_keychain_session = state
         .session_store
         .load()
         .map(|opt| opt.is_some())
         .unwrap_or(false);
-    let account = state.db.get_active_account().map_err(|e| e.to_string())?;
+    let account = state.db.get_active_account().ok().flatten();
+    let accounts = state.db.list_accounts().unwrap_or_default();
 
-    Ok(AuthState {
+    AuthState {
         is_authenticated: has_keychain_session && account.is_some(),
         account,
+        accounts,
         has_keychain_session,
-        error: None,
-    })
+        error,
+    }
 }
 
-/// Snapshot of the auth WebView's current URL and relevant Google/YouTube cookies,
-/// fetched safely on the OS main thread (required for reliable WKWebView cookie reads on macOS).
+#[tauri::command]
+pub fn get_auth_state(state: State<'_, AppState>) -> Result<AuthState, String> {
+    Ok(build_auth_state(&state, None))
+}
+
 struct WebViewSnapshot {
     host: Option<String>,
     cookies: Vec<(String, String)>,
@@ -67,17 +75,14 @@ async fn read_auth_snapshot(app: &AppHandle) -> Option<WebViewSnapshot> {
         let mut cookies_map = std::collections::BTreeMap::<String, String>::new();
         let mut errors = Vec::new();
 
-        // 1. Read ALL cookies in the WebView cookie store (avoids leading-dot domain mismatches in WKWebView).
         match win.cookies() {
             Ok(all) => {
-                // First pass: google.com cookies
                 for c in &all {
                     let domain = c.domain().unwrap_or("");
                     if domain.ends_with("google.com") {
                         cookies_map.insert(c.name().to_string(), c.value().to_string());
                     }
                 }
-                // Second pass: youtube.com cookies take precedence
                 for c in &all {
                     let domain = c.domain().unwrap_or("");
                     if domain.ends_with("youtube.com") {
@@ -90,7 +95,6 @@ async fn read_auth_snapshot(app: &AppHandle) -> Option<WebViewSnapshot> {
             }
         }
 
-        // 2. Also query explicit URL-scoped cookies as backup (e.g. Windows WebView2 / Linux WebKitGTK).
         for raw_url in [
             "https://accounts.google.com",
             "https://youtube.com",
@@ -129,27 +133,36 @@ async fn read_auth_snapshot(app: &AppHandle) -> Option<WebViewSnapshot> {
     rx.await.ok().flatten()
 }
 
-#[tauri::command]
-pub async fn start_google_sign_in(app: AppHandle) -> Result<(), String> {
-    // Focus existing auth window if already open.
+async fn open_auth_window(app: AppHandle, target_url: &str, clear_first: bool) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window(AUTH_WINDOW_LABEL) {
         let _ = existing.set_focus();
         return Ok(());
     }
 
-    let login_url = Url::parse(GOOGLE_LOGIN_URL).map_err(|e| e.to_string())?;
+    let login_url = Url::parse(target_url).map_err(|e| e.to_string())?;
     let auth_window = WebviewWindowBuilder::new(
         &app,
         AUTH_WINDOW_LABEL,
         WebviewUrl::External(login_url),
     )
-    .title("Sign in with Google — yt-rust")
+    .title(if clear_first {
+        "Add Google Account — yt-rust"
+    } else {
+        "Sign in with Google — yt-rust"
+    })
     .inner_size(520.0, 680.0)
     .min_inner_size(420.0, 560.0)
     .center()
     .resizable(true)
     .build()
     .map_err(|e| format!("Failed to open Google sign-in window: {e}"))?;
+
+    if clear_first {
+        let _ = auth_window.clear_all_browsing_data();
+        if let Ok(fresh_url) = Url::parse(GOOGLE_LOGIN_URL) {
+            let _ = auth_window.navigate(fresh_url);
+        }
+    }
 
     if AUTH_FLOW_RUNNING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -159,18 +172,15 @@ pub async fn start_google_sign_in(app: AppHandle) -> Result<(), String> {
     }
 
     let app_handle = app.clone();
-    let _ = auth_window;
-
     tauri::async_runtime::spawn(async move {
         let mut logged_missing_cookies = false;
         let mut completed = false;
 
-        info!("Started Google sign-in polling loop");
+        info!(clear_first, "Started Google sign-in polling loop");
 
         loop {
             tokio::time::sleep(Duration::from_millis(650)).await;
 
-            // Stop polling if user closed the sign-in window manually.
             if app_handle.get_webview_window(AUTH_WINDOW_LABEL).is_none() {
                 info!("Google sign-in window closed before completion");
                 break;
@@ -219,15 +229,8 @@ pub async fn start_google_sign_in(app: AppHandle) -> Result<(), String> {
         }
 
         if !completed {
-            let _ = app_handle.emit(
-                AUTH_EVENT_NAME,
-                AuthState {
-                    is_authenticated: false,
-                    account: None,
-                    has_keychain_session: false,
-                    error: None,
-                },
-            );
+            let state = app_handle.state::<AppState>();
+            let _ = app_handle.emit(AUTH_EVENT_NAME, build_auth_state(&state, None));
         }
 
         AUTH_FLOW_RUNNING.store(false, Ordering::SeqCst);
@@ -236,29 +239,25 @@ pub async fn start_google_sign_in(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub async fn start_google_sign_in(app: AppHandle) -> Result<(), String> {
+    open_auth_window(app, GOOGLE_LOGIN_URL, false).await
+}
+
+#[tauri::command]
+pub async fn add_google_account(app: AppHandle) -> Result<(), String> {
+    open_auth_window(app, GOOGLE_ADD_ACCOUNT_URL, true).await
+}
+
 async fn finalize_sign_in(app: &AppHandle, session: GoogleSession) {
     let state = app.state::<AppState>();
-
-    if let Err(err) = state.session_store.save(&session) {
-        warn!(error = %err, "Failed to persist Google session in OS Keychain");
-        let _ = app.emit(
-            AUTH_EVENT_NAME,
-            AuthState {
-                is_authenticated: false,
-                account: None,
-                has_keychain_session: false,
-                error: Some(format!("Failed saving session to Keychain: {err}")),
-            },
-        );
-        return;
-    }
 
     let account = match state.auth_client.fetch_account_profile(&session).await {
         Ok(acc) => acc,
         Err(err) => {
             warn!(error = %err, "Could not fetch full account profile immediately; using fallback");
             Account {
-                id: "google-account".to_string(),
+                id: format!("google-{}", chrono::Utc::now().timestamp()),
                 display_name: "YouTube Account".to_string(),
                 handle: None,
                 avatar_url: None,
@@ -268,25 +267,103 @@ async fn finalize_sign_in(app: &AppHandle, session: GoogleSession) {
         }
     };
 
+    if let Err(err) = state.account_sessions.save_for_account(&account.id, &session) {
+        warn!(error = %err, "Failed to persist Google session in multi-account vault");
+        let _ = app.emit(
+            AUTH_EVENT_NAME,
+            build_auth_state(&state, Some(format!("Failed saving session: {err}"))),
+        );
+        return;
+    }
+
     if let Err(err) = state.db.upsert_account(&account) {
         warn!(error = %err, "Failed saving account profile to SQLite");
     }
+    let _ = state.db.set_active_account_id(Some(&account.id));
+    let _ = state.db.clear_active_feed_cache();
+    state.cache.clear();
 
+    let next_state = build_auth_state(&state, None);
     info!(
         account_id = %account.id,
+        total_accounts = next_state.accounts.len(),
         is_premium = account.is_premium,
         "Emitting authenticated state to main window"
     );
 
-    let _ = app.emit(
-        AUTH_EVENT_NAME,
-        AuthState {
-            is_authenticated: true,
-            account: Some(account),
-            has_keychain_session: true,
-            error: None,
-        },
-    );
+    let _ = app.emit(AUTH_EVENT_NAME, next_state);
+}
+
+#[tauri::command]
+pub async fn switch_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<AuthState, String> {
+    let found = state
+        .account_sessions
+        .set_active(&account_id)
+        .map_err(|e| e.to_string())?;
+    if !found {
+        return Err(format!("No saved session found for account '{account_id}'."));
+    }
+
+    state
+        .db
+        .set_active_account_id(Some(&account_id))
+        .map_err(|e| e.to_string())?;
+    let _ = state.db.clear_active_feed_cache();
+    state.cache.clear();
+
+    let next_state = build_auth_state(&state, None);
+    let _ = app.emit(AUTH_EVENT_NAME, next_state.clone());
+    info!(account_id = %account_id, "Switched active YouTube account");
+    Ok(next_state)
+}
+
+#[tauri::command]
+pub async fn remove_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<AuthState, String> {
+    let next_active = state
+        .account_sessions
+        .remove_account(&account_id)
+        .map_err(|e| e.to_string())?;
+    state
+        .db
+        .delete_account(&account_id)
+        .map_err(|e| e.to_string())?;
+    let _ = state.db.set_active_account_id(next_active.as_deref());
+    let _ = state.db.clear_active_feed_cache();
+    state.cache.clear();
+
+    let next_state = build_auth_state(&state, None);
+    let _ = app.emit(AUTH_EVENT_NAME, next_state.clone());
+    info!(removed = %account_id, next_active = ?next_active, "Removed saved account");
+    Ok(next_state)
+}
+
+#[tauri::command]
+pub async fn import_cookie_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cookie_header: String,
+) -> Result<AuthState, String> {
+    let pairs: Vec<(String, String)> = cookie_header
+        .split(';')
+        .filter_map(|part| part.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+
+    let session = GoogleSession::from_cookie_pairs(pairs).ok_or_else(|| {
+        "Cookie string is missing required YouTube auth cookies (SAPISID and SID/SSID/HSID/LOGIN_INFO)."
+            .to_string()
+    })?;
+
+    finalize_sign_in(&app, session).await;
+    Ok(build_auth_state(&state, None))
 }
 
 #[tauri::command]
@@ -303,30 +380,28 @@ pub async fn refresh_account(state: State<'_, AppState>) -> Result<AuthState, St
         .await
         .map_err(|e| e.to_string())?;
 
+    let _ = state.account_sessions.save_for_account(&account.id, &session);
     state.db.upsert_account(&account).map_err(|e| e.to_string())?;
+    let _ = state.db.set_active_account_id(Some(&account.id));
 
-    Ok(AuthState {
-        is_authenticated: true,
-        account: Some(account),
-        has_keychain_session: true,
-        error: None,
-    })
+    Ok(build_auth_state(&state, None))
 }
 
 #[tauri::command]
 pub async fn sign_out(app: AppHandle, state: State<'_, AppState>) -> Result<AuthState, String> {
-    state.session_store.clear().map_err(|e| e.to_string())?;
+    state.account_sessions.clear_all().map_err(|e| e.to_string())?;
     state.db.clear_user_data().map_err(|e| e.to_string())?;
     state.cache.clear();
 
     let next_state = AuthState {
         is_authenticated: false,
         account: None,
+        accounts: Vec::new(),
         has_keychain_session: false,
         error: None,
     };
 
     let _ = app.emit(AUTH_EVENT_NAME, next_state.clone());
-    info!("Signed out: cleared OS Keychain session, SQLite user tables, and L1 memory cache");
+    info!("Signed out of all saved accounts");
     Ok(next_state)
 }

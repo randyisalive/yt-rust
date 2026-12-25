@@ -41,6 +41,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v0.8.9** | Black Screen & 403 PO-Token Fix | Fix React hook crash + `ErrorBoundary`, HTTP 403 circuit breaker, 480p clean preview, seamless auto-switch to Premium Player | `[x]` | `v0.8.9` |
 | **v0.8.10** | Mini-Player Scale, Search History & Resource Log | Half-scale Mini-Player YouTube controls, search history + recommendation autocomplete, `React.memo` low-resource optimization & `resources.log` | `[x]` | `v0.8.10` |
 | **v0.8.11** | Root Logs & Remove Rust Proxy Player | Write `yt-rust.log` & `resources.log` to `<repo-root>/logs/`, remove dual-element Rust Proxy video player mode | `[x]` | `v0.8.11` |
+| **v0.8.12** | Card Menu UX, Multi-Account, Bandwidth & Docker | Labeled `⋮` action menus, switchable 2+ accounts, toggleable Stats for nerds (off by default), expand auto-scroll, bandwidth monitoring & Docker Compose server | `[x]` | `v0.8.12` |
 | **v0.9.0** | Updater & Resilience | Auto-updater polish, release QA & InnerTube client resilience | `[ ]` | `v0.9.0` |
 | **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation | `[ ]` | `v1.0.0` |
 

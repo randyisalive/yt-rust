@@ -5,6 +5,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.8.12] - 2026-12-25 — Card Menu UX, Multi-Account Switcher, Stats for Nerds, Expand Auto-Scroll, Bandwidth Monitor & Docker Compose
+
+### Added
+- **Multi-Account Switcher (2+ Google Accounts)**:
+  - Added `AccountSessionVault` & `MultiAccountSessionStore` (`sessions.json`, `0600` perms, automatic migration from legacy `session.json`) in `crates/yt-core/src/auth/session.rs` and SQLite multi-account tracking (`list_accounts`, `set_active_account_id`, `delete_account`).
+  - Added Tauri commands `add_google_account` (opens clean `AddSession` WebView clearing prior cookies so a 2nd account can be added), `switch_account`, `remove_account`, and `import_cookie_session`.
+  - Upgraded `TopBar` account pill into a clickable switcher dropdown listing all saved accounts, active check, 1-click switch, remove, **`Add another account`**, refresh, and sign out.
+  - Added `ImportCookiesModal.tsx` for connecting/adding accounts in self-hosted Docker / Web browser mode.
+- **Toggleable "Stats for nerds" (Disabled by Default)**:
+  - Added `statsForNerds: false` preference (hiding `Live InnerTube · 385.8 ms` on Home and latency badges on Search unless explicitly enabled under **Settings → Interface & Storage → Stats for nerds**).
+- **Bandwidth Monitoring (`crates/yt-core/src/bandwidth.rs`, SQLite schema v7)**:
+  - Lock-free atomic `BandwidthTracker` counting egress, ingress, upstream RX/TX, requests, live/peak throughput, and category breakdown (`Media`, `API`, `Embed`, `Static`).
+  - Persists hourly rollups in SQLite `bandwidth_hourly` (flushed every 30s) and appends timestamped entries to `logs/bandwidth.log` every 5 minutes.
+  - Added live **Server & Network Bandwidth** dashboard (live throughput, session/today/all-time totals, breakdown bar, 24-hour chart, reset button) in **User & Server Stats**.
+- **Docker Compose Self-Hosted Deployment (`crates/yt-server`, `Dockerfile`, `docker-compose.yml`)**:
+  - New headless Rust `axum` server (`crates/yt-server`) exposing `/api/*`, same-origin `/embed/{id}` and `/stream/{token}`, static React SPA serving, bandwidth middleware, and `/api/health`.
+  - Multi-stage `Dockerfile` + `docker-compose.yml` persisting `/data` (SQLite + sessions) and mounting `./logs:/app/logs`.
+  - Updated `src/lib/ipc.ts` with a dual Tauri / REST `/api/*` bridge so the exact same frontend runs natively on macOS and in Docker.
+
+### Changed & Fixed
+- **Clearer Card Action UX (`VideoCard.tsx`)**: Replaced cryptic tiny hover icon buttons with a single clean **`⋮`** button opening a text-labeled dropdown menu (`Save to Want to Watch`, `Mark as watched`, `Don't recommend this topic`, `Report as AI-generated`, `Remove from history`).
+- **Mini-Player Expand Auto-Scroll (`App.tsx`)**: Expanding from Mini-Player (or opening any video) now immediately scrolls the content pane to `top: 0` so the playing video is visible right away.
+
 ## [0.8.11] - 2026-12-25 — Root Source Folder Logs & Remove Rust Proxy Video Player
 
 ### Changed

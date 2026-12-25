@@ -50,6 +50,7 @@ export interface Account {
 export interface AuthState {
   isAuthenticated: boolean;
   account: Account | null;
+  accounts?: Account[];
   hasKeychainSession: boolean;
   error?: string | null;
 }
@@ -307,6 +308,43 @@ export interface AiCheckResult {
   userAiReport: number;
 }
 
+export interface HourlyBandwidthBucket {
+  hourBucket: number;
+  hourLabel: string;
+  egressBytes: number;
+  ingressBytes: number;
+  upstreamRxBytes: number;
+  upstreamTxBytes: number;
+  requests: number;
+}
+
+export interface BandwidthStats {
+  startedAt: number;
+  uptimeSeconds: number;
+  requestsServed: number;
+  sessionEgressBytes: number;
+  sessionIngressBytes: number;
+  sessionUpstreamRxBytes: number;
+  sessionUpstreamTxBytes: number;
+  todayEgressBytes: number;
+  todayIngressBytes: number;
+  todayUpstreamRxBytes: number;
+  todayUpstreamTxBytes: number;
+  allTimeEgressBytes: number;
+  allTimeIngressBytes: number;
+  allTimeUpstreamRxBytes: number;
+  allTimeUpstreamTxBytes: number;
+  currentEgressBps: number;
+  currentUpstreamBps: number;
+  peakEgressBps: number;
+  apiBytes: number;
+  mediaBytes: number;
+  staticBytes: number;
+  embedBytes: number;
+  last24Hours: HourlyBandwidthBucket[];
+  logFilePath: string | null;
+}
+
 export interface UserPreferences {
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
@@ -320,6 +358,7 @@ export interface UserPreferences {
   confirmBeforeSwitchVideo: boolean;
   startCollapsed: boolean;
   showLatencyPill: boolean;
+  statsForNerds: boolean;
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -334,7 +373,8 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   minimizeOnNavigate: true,
   confirmBeforeSwitchVideo: true,
   startCollapsed: false,
-  showLatencyPill: true,
+  showLatencyPill: false,
+  statsForNerds: false,
 };
 
 export type NavSection =

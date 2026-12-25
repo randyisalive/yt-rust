@@ -1,17 +1,30 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   BarChart3,
   Clock,
   CheckCircle2,
   Database,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldBan,
   TvMinimalPlay,
   Zap,
 } from "lucide-react";
-import { getCacheStats, getThumbnailCacheStats, getUserStats } from "../../lib/ipc";
-import type { CacheStats, ThumbnailCacheStats, UserStats } from "../../types/app";
+import {
+  getBandwidthStats,
+  getCacheStats,
+  getThumbnailCacheStats,
+  getUserStats,
+  resetBandwidthStats,
+} from "../../lib/ipc";
+import type {
+  BandwidthStats,
+  CacheStats,
+  ThumbnailCacheStats,
+  UserStats,
+} from "../../types/app";
 
 interface UserStatsViewProps {
   onOpenChannel: (channelId: string) => void;
@@ -29,26 +42,34 @@ function formatDuration(seconds: number): string {
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatRate(bps: number): string {
+  return `${formatBytes(bps)}/s`;
 }
 
 export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
   const [stats, setStats] = useState<UserStats | null>(null);
   const [cache, setCache] = useState<CacheStats | null>(null);
   const [thumbs, setThumbs] = useState<ThumbnailCacheStats | null>(null);
+  const [bandwidth, setBandwidth] = useState<BandwidthStats | null>(null);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [u, c, t] = await Promise.all([
+      const [u, c, t, b] = await Promise.all([
         getUserStats(),
         getCacheStats(),
         getThumbnailCacheStats(),
+        getBandwidthStats(),
       ]);
       setStats(u);
       setCache(c);
       setThumbs(t);
+      setBandwidth(b);
     } finally {
       setLoading(false);
     }
@@ -56,6 +77,12 @@ export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => {
+      void getBandwidthStats().then((b) => {
+        if (b) setBandwidth(b);
+      });
+    }, 5000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const maxDaySeconds = Math.max(
@@ -66,6 +93,17 @@ export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
     1,
     ...(stats?.topChannels.map((c) => c.watchedSeconds) ?? [1]),
   );
+  const maxHourBytes = Math.max(
+    1,
+    ...(bandwidth?.last24Hours.map((h) => h.egressBytes + h.upstreamRxBytes) ?? [1]),
+  );
+  const totalBreakdown = Math.max(
+    1,
+    (bandwidth?.apiBytes ?? 0) +
+      (bandwidth?.mediaBytes ?? 0) +
+      (bandwidth?.embedBytes ?? 0) +
+      (bandwidth?.staticBytes ?? 0),
+  );
 
   return (
     <div className="content-container">
@@ -73,9 +111,9 @@ export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
         <div className="feed-toolbar-left">
           <h1>
             <BarChart3 size={20} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
-            User Stats
+            User &amp; Server Stats
           </h1>
-          <span className="pill-muted">YouTube &amp; yt-rust activity</span>
+          <span className="pill-muted">YouTube activity, cache &amp; bandwidth monitor</span>
         </div>
 
         <button className="primary-btn compact-btn" onClick={() => void load()} disabled={loading}>
@@ -129,6 +167,130 @@ export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
         </article>
       </section>
 
+      {/* Server & Network Bandwidth Monitor */}
+      <section className="roadmap-card bandwidth-section">
+        <div className="feed-toolbar">
+          <div>
+            <h2>
+              <Activity size={16} /> Server &amp; Network Bandwidth
+            </h2>
+            <p className="muted-text">
+              Live egress, upstream YouTube traffic &amp; 24-hour rollup (auto-logged to{" "}
+              <code>bandwidth.log</code>)
+            </p>
+          </div>
+          <button
+            type="button"
+            className="ghost-toolbar-btn"
+            onClick={() => {
+              void resetBandwidthStats().then((b) => {
+                if (b) setBandwidth(b);
+              });
+            }}
+          >
+            <RotateCcw size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
+            Reset Bandwidth
+          </button>
+        </div>
+
+        <div className="stats-grid" style={{ marginTop: 14 }}>
+          <article className="stat-card bw-mini-card">
+            <div className="stat-header"><span>Live Throughput</span></div>
+            <div className="stat-value mono">{formatRate(bandwidth?.currentEgressBps ?? 0)}</div>
+            <div className="stat-meta mono">
+              Up: {formatRate(bandwidth?.currentUpstreamBps ?? 0)} · Peak:{" "}
+              {formatRate(bandwidth?.peakEgressBps ?? 0)}
+            </div>
+          </article>
+
+          <article className="stat-card bw-mini-card">
+            <div className="stat-header"><span>Session Transfer</span></div>
+            <div className="stat-value mono">
+              {formatBytes(bandwidth?.sessionEgressBytes ?? 0)}
+            </div>
+            <div className="stat-meta mono">
+              Upstream rx: {formatBytes(bandwidth?.sessionUpstreamRxBytes ?? 0)} ·{" "}
+              {bandwidth?.requestsServed ?? 0} req
+            </div>
+          </article>
+
+          <article className="stat-card bw-mini-card">
+            <div className="stat-header"><span>Today (UTC)</span></div>
+            <div className="stat-value mono">{formatBytes(bandwidth?.todayEgressBytes ?? 0)}</div>
+            <div className="stat-meta mono">
+              Upstream rx: {formatBytes(bandwidth?.todayUpstreamRxBytes ?? 0)}
+            </div>
+          </article>
+
+          <article className="stat-card bw-mini-card">
+            <div className="stat-header"><span>All-Time Total</span></div>
+            <div className="stat-value mono">
+              {formatBytes(bandwidth?.allTimeEgressBytes ?? 0)}
+            </div>
+            <div className="stat-meta mono">
+              Upstream rx: {formatBytes(bandwidth?.allTimeUpstreamRxBytes ?? 0)}
+            </div>
+          </article>
+        </div>
+
+        <div className="bw-breakdown">
+          <div className="bw-breakdown-bar" aria-label="Bandwidth category breakdown">
+            <span
+              className="bw-seg bw-seg-media"
+              style={{ width: `${((bandwidth?.mediaBytes ?? 0) / totalBreakdown) * 100}%` }}
+              title={`Media previews: ${formatBytes(bandwidth?.mediaBytes ?? 0)}`}
+            />
+            <span
+              className="bw-seg bw-seg-api"
+              style={{ width: `${((bandwidth?.apiBytes ?? 0) / totalBreakdown) * 100}%` }}
+              title={`API: ${formatBytes(bandwidth?.apiBytes ?? 0)}`}
+            />
+            <span
+              className="bw-seg bw-seg-embed"
+              style={{ width: `${((bandwidth?.embedBytes ?? 0) / totalBreakdown) * 100}%` }}
+              title={`Embeds: ${formatBytes(bandwidth?.embedBytes ?? 0)}`}
+            />
+            <span
+              className="bw-seg bw-seg-static"
+              style={{ width: `${((bandwidth?.staticBytes ?? 0) / totalBreakdown) * 100}%` }}
+              title={`Static assets: ${formatBytes(bandwidth?.staticBytes ?? 0)}`}
+            />
+          </div>
+          <div className="bw-legend mono">
+            <span><i className="bw-dot bw-seg-media" /> Media {formatBytes(bandwidth?.mediaBytes ?? 0)}</span>
+            <span><i className="bw-dot bw-seg-api" /> API {formatBytes(bandwidth?.apiBytes ?? 0)}</span>
+            <span><i className="bw-dot bw-seg-embed" /> Embed {formatBytes(bandwidth?.embedBytes ?? 0)}</span>
+            <span><i className="bw-dot bw-seg-static" /> Static {formatBytes(bandwidth?.staticBytes ?? 0)}</span>
+          </div>
+        </div>
+
+        <div className="bw-chart-24h" aria-label="24-hour bandwidth usage">
+          {(bandwidth?.last24Hours ?? []).map((h, idx) => {
+            const total = h.egressBytes + h.upstreamRxBytes;
+            const pct = Math.max(total > 0 ? 8 : 2, Math.round((total / maxHourBytes) * 100));
+            return (
+              <div
+                key={`${h.hourBucket}-${idx}`}
+                className="bw-hour-col"
+                title={`${h.hourLabel} UTC — Out: ${formatBytes(h.egressBytes)}, Up: ${formatBytes(h.upstreamRxBytes)}, Req: ${h.requests}`}
+              >
+                <div className="bw-hour-bar-wrap">
+                  <div
+                    className={`bw-hour-bar ${total > 0 ? "bw-hour-bar-active" : ""}`}
+                    style={{ height: `${pct}%` }}
+                  />
+                </div>
+                {idx % 4 === 0 && <span className="bw-hour-label mono">{h.hourLabel}</span>}
+              </div>
+            );
+          })}
+        </div>
+
+        {bandwidth?.logFilePath && (
+          <div className="resource-log-path mono">Log file: {bandwidth.logFilePath}</div>
+        )}
+      </section>
+
       <div className="user-stats-grid">
         {/* 7-Day Activity Chart */}
         <section className="roadmap-card">
@@ -143,7 +305,10 @@ export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
               );
               return (
                 <div key={`${day.dateLabel}-${idx}`} className="activity-col">
-                  <div className="activity-bar-wrap" title={`${day.videos} videos · ${formatDuration(day.watchedSeconds)}`}>
+                  <div
+                    className="activity-bar-wrap"
+                    title={`${day.videos} videos · ${formatDuration(day.watchedSeconds)}`}
+                  >
                     <div
                       className={`activity-bar ${day.watchedSeconds > 0 ? "activity-bar-active" : ""}`}
                       style={{ height: `${pct}%` }}

@@ -9,8 +9,9 @@ use tracing::{info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 use yt_core::{
-    AuthClient, CachingSessionStore, Database, FileSessionStore, InnerTubeClient, MemoryCache,
-    PlayerResolver, SessionStore, StreamProxy, ThumbnailCache, WatchtimeSyncClient,
+    AuthClient, BandwidthTracker, Database, InnerTubeClient, MemoryCache,
+    MultiAccountSessionStore, PlayerResolver, SessionStore, StreamProxy, ThumbnailCache,
+    WatchtimeSyncClient,
 };
 
 pub struct AppState {
@@ -22,6 +23,8 @@ pub struct AppState {
     pub player_resolver: PlayerResolver,
     pub watchtime_sync: WatchtimeSyncClient,
     pub stream_proxy: StreamProxy,
+    pub bandwidth: BandwidthTracker,
+    pub account_sessions: Arc<MultiAccountSessionStore>,
     pub session_store: Arc<dyn SessionStore>,
     pub data_dir: PathBuf,
     pub log_dir: PathBuf,
@@ -83,16 +86,24 @@ pub fn run() {
             let cache = MemoryCache::new();
             let thumbnail_cache = ThumbnailCache::new(&thumb_dir, 200 * 1024 * 1024);
 
+            let bandwidth = BandwidthTracker::new();
             let auth_client = AuthClient::new();
             let shared_http = auth_client.inner_client().clone();
-            let innertube = InnerTubeClient::from_client(shared_http.clone());
+            let innertube =
+                InnerTubeClient::from_client(shared_http.clone()).with_bandwidth(bandwidth.clone());
             let player_resolver = PlayerResolver::from_client(shared_http.clone());
             let watchtime_sync = WatchtimeSyncClient::from_client(shared_http.clone());
-            let stream_proxy = tauri::async_runtime::block_on(StreamProxy::start_optimized())
-                .expect("failed to start localhost stream proxy");
-            let session_path = data_dir.join("session.json");
-            let session_store: Arc<dyn SessionStore> =
-                Arc::new(CachingSessionStore::new(FileSessionStore::new(session_path)));
+            let stream_proxy = tauri::async_runtime::block_on(
+                StreamProxy::start_optimized_with_bandwidth(bandwidth.clone()),
+            )
+            .expect("failed to start localhost stream proxy");
+            let vault_path = data_dir.join("sessions.json");
+            let legacy_path = data_dir.join("session.json");
+            let account_sessions = Arc::new(MultiAccountSessionStore::open(
+                vault_path,
+                Some(legacy_path),
+            ));
+            let session_store: Arc<dyn SessionStore> = account_sessions.clone();
 
             // Pre-warm DNS + TLS + HTTP/2 connection to YouTube before the WebView finishes mounting.
             let prewarm_client = innertube.clone();
@@ -121,6 +132,8 @@ pub fn run() {
                 player_resolver,
                 watchtime_sync,
                 stream_proxy,
+                bandwidth,
+                account_sessions,
                 session_store,
                 data_dir,
                 log_dir,
@@ -130,16 +143,25 @@ pub fn run() {
             commands::media::init_media_controls(app.handle(), &media_state);
             app.manage(media_state);
 
-            // Write baseline + periodic low-overhead resource usage & savings log (`resources.log`).
+            // Write baseline + periodic low-overhead resource & bandwidth logs (`resources.log`, `bandwidth.log`).
             let log_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                let state = log_handle.state::<AppState>();
-                let _ = commands::system::build_and_append_resource_log(&state, "startup", None).await;
+                {
+                    let state = log_handle.state::<AppState>();
+                    let _ = commands::system::build_and_append_resource_log(&state, "startup", None).await;
+                    let _ = state.bandwidth.append_log(&state.db, &state.log_dir, "startup");
+                }
+                let mut tick = 0u64;
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    tick += 1;
                     let st = log_handle.state::<AppState>();
-                    let _ = commands::system::build_and_append_resource_log(&st, "periodic", None).await;
+                    let _ = st.bandwidth.flush_to_db(&st.db);
+                    if tick % 10 == 0 {
+                        let _ = commands::system::build_and_append_resource_log(&st, "periodic", None).await;
+                        let _ = st.bandwidth.append_log(&st.db, &st.log_dir, "periodic");
+                    }
                 }
             });
 
@@ -174,6 +196,10 @@ pub fn run() {
             commands::app::get_code_stats,
             commands::auth::get_auth_state,
             commands::auth::start_google_sign_in,
+            commands::auth::add_google_account,
+            commands::auth::switch_account,
+            commands::auth::remove_account,
+            commands::auth::import_cookie_session,
             commands::auth::refresh_account,
             commands::auth::sign_out,
             commands::feed::get_home_feed,
@@ -212,6 +238,8 @@ pub fn run() {
             commands::system::record_video_open,
             commands::system::clear_app_cache,
             commands::system::log_resource_stats,
+            commands::system::get_bandwidth_stats,
+            commands::system::reset_bandwidth_stats,
             commands::system::check_videos_ai_batch,
             commands::system::report_video_ai,
             commands::system::flag_channel_ai,

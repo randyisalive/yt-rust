@@ -11,6 +11,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
+use crate::bandwidth::{BandwidthCategory, BandwidthTracker};
+
 /// Fixed 1 MiB chunk alignment keeps Googlevideo CDN requests safely below PO-Token walls while
 /// allowing sub-range slicing, instant seeks, and lookahead prefetching from RAM.
 const CHUNK_SIZE_BYTES: u64 = 1024 * 1024;
@@ -84,6 +86,7 @@ struct ProxyInner {
     in_flight: Arc<Mutex<HashSet<ChunkKey>>>,
     notify: Arc<Notify>,
     metrics: Arc<ProxyMetrics>,
+    bandwidth: Option<BandwidthTracker>,
     port: u16,
 }
 
@@ -163,10 +166,23 @@ pub struct StreamProxy {
 impl StreamProxy {
     /// Starts the proxy using a dedicated HTTP/2 client optimized for binary video streaming.
     pub async fn start_optimized() -> std::io::Result<Self> {
-        Self::start(build_media_http_client()).await
+        Self::start_with_bandwidth(build_media_http_client(), None).await
+    }
+
+    pub async fn start_optimized_with_bandwidth(
+        bandwidth: BandwidthTracker,
+    ) -> std::io::Result<Self> {
+        Self::start_with_bandwidth(build_media_http_client(), Some(bandwidth)).await
     }
 
     pub async fn start(http: Client) -> std::io::Result<Self> {
+        Self::start_with_bandwidth(http, None).await
+    }
+
+    pub async fn start_with_bandwidth(
+        http: Client,
+        bandwidth: Option<BandwidthTracker>,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let base_url = format!("http://127.0.0.1:{port}");
@@ -190,6 +206,7 @@ impl StreamProxy {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             notify: Arc::new(Notify::new()),
             metrics: Arc::new(ProxyMetrics::new()),
+            bandwidth,
             port,
         };
 
@@ -272,6 +289,17 @@ impl StreamProxy {
         }
         format!("{}/stream/{token}", self.base_url)
     }
+
+    /// Looks up a previously registered stream URL + optional User-Agent & content length.
+    /// Reused by `yt-server` to proxy `/stream/{token}` on the same HTTP port.
+    pub fn lookup_stream(&self, token: &str) -> Option<(String, Option<String>, Option<u64>)> {
+        self.inner
+            .tokens
+            .lock()
+            .ok()
+            .and_then(|m| m.get(token).cloned())
+            .map(|s| (s.remote_url, s.user_agent, s.content_length))
+    }
 }
 
 /// Validates a YouTube video ID strictly to prevent XSS inside the `/embed/<id>` wrapper HTML.
@@ -283,8 +311,12 @@ pub fn is_valid_video_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn build_embed_html(video_id: &str, start_secs: u64, is_preview: bool, proxy_port: u16) -> String {
-    let origin = format!("http://127.0.0.1:{proxy_port}");
+pub fn build_embed_html_for_origin(
+    video_id: &str,
+    start_secs: u64,
+    is_preview: bool,
+    origin: &str,
+) -> String {
     let start_param = if start_secs > 5 {
         format!("&start={start_secs}")
     } else {
@@ -335,6 +367,11 @@ fn build_embed_html(video_id: &str, start_secs: u64, is_preview: bool, proxy_por
 </body>
 </html>"#
     )
+}
+
+fn build_embed_html(video_id: &str, start_secs: u64, is_preview: bool, proxy_port: u16) -> String {
+    let origin = format!("http://127.0.0.1:{proxy_port}");
+    build_embed_html_for_origin(video_id, start_secs, is_preview, &origin)
 }
 
 /// Reads one HTTP request header block (up to `\r\n\r\n`) from a keep-alive TCP socket.
@@ -430,6 +467,10 @@ async fn handle_connection(mut socket: TcpStream, state: ProxyInner) -> std::io:
             socket.write_all(header.as_bytes()).await?;
             if method != "HEAD" {
                 socket.write_all(body.as_bytes()).await?;
+                if let Some(ref bw) = state.bandwidth {
+                    bw.record_request();
+                    bw.record_egress(body.len() as u64, BandwidthCategory::Embed);
+                }
             }
             let _ = socket.flush().await;
             if wants_close {
@@ -640,6 +681,10 @@ async fn write_sliced_chunk(
             .metrics
             .bytes_served
             .fetch_add(payload.len() as u64, Ordering::Relaxed);
+        if let Some(ref bw) = state.bandwidth {
+            bw.record_request();
+            bw.record_egress(payload.len() as u64, BandwidthCategory::Media);
+        }
     }
     let _ = socket.flush().await;
     Ok(true)
@@ -794,6 +839,10 @@ async fn stream_and_cache_chunk(
                     .metrics
                     .bytes_served
                     .fetch_add(piece.len() as u64, Ordering::Relaxed);
+                if let Some(ref bw) = state.bandwidth {
+                    bw.record_upstream(piece.len() as u64, 0);
+                    bw.record_egress(piece.len() as u64, BandwidthCategory::Media);
+                }
                 if !write_ok && !should_cache {
                     break;
                 }
