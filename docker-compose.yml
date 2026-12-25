@@ -9,7 +9,7 @@ services:
       - "${YT_PORT:-3000}:3000"
     environment:
       YT_HOST: "0.0.0.0"
-      YT_PORT: "3000"
+      YT_PORT: "3010"
       YT_DATA_DIR: "/data"
       YT_LOG_DIR: "/app/logs"
       YT_STATIC_DIR: "/app/dist"

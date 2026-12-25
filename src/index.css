@@ -2520,6 +2520,9 @@ a {
 .mini-player-shell {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .player-host-mini .player-stage {
@@ -2547,6 +2550,8 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
   padding: 7px 9px 7px 11px;
   background: var(--bg-elevated);
   border-top: 1px solid var(--border);
@@ -2578,8 +2583,21 @@ a {
 .mini-player-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex-shrink: 0;
+}
+
+.mini-player-action-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease, transform 90ms ease;
+}
+
+.mini-player-action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 /* Tablet & Mobile Responsive Breakpoints */
@@ -2676,6 +2694,12 @@ a {
   .player-topbar {
     padding: 8px 12px;
     gap: 8px;
+  }
+
+  .player-back-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: 13px;
   }
 
   .full-player-stage-wrap {
@@ -2817,11 +2841,12 @@ a {
 
   /* Compact Mobile-Docked Mini-Player above Bottom Nav */
   .player-host-mini {
-    left: 10px;
-    right: 10px;
+    left: 8px;
+    right: 8px;
     bottom: calc(64px + env(safe-area-inset-bottom, 0px));
     width: auto;
-    border-radius: 12px;
+    max-width: calc(100vw - 16px);
+    border-radius: 14px;
   }
 
   .mini-player-shell {
@@ -2830,7 +2855,7 @@ a {
   }
 
   .player-host-mini .player-stage {
-    width: 104px;
+    width: 92px;
     height: 58px;
     max-height: 58px;
     flex-shrink: 0;
@@ -2843,23 +2868,41 @@ a {
   }
 
   .mini-player-bar {
-    flex: 1;
+    flex: 1 1 0%;
     min-width: 0;
     overflow: hidden;
     border-top: none;
     border-left: 1px solid var(--border);
-    padding: 6px 8px;
+    padding: 6px 8px 6px 10px;
     gap: 6px;
   }
 
+  .mini-player-meta {
+    flex: 1 1 0%;
+    min-width: 0;
+    padding: 4px 0;
+  }
+
   .mini-player-actions {
-    gap: 2px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
     flex-shrink: 0;
   }
 
-  .mini-player-actions .icon-button-xs {
-    width: 30px;
-    height: 30px;
+  .mini-player-actions .mini-player-action-btn {
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    min-height: 38px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+
+  .mini-player-actions .mini-player-action-btn:active {
+    transform: scale(0.93);
+    background: rgba(255, 255, 255, 0.16);
   }
 
   /* Fixed Mobile Bottom Navigation Bar */

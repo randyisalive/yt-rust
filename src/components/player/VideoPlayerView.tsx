@@ -4,14 +4,12 @@ import {
   ArrowUp,
   Ban,
   Bookmark,
-  ChevronDown,
   Crown,
   Keyboard,
   Maximize2,
   MessageSquare,
   Minimize2,
   Pause,
-  PictureInPicture2,
   Play,
   ShieldAlert,
   ShieldCheck,
@@ -443,18 +441,10 @@ export function VideoPlayerView({
             <button
               className="ghost-toolbar-btn player-back-btn"
               onClick={onBack}
-              title="Back (docks to Mini-Player)"
+              title="Back (minimizes to Mini-Player)"
             >
               <ArrowLeft size={15} />
               <span>Back</span>
-            </button>
-            <button
-              className="ghost-toolbar-btn player-back-btn"
-              onClick={onMinimize}
-              title="Minimize to floating Mini-Player (I)"
-            >
-              <ChevronDown size={15} />
-              <span>Mini Player</span>
             </button>
           </div>
 
@@ -528,30 +518,30 @@ export function VideoPlayerView({
             <div className="mini-player-actions">
               <button
                 type="button"
-                className="icon-button-xs"
+                className="icon-button-xs mini-player-action-btn"
                 onClick={togglePlayPause}
                 title={isPlaying ? "Pause" : "Play"}
                 aria-label={isPlaying ? "Pause" : "Play"}
               >
-                {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+                {isPlaying ? <Pause size={16} /> : <Play size={16} />}
               </button>
               <button
                 type="button"
-                className="icon-button-xs"
+                className="icon-button-xs mini-player-action-btn"
                 onClick={onExpand}
                 title="Expand player (I)"
                 aria-label="Expand player"
               >
-                <Maximize2 size={13} />
+                <Maximize2 size={15} />
               </button>
               <button
                 type="button"
-                className="icon-button-xs"
+                className="icon-button-xs mini-player-action-btn"
                 onClick={onClose}
                 title="Close player"
                 aria-label="Close player"
               >
-                <X size={14} />
+                <X size={17} />
               </button>
             </div>
           </div>
@@ -665,15 +655,6 @@ export function VideoPlayerView({
                     <span>Flag Channel AI</span>
                   </button>
                 )}
-
-                <button
-                  className="chip-button"
-                  onClick={onMinimize}
-                  title="Minimize to Mini-Player (I / P)"
-                >
-                  <PictureInPicture2 size={14} />
-                  <span>Mini</span>
-                </button>
 
                 <button
                   className="chip-button hide-on-mobile"

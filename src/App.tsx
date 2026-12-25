@@ -758,13 +758,9 @@ export function App() {
 
   const minimizePlayer = useCallback(() => {
     if (activeSection === "player") {
-      if (!prefs.minimizeOnNavigate) {
-        setActiveVideo(null);
-        setStreamSet(null);
-      }
       setActiveSection(prevSection === "player" ? "home" : prevSection);
     }
-  }, [activeSection, prevSection, prefs.minimizeOnNavigate]);
+  }, [activeSection, prevSection]);
 
   const expandPlayer = useCallback(() => {
     if (activeSection !== "player") {
