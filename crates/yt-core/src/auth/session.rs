@@ -3,13 +3,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
+#[cfg(feature = "os-keyring")]
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(feature = "os-keyring")]
+use tracing::warn;
 
-use crate::error::{CoreError, Result};
+#[cfg(feature = "os-keyring")]
+use crate::error::CoreError;
+use crate::error::Result;
 
+#[cfg(feature = "os-keyring")]
 const KEYRING_SERVICE: &str = "com.ytrust.desktop";
+#[cfg(feature = "os-keyring")]
 const KEYRING_ACCOUNT: &str = "google-session-v1";
 
 /// Required YouTube/Google session cookies stored strictly inside the user's local app data
@@ -174,11 +181,13 @@ impl<S: SessionStore> SessionStore for CachingSessionStore<S> {
 }
 
 /// Native OS Keychain storage (best suited for consistently Developer-ID signed releases).
+#[cfg(feature = "os-keyring")]
 pub struct KeyringSessionStore {
     service: String,
     account: String,
 }
 
+#[cfg(feature = "os-keyring")]
 impl Default for KeyringSessionStore {
     fn default() -> Self {
         Self {
@@ -188,6 +197,7 @@ impl Default for KeyringSessionStore {
     }
 }
 
+#[cfg(feature = "os-keyring")]
 impl KeyringSessionStore {
     pub fn new(service: impl Into<String>, account: impl Into<String>) -> Self {
         Self {
@@ -202,6 +212,7 @@ impl KeyringSessionStore {
     }
 }
 
+#[cfg(feature = "os-keyring")]
 impl SessionStore for KeyringSessionStore {
     fn save(&self, session: &GoogleSession) -> Result<()> {
         let json = serde_json::to_string(session)?;

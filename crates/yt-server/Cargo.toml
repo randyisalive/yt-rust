@@ -15,4 +15,4 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 chrono.workspace = true
-yt-core.workspace = true
+yt-core = { path = "../yt-core", default-features = false }

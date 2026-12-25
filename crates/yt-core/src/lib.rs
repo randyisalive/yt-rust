@@ -11,9 +11,11 @@ pub mod sync;
 
 pub use ai_engine::{evaluate_ai_signals, AiEvaluation};
 
+#[cfg(feature = "os-keyring")]
+pub use auth::KeyringSessionStore;
 pub use auth::{
     AccountSessionVault, AuthClient, CachingSessionStore, FileSessionStore, GoogleSession,
-    InMemorySessionStore, KeyringSessionStore, MultiAccountSessionStore, SessionStore,
+    InMemorySessionStore, MultiAccountSessionStore, SessionStore,
 };
 pub use bandwidth::{BandwidthCategory, BandwidthStats, BandwidthTracker, HourlyBandwidthBucket};
 pub use cache::{
