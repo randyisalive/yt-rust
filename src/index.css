@@ -16,6 +16,19 @@
   --radius: 12px;
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* Global z-index layering scale */
+  --z-card-overlay: 2;
+  --z-card-preview: 3;
+  --z-sticky: 10;
+  --z-sidebar: 20;
+  --z-card-menu: 30;
+  --z-floating: 40;
+  --z-mini-player: 50;
+  --z-mobile-nav: 55;
+  --z-topbar: 65;
+  --z-drawer-backdrop: 75;
+  --z-drawer: 80;
+  --z-modal: 100;
 }
 
 *,
@@ -59,6 +72,8 @@ body,
 }
 
 .sidebar {
+  position: relative;
+  z-index: var(--z-sidebar);
   width: 232px;
   flex-shrink: 0;
   display: flex;
@@ -226,8 +241,10 @@ body,
   flex-direction: column;
 }
 
-/* Top bar */
+/* Top bar — elevated stacking context so Account & Search dropdowns always paint above page content */
 .topbar {
+  position: relative;
+  z-index: var(--z-topbar);
   height: 56px;
   flex-shrink: 0;
   display: flex;
@@ -581,7 +598,7 @@ body,
   align-items: center;
   justify-content: center;
   padding: 20px;
-  z-index: 50;
+  z-index: var(--z-modal);
 }
 
 .modal-panel {
@@ -1300,7 +1317,7 @@ body,
   background: var(--bg-elevated);
   padding: 6px;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
-  z-index: 60;
+  z-index: var(--z-topbar);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1415,7 +1432,7 @@ body,
   outline: none;
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: var(--z-sticky);
 }
 
 .sidebar-channels-list {
@@ -1652,7 +1669,7 @@ body,
   top: 12px;
   left: 12px;
   right: 12px;
-  z-index: 5;
+  z-index: var(--z-sticky);
   border-radius: 10px;
   border: 1px solid rgba(255, 0, 51, 0.45);
   background: rgba(18, 12, 14, 0.92);
@@ -1724,7 +1741,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 10px;
-  z-index: 30;
+  z-index: var(--z-card-menu);
 }
 
 .settings-group {
@@ -2142,7 +2159,7 @@ body,
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  z-index: 4;
+  z-index: var(--z-sticky);
   width: 28px;
   height: 28px;
   border-radius: 50%;
@@ -2339,7 +2356,7 @@ body,
   right: 20px;
   bottom: 20px;
   width: 340px;
-  z-index: 45;
+  z-index: var(--z-mini-player);
   border-radius: 14px;
   border: 1px solid #353535;
   background: var(--bg-elevated);
@@ -2453,7 +2470,7 @@ body,
     left: 0;
     bottom: 0;
     width: 268px !important;
-    z-index: 60;
+    z-index: var(--z-drawer);
     transform: translateX(-100%);
     transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
     box-shadow: 16px 0 44px rgba(0, 0, 0, 0.65);
@@ -2468,7 +2485,7 @@ body,
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.6);
-    z-index: 55;
+    z-index: var(--z-drawer-backdrop);
   }
 
   .topbar {
@@ -2558,7 +2575,7 @@ body,
     background: rgba(20, 20, 20, 0.96);
     backdrop-filter: blur(12px);
     border-top: 1px solid var(--border);
-    z-index: 48;
+    z-index: var(--z-mobile-nav);
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -3183,7 +3200,7 @@ body,
   opacity: 0;
   background: #000;
   transition: opacity 220ms ease;
-  z-index: 3;
+  z-index: var(--z-card-preview);
 }
 
 .video-hover-preview-ready {
@@ -3194,7 +3211,7 @@ body,
   position: absolute;
   left: 8px;
   bottom: 8px;
-  z-index: 3;
+  z-index: var(--z-card-preview);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3228,7 +3245,7 @@ body,
 .video-ai-badge,
 .video-duration,
 .video-progress-track {
-  z-index: 2;
+  z-index: var(--z-card-overlay);
 }
 
 /* AI Flag Confirmation Modal */
@@ -3408,7 +3425,7 @@ body,
   position: fixed;
   right: 24px;
   bottom: 24px;
-  z-index: 38;
+  z-index: var(--z-floating);
   width: 40px;
   height: 40px;
   border-radius: 50%;
@@ -3581,7 +3598,16 @@ body,
    ========================================================================= */
 .video-card-menu-open {
   position: relative;
-  z-index: 35;
+  z-index: var(--z-card-menu);
+  content-visibility: visible !important;
+  contain: none !important;
+}
+
+.history-group:has(.video-card-menu-open) {
+  position: relative;
+  z-index: var(--z-card-menu);
+  content-visibility: visible;
+  contain: none;
 }
 
 .video-menu-wrap {
@@ -3626,7 +3652,7 @@ body,
   border: 1px solid #353535;
   background: #1a1a1a;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
-  z-index: 40;
+  z-index: var(--z-card-menu);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3702,7 +3728,7 @@ body,
   border: 1px solid #353535;
   background: #181818;
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.8);
-  z-index: 65;
+  z-index: var(--z-topbar);
   display: flex;
   flex-direction: column;
   gap: 2px;
