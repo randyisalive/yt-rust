@@ -1362,61 +1362,69 @@ export function App() {
 
   return (
     <div className={`app-shell ${macNative ? "platform-macos" : ""}`}>
-      <Sidebar
-        activeSection={activeSection}
-        activeChannelId={channelPage?.channel.id ?? null}
-        onSelectSection={handleSelectSection}
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
+      <TopBar
         appInfo={appInfo}
-        channels={guideChannels}
-        onOpenChannel={(id) => void openChannel(id)}
+        account={authState.account}
+        accounts={authState.accounts ?? []}
+        onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
+        onOpenMobileMenu={() => setMobileMenuOpen(true)}
+        onGoHome={() => handleSelectSection("home")}
         onOpenAbout={() => setAboutOpen(true)}
-        developerMode={prefs.developerMode}
-        hiddenNavItems={prefs.hiddenNavItems}
+        onOpenSignIn={() => {
+          setSkipOnboarding(false);
+          void handleSignIn();
+        }}
+        onCreateLocalAccount={() => {
+          setLocalAccountError(null);
+          setLocalAccountModalOpen(true);
+        }}
+        onAddAccount={() => void handleAddAccount()}
+        onSwitchAccount={(id) => void handleSwitchAccount(id)}
+        onRemoveAccount={(id) => void handleRemoveAccount(id)}
+        onSignOut={() => void handleSignOut()}
+        onRefreshAccount={() => void handleRefreshAccount()}
+        onSearch={(q) => void runSearch(q)}
+        onOpenPalette={() => setPaletteOpen(true)}
       />
 
-      <div className="main-column">
-        <TopBar
+      <div className="app-body">
+        <Sidebar
+          activeSection={activeSection}
+          activeLibraryTab={activePlaylist}
+          activeChannelId={channelPage?.channel.id ?? null}
+          onSelectSection={handleSelectSection}
+          onOpenWatchLater={() => {
+            navigate("library");
+            void fetchLibrary("WTW");
+          }}
+          wantToWatchCount={wantToWatchIds.size}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
           appInfo={appInfo}
-          account={authState.account}
-          accounts={authState.accounts ?? []}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onGoHome={() => handleSelectSection("home")}
+          channels={guideChannels}
+          onOpenChannel={(id) => void openChannel(id)}
           onOpenAbout={() => setAboutOpen(true)}
-          onOpenSignIn={() => {
-            setSkipOnboarding(false);
-            void handleSignIn();
-          }}
-          onCreateLocalAccount={() => {
-            setLocalAccountError(null);
-            setLocalAccountModalOpen(true);
-          }}
-          onAddAccount={() => void handleAddAccount()}
-          onSwitchAccount={(id) => void handleSwitchAccount(id)}
-          onRemoveAccount={(id) => void handleRemoveAccount(id)}
-          onSignOut={() => void handleSignOut()}
-          onRefreshAccount={() => void handleRefreshAccount()}
-          onSearch={(q) => void runSearch(q)}
-          onOpenPalette={() => setPaletteOpen(true)}
+          developerMode={prefs.developerMode}
+          hiddenNavItems={prefs.hiddenNavItems}
         />
 
-        {!isOnline && (
-          <div className="offline-banner">
-            Offline mode — browsing cached Home, Subscriptions &amp; Watch History from SQLite WAL.
-          </div>
-        )}
+        <div className="main-column">
+          {!isOnline && (
+            <div className="offline-banner">
+              Offline mode — browsing cached Home, Subscriptions &amp; Watch History from SQLite WAL.
+            </div>
+          )}
 
-        <main
-          ref={mainScrollRef}
-          className={`main-scroll ${hasMiniPlayer ? "main-with-mini-player" : ""} ${activeSection === "player" ? "main-player-active" : ""}`}
-          onScroll={(e) => {
-            const shouldShow = e.currentTarget.scrollTop > 520;
-            setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
-          }}
-        >
+          <main
+            ref={mainScrollRef}
+            className={`main-scroll ${hasMiniPlayer ? "main-with-mini-player" : ""} ${activeSection === "player" ? "main-player-active" : ""} ${activeSection === "home" ? "main-scroll-home" : ""}`}
+            onScroll={(e) => {
+              const shouldShow = e.currentTarget.scrollTop > 520;
+              setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
+            }}
+          >
           {/* Persistent Player Host: stays mounted at slot 0 across Full Player <-> Mini-Player transitions! */}
           {activeVideo && (
             <VideoPlayerView
@@ -1725,12 +1733,13 @@ export function App() {
           )}
         </main>
 
-        <MobileBottomNav
-          activeSection={activeSection}
-          onSelectSection={handleSelectSection}
-          developerMode={prefs.developerMode}
-          hiddenNavItems={prefs.hiddenNavItems}
-        />
+          <MobileBottomNav
+            activeSection={activeSection}
+            onSelectSection={handleSelectSection}
+            developerMode={prefs.developerMode}
+            hiddenNavItems={prefs.hiddenNavItems}
+          />
+        </div>
       </div>
 
       <AboutModal

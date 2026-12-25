@@ -2,27 +2,31 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
+  Bell,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  Clock,
   FileText,
   History,
   Home,
   Library,
-  PanelLeftClose,
-  PanelLeftOpen,
   PieChart,
   Play,
   Settings,
   TvMinimalPlay,
   X,
 } from "lucide-react";
-import { handleWindowDragDoubleClick, handleWindowDragMouseDown } from "../../lib/windowDrag";
 import type { AppInfo, Channel, NavSection } from "../../types/app";
 
 interface SidebarProps {
   activeSection: NavSection;
+  activeLibraryTab?: string;
   activeChannelId?: string | null;
   onSelectSection: (section: NavSection) => void;
+  onOpenWatchLater: () => void;
+  wantToWatchCount: number;
   collapsed: boolean;
   onToggleCollapse: () => void;
   mobileOpen: boolean;
@@ -60,8 +64,11 @@ const CHANNELS_BATCH_SIZE = 30;
 
 export function Sidebar({
   activeSection,
+  activeLibraryTab,
   activeChannelId,
   onSelectSection,
+  onOpenWatchLater,
+  wantToWatchCount,
   collapsed,
   onToggleCollapse,
   mobileOpen,
@@ -83,15 +90,124 @@ export function Sidebar({
 
   const hiddenSet = useMemo(() => new Set(hiddenNavItems), [hiddenNavItems]);
 
-  const visibleUserItems = useMemo(
-    () => USER_NAV_ITEMS.filter((item) => item.pinned || !hiddenSet.has(item.id)),
-    [hiddenSet],
-  );
+  const primaryItems = useMemo(() => {
+    const items: Array<{
+      key: string;
+      label: string;
+      icon: typeof Home;
+      isActive: boolean;
+      onClick: () => void;
+    }> = [
+      {
+        key: "home",
+        label: "Home",
+        icon: Home,
+        isActive: activeSection === "home",
+        onClick: () => onSelectSection("home"),
+      },
+    ];
 
-  const visibleDevItems = useMemo(
-    () => (developerMode ? DEV_NAV_ITEMS.filter((item) => !hiddenSet.has(item.id)) : []),
-    [developerMode, hiddenSet],
+    if (!hiddenSet.has("subscriptions")) {
+      items.push({
+        key: "subscriptions",
+        label: "Subscriptions",
+        icon: TvMinimalPlay,
+        isActive: activeSection === "subscriptions",
+        onClick: () => onSelectSection("subscriptions"),
+      });
+    }
+
+    if (!hiddenSet.has("library")) {
+      items.push({
+        key: "library",
+        label: "Library",
+        icon: Library,
+        isActive: activeSection === "library" && activeLibraryTab !== "WTW",
+        onClick: () => onSelectSection("library"),
+      });
+    }
+
+    if (!hiddenSet.has("history")) {
+      items.push({
+        key: "history",
+        label: "History",
+        icon: History,
+        isActive: activeSection === "history",
+        onClick: () => onSelectSection("history"),
+      });
+    }
+
+    if (!hiddenSet.has("library")) {
+      items.push({
+        key: "watch_later",
+        label: "Watch later",
+        icon: Clock,
+        isActive: activeSection === "library" && activeLibraryTab === "WTW",
+        onClick: onOpenWatchLater,
+      });
+    }
+
+    return items;
+  }, [activeSection, activeLibraryTab, hiddenSet, onSelectSection, onOpenWatchLater]);
+
+  const moreLinks = useMemo(() => {
+    const links: Array<{
+      key: string;
+      label: string;
+      isActive: boolean;
+      onClick: () => void;
+    }> = [];
+
+    if (!hiddenSet.has("user_stats")) {
+      links.push({
+        key: "user_stats",
+        label: "User Stats",
+        isActive: activeSection === "user_stats",
+        onClick: () => onSelectSection("user_stats"),
+      });
+    }
+
+    links.push({
+      key: "settings",
+      label: "Settings",
+      isActive: activeSection === "settings",
+      onClick: () => onSelectSection("settings"),
+    });
+
+    if (developerMode) {
+      for (const dev of DEV_NAV_ITEMS) {
+        if (!hiddenSet.has(dev.id)) {
+          links.push({
+            key: dev.id,
+            label: dev.label,
+            isActive: activeSection === dev.id,
+            onClick: () => onSelectSection(dev.id),
+          });
+        }
+      }
+    }
+
+    links.push({
+      key: "about",
+      label: appInfo ? `About · v${appInfo.version}` : "About · v0.8.12",
+      isActive: false,
+      onClick: onOpenAbout,
+    });
+
+    return links;
+  }, [activeSection, hiddenSet, developerMode, appInfo, onSelectSection, onOpenAbout]);
+
+  const newContentCount = useMemo(
+    () => channels.filter((c) => c.hasNewContent).length,
+    [channels],
   );
+  const liveCount = useMemo(
+    () => channels.filter((c) => c.isLive).length,
+    [channels],
+  );
+  const secondaryBadgeCount = liveCount > 0 ? liveCount : wantToWatchCount;
+  const secondaryBadgeTitle =
+    liveCount > 0 ? `${liveCount} live now` : `${wantToWatchCount} saved to Watch later`;
 
   const filteredChannels = useMemo(() => {
     const q = channelFilter.trim().toLowerCase();
@@ -111,7 +227,7 @@ export function Sidebar({
   const remainingCount = Math.max(0, filteredChannels.length - visibleChannels.length);
 
   useEffect(() => {
-    if (!showLabels || (!channelsExpanded && !isFiltering) || remainingCount <= 0) return;
+    if (!mobileOpen || (!channelsExpanded && !isFiltering) || remainingCount <= 0) return;
     const sentinel = loadMoreSentinelRef.current;
     const root = scrollRegionRef.current;
     if (!sentinel || !root || typeof IntersectionObserver === "undefined") return;
@@ -127,7 +243,7 @@ export function Sidebar({
 
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [showLabels, mobileOpen, channelsExpanded, isFiltering, remainingCount, filteredChannels.length]);
+  }, [mobileOpen, channelsExpanded, isFiltering, remainingCount, filteredChannels.length]);
 
   return (
     <>
@@ -144,44 +260,33 @@ export function Sidebar({
           mobileOpen ? "sidebar-mobile-open" : ""
         }`}
       >
-        <div
-          className="sidebar-drag-strip"
-          data-tauri-drag-region
-          onMouseDown={handleWindowDragMouseDown}
-          onDoubleClick={handleWindowDragDoubleClick}
-        />
-
-        <div
-          className="sidebar-brand"
-          data-tauri-drag-region
-          onMouseDown={handleWindowDragMouseDown}
-          onDoubleClick={handleWindowDragDoubleClick}
+        <button
+          type="button"
+          className="sidebar-edge-toggle desktop-only-btn"
+          onClick={onToggleCollapse}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
         >
+          {collapsed ? <ChevronRight size={14} strokeWidth={2.2} /> : <ChevronLeft size={14} strokeWidth={2.2} />}
+        </button>
+
+        <div className="sidebar-mobile-header mobile-only-btn">
           <button
+            type="button"
             className="brand-button"
             onClick={() => {
               onSelectSection("home");
               onCloseMobile();
             }}
-            title="yt-rust home"
           >
             <span className="brand-logo" aria-hidden="true">
-              <Play size={14} fill="currentColor" strokeWidth={0} />
+              <Play size={13} fill="currentColor" strokeWidth={0} />
             </span>
-            {showLabels && <span className="brand-name">yt-rust</span>}
+            <span className="brand-name">yt-rust</span>
           </button>
-
           <button
-            className="icon-button desktop-only-btn"
-            onClick={onToggleCollapse}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
-          </button>
-
-          <button
-            className="icon-button mobile-only-btn"
+            type="button"
+            className="icon-button"
             onClick={onCloseMobile}
             aria-label="Close navigation menu"
           >
@@ -191,56 +296,53 @@ export function Sidebar({
 
         <div ref={scrollRegionRef} className="sidebar-scroll-region">
           <nav className="sidebar-nav" aria-label="Main navigation">
-            {visibleUserItems.map(({ id, label, icon: Icon }) => {
-              const isActive = activeSection === id;
-              return (
-                <button
-                  key={id}
-                  className={`nav-item ${isActive ? "nav-item-active" : ""}`}
-                  onClick={() => {
-                    onSelectSection(id);
-                    onCloseMobile();
-                  }}
-                  title={label}
-                >
-                  <Icon size={18} strokeWidth={isActive ? 2.2 : 1.8} />
-                  {showLabels && <span className="nav-label">{label}</span>}
-                </button>
-              );
-            })}
-
-            {visibleDevItems.length > 0 && (
-              <div className="sidebar-dev-section">
-                {showLabels ? (
-                  <div className="sidebar-section-header sidebar-group-header">
-                    <span>Developer</span>
-                  </div>
-                ) : (
-                  <div className="sidebar-group-divider" aria-hidden="true" />
-                )}
-                {visibleDevItems.map(({ id, label, icon: Icon }) => {
-                  const isActive = activeSection === id;
-                  return (
-                    <button
-                      key={id}
-                      className={`nav-item ${isActive ? "nav-item-active" : ""}`}
-                      onClick={() => {
-                        onSelectSection(id);
-                        onCloseMobile();
-                      }}
-                      title={label}
-                    >
-                      <Icon size={18} strokeWidth={isActive ? 2.2 : 1.8} />
-                      {showLabels && <span className="nav-label">{label}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {primaryItems.map(({ key, label, icon: Icon, isActive, onClick }) => (
+              <button
+                key={key}
+                type="button"
+                className={`nav-item ${isActive ? "nav-item-active" : ""}`}
+                onClick={() => {
+                  onClick();
+                  onCloseMobile();
+                }}
+                title={label}
+              >
+                <span className="nav-icon-wrap" aria-hidden="true">
+                  <Icon
+                    size={18}
+                    strokeWidth={isActive ? 2.2 : 1.7}
+                    fill={isActive && key === "home" ? "currentColor" : "none"}
+                  />
+                </span>
+                {showLabels && <span className="nav-label">{label}</span>}
+              </button>
+            ))}
           </nav>
 
-          {showLabels && channels.length > 0 && (
-            <div className="sidebar-channels">
+          {showLabels && (
+            <div className="sidebar-more-section">
+              <div className="sidebar-more-heading">More</div>
+              <div className="sidebar-more-links">
+                {moreLinks.map((link) => (
+                  <button
+                    key={link.key}
+                    type="button"
+                    className={`sidebar-more-link ${link.isActive ? "sidebar-more-link-active" : ""}`}
+                    onClick={() => {
+                      link.onClick();
+                      onCloseMobile();
+                    }}
+                  >
+                    {link.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Mobile drawer keeps full searchable/infinite-scroll subscriptions list */}
+          {mobileOpen && channels.length > 0 && (
+            <div className="sidebar-channels sidebar-channels-mobile-only">
               <div className="sidebar-section-header">
                 <span>Subscriptions ({channels.length})</span>
               </div>
@@ -257,6 +359,7 @@ export function Sidebar({
                   return (
                     <button
                       key={ch.id}
+                      type="button"
                       className={`sidebar-channel-item ${
                         isCurrentChannel ? "sidebar-channel-item-active" : ""
                       }`}
@@ -345,21 +448,24 @@ export function Sidebar({
 
         <div className="sidebar-footer">
           <button
-            className="version-pill"
+            type="button"
+            className="sidebar-bell-btn"
             onClick={() => {
-              onOpenAbout();
+              onSelectSection("subscriptions");
               onCloseMobile();
             }}
-            title="View version & build metadata"
+            title={`${newContentCount} channels with new videos · ${secondaryBadgeTitle}`}
+            aria-label="Open subscriptions updates"
           >
-            <span className="status-dot" />
-            {showLabels ? (
-              <span className="version-text">
-                {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.8.12"}
-              </span>
-            ) : (
-              <span className="version-text-short">
-                {appInfo ? `v${appInfo.version.split(".").slice(0, 2).join(".")}` : "v0.8"}
+            <Bell size={18} strokeWidth={1.9} fill="currentColor" />
+            {showLabels && (
+              <span className="sidebar-bell-badges">
+                <span className="sidebar-badge sidebar-badge-red" title={`${newContentCount} new`}>
+                  {newContentCount}
+                </span>
+                <span className="sidebar-badge sidebar-badge-blue" title={secondaryBadgeTitle}>
+                  {secondaryBadgeCount}
+                </span>
               </span>
             )}
           </button>

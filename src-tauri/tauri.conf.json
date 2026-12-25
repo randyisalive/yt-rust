@@ -14,11 +14,11 @@
     "windows": [
       {
         "title": "yt-rust",
-        "width": 1280,
-        "height": 820,
+        "width": 1385,
+        "height": 860,
         "minWidth": 360,
         "minHeight": 480,
-        "backgroundColor": "#0f0f0f",
+        "backgroundColor": "#FFFFFF",
         "resizable": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,

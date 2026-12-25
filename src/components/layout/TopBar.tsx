@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
-  ChevronDown,
   Clock,
   Crown,
   Info,
+  LayoutGrid,
   LogOut,
   Menu,
   Play,
@@ -46,6 +46,7 @@ interface TopBarProps {
   appInfo: AppInfo | null;
   account: Account | null;
   accounts: Account[];
+  onToggleSidebar: () => void;
   onOpenMobileMenu: () => void;
   onGoHome: () => void;
   onOpenAbout: () => void;
@@ -64,6 +65,7 @@ export function TopBar({
   appInfo,
   account,
   accounts,
+  onToggleSidebar,
   onOpenMobileMenu,
   onGoHome,
   onOpenAbout,
@@ -206,11 +208,21 @@ export function TopBar({
       <div className="topbar-left">
         <button
           type="button"
+          className="icon-button topbar-menu-btn desktop-only-btn"
+          onClick={onToggleSidebar}
+          aria-label="Toggle sidebar"
+          title="Toggle sidebar"
+        >
+          <Menu size={20} strokeWidth={1.9} />
+        </button>
+
+        <button
+          type="button"
           className="icon-button mobile-only-btn"
           onClick={onOpenMobileMenu}
           aria-label="Open menu and subscriptions"
         >
-          <Menu size={19} />
+          <Menu size={20} strokeWidth={1.9} />
         </button>
 
         {mobileSearchOpen ? (
@@ -225,14 +237,15 @@ export function TopBar({
         ) : (
           <button
             type="button"
-            className="mobile-brand-btn mobile-only-btn"
+            className="brand-button topbar-brand-btn"
             onClick={onGoHome}
             aria-label="yt-rust Home"
+            title="yt-rust Home"
           >
-            <span className="brand-logo">
-              <Play size={13} fill="currentColor" />
+            <span className="brand-logo" aria-hidden="true">
+              <Play size={13} fill="currentColor" strokeWidth={0} />
             </span>
-            <span className="mobile-brand-name">yt-rust</span>
+            <span className="brand-name">yt-rust</span>
           </button>
         )}
       </div>
@@ -246,12 +259,11 @@ export function TopBar({
             submitSearch(picked ?? query);
           }}
         >
-          <Search size={16} className="search-icon" />
           <input
             ref={searchInputRef}
             className="search-input"
             type="text"
-            placeholder="Search YouTube..."
+            placeholder="Search"
             value={query}
             autoComplete="off"
             autoCorrect="off"
@@ -289,12 +301,12 @@ export function TopBar({
             </button>
           )}
           <button
-            type="button"
-            className="search-kbd"
-            onClick={onOpenPalette}
-            title="Open Command Palette (Cmd+K)"
+            type="submit"
+            className="search-submit-btn"
+            aria-label="Search"
+            title="Search"
           >
-            ⌘K
+            <Search size={16} strokeWidth={2} />
           </button>
         </form>
 
@@ -389,57 +401,64 @@ export function TopBar({
       <div className="topbar-actions">
         <button
           type="button"
-          className="icon-button mobile-search-trigger"
+          className="topbar-circle-btn mobile-search-trigger"
           onClick={() => setMobileSearchOpen(true)}
           aria-label="Search YouTube"
         >
           <Search size={18} />
         </button>
 
+        <button
+          type="button"
+          className="topbar-circle-btn desktop-only-btn"
+          onClick={onOpenPalette}
+          title="Quick jump & commands (⌘K)"
+          aria-label="Open Command Palette"
+        >
+          <LayoutGrid size={17} strokeWidth={1.85} />
+        </button>
+
         {account ? (
           <div className="account-switcher-wrap" ref={accountMenuRef}>
             <button
               type="button"
-              className="account-pill account-pill-btn"
+              className={`topbar-avatar-btn ${account.isPremium ? "topbar-avatar-premium" : ""}`}
               aria-haspopup="menu"
               aria-expanded={accountMenuOpen}
               onClick={() => setAccountMenuOpen((v) => !v)}
-              title="Switch account or manage profile"
+              title={`${account.displayName} — Switch account or manage profile`}
             >
               {account.avatarUrl ? (
                 <img
-                  className="account-avatar"
+                  className="topbar-avatar-img"
                   src={account.avatarUrl}
                   alt={account.displayName}
                   decoding="async"
                 />
               ) : (
-                <span className="account-avatar account-avatar-fallback">
-                  <User size={13} />
+                <span className="topbar-avatar-img topbar-avatar-fallback">
+                  {account.displayName ? (
+                    account.displayName.slice(0, 1).toUpperCase()
+                  ) : (
+                    <User size={16} />
+                  )}
                 </span>
               )}
-              <span className="account-name">{account.displayName}</span>
               {account.isLocal && (
-                <span className="local-badge" title="Local account (stored on device)">
-                  Local
-                </span>
+                <span className="topbar-avatar-dot topbar-avatar-dot-blue" aria-hidden="true" />
               )}
-              {account.isPremium && (
-                <span className="premium-badge" title="YouTube Premium detected">
-                  <Crown size={11} />
-                  <span className="premium-badge-text">Premium</span>
-                </span>
+              {account.isPremium && !account.isLocal && (
+                <span className="topbar-avatar-dot topbar-avatar-dot-red" aria-hidden="true" />
               )}
-              {savedAccounts.length > 1 && (
-                <span className="account-count-pill">{savedAccounts.length}</span>
-              )}
-              <ChevronDown size={13} className="account-chevron" />
             </button>
 
             {accountMenuOpen && (
               <div className="account-dropdown" role="menu" aria-label="Accounts">
                 <div className="account-dropdown-header">
                   <span>Accounts ({savedAccounts.length})</span>
+                  <span className="account-dropdown-ver">
+                    {appInfo ? `v${appInfo.version}` : "v0.8.12"}
+                  </span>
                 </div>
 
                 <div className="account-dropdown-list">
@@ -540,6 +559,18 @@ export function TopBar({
                 <button
                   type="button"
                   role="menuitem"
+                  className="video-action-item"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onOpenAbout();
+                  }}
+                >
+                  <Info size={14} />
+                  <span>About &amp; Build Info</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   className="video-action-item video-action-danger"
                   onClick={() => {
                     setAccountMenuOpen(false);
@@ -553,21 +584,11 @@ export function TopBar({
             )}
           </div>
         ) : (
-          <button className="chip-button" onClick={onOpenSignIn}>
+          <button type="button" className="topbar-signin-btn" onClick={onOpenSignIn}>
             <User size={14} />
             <span className="signin-btn-label">Sign in</span>
           </button>
         )}
-
-        <button
-          className="icon-button topbar-info-btn"
-          onClick={onOpenAbout}
-          title="About & Build Info"
-          aria-label="About & Build Info"
-        >
-          <Info size={18} />
-          <span className="topbar-ver">{appInfo ? `v${appInfo.version}` : "v0.8.12"}</span>
-        </button>
       </div>
     </header>
   );
