@@ -11,7 +11,7 @@ use crate::auth::signer::{build_auth_headers, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT
 use crate::bandwidth::BandwidthTracker;
 use crate::error::{CoreError, Result};
 use crate::innertube::parser::parse_browse_feed;
-use crate::models::VideoSummary;
+use crate::models::{Channel, VideoSummary};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,10 +76,11 @@ impl InnerTubeClient {
         }
     }
 
-    /// Fetches authenticated personalized Home feed (`FEwhat_to_watch`) or next continuation page.
+    /// Fetches personalized Home feed (`FEwhat_to_watch`) or next continuation page.
+    /// Accepts `None` for unauthenticated / Local Account browsing.
     pub async fn fetch_home(
         &self,
-        session: &GoogleSession,
+        session: Option<&GoogleSession>,
         continuation: Option<&str>,
     ) -> Result<FeedPage> {
         let payload = self.browse(session, "FEwhat_to_watch", continuation).await?;
@@ -96,7 +97,8 @@ impl InnerTubeClient {
             count = videos.len(),
             has_more = next_continuation.is_some(),
             is_continuation = continuation.is_some(),
-            "Fetched authenticated Home feed"
+            authenticated = session.is_some(),
+            "Fetched Home feed"
         );
 
         Ok(FeedPage {
@@ -106,10 +108,258 @@ impl InnerTubeClient {
         })
     }
 
-    /// Generic authenticated `/youtubei/v1/browse` helper reused by Subscriptions, History & Channels.
+    /// Builds a personalized Home ("For You") feed for a Local Account without Google cookies:
+    /// interleaves uploads from locally subscribed channels, related videos from recent local
+    /// watch/like seeds, and public YouTube discovery (`FEwhat_to_watch` -> `FEtrending` -> search).
+    pub async fn fetch_local_home_feed(
+        &self,
+        subscribed_channels: &[Channel],
+        seed_video_ids: &[String],
+        continuation: Option<&str>,
+    ) -> Result<FeedPage> {
+        if let Some(token) = continuation {
+            if let Some(raw) = token.strip_prefix("local:search:") {
+                let mut page = self.search(None, "", None, Some(raw)).await?;
+                page.continuation = page.continuation.map(|c| format!("local:search:{c}"));
+                return Ok(page);
+            }
+            if let Some(raw) = token.strip_prefix("local:browse:") {
+                let payload = self.browse(None, "FEwhat_to_watch", Some(raw)).await?;
+                let (videos, next_cont) = parse_browse_feed(&payload);
+                return Ok(FeedPage {
+                    videos,
+                    continuation: next_cont.map(|c| format!("local:browse:{c}")),
+                    fetched_at: Utc::now().timestamp(),
+                });
+            }
+            let payload = self.browse(None, "FEwhat_to_watch", Some(token)).await?;
+            let (videos, next_cont) = parse_browse_feed(&payload);
+            return Ok(FeedPage {
+                videos,
+                continuation: next_cont.map(|c| format!("local:browse:{c}")),
+                fetched_at: Utc::now().timestamp(),
+            });
+        }
+
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+
+        // 1. Fetch latest uploads from up to 6 locally subscribed channels concurrently.
+        let mut sub_handles = Vec::new();
+        for ch in subscribed_channels.iter().take(6).cloned() {
+            let client = self.clone();
+            let permit_sem = sem.clone();
+            sub_handles.push(tokio::spawn(async move {
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return Vec::new();
+                };
+                match client.fetch_channel(None, &ch.id, "videos", None).await {
+                    Ok(page) => page
+                        .videos
+                        .into_iter()
+                        .take(8)
+                        .map(|mut v| {
+                            v.channel_id.get_or_insert_with(|| ch.id.clone());
+                            v.channel_title.get_or_insert_with(|| ch.title.clone());
+                            if v.channel_avatar_url.is_none() {
+                                v.channel_avatar_url = ch.avatar_url.clone();
+                            }
+                            v
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                }
+            }));
+        }
+
+        // 2. Fetch recommendations from up to 2 recent local watch/like seed videos.
+        let mut rec_handles = Vec::new();
+        for seed in seed_video_ids.iter().take(2).cloned() {
+            let client = self.clone();
+            let permit_sem = sem.clone();
+            rec_handles.push(tokio::spawn(async move {
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return Vec::new();
+                };
+                client.fetch_recommendations(None, &seed).await.unwrap_or_default()
+            }));
+        }
+
+        let mut sub_lists = Vec::new();
+        for h in sub_handles {
+            if let Ok(list) = h.await {
+                if !list.is_empty() {
+                    sub_lists.push(list);
+                }
+            }
+        }
+
+        let mut rec_lists = Vec::new();
+        for h in rec_handles {
+            if let Ok(list) = h.await {
+                if !list.is_empty() {
+                    rec_lists.push(list);
+                }
+            }
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut merged = Vec::new();
+
+        // Round-robin interleave subscribed channel uploads & seed recommendations.
+        let mut all_personal = sub_lists;
+        all_personal.extend(rec_lists);
+        let max_len = all_personal.iter().map(|v| v.len()).max().unwrap_or(0);
+        for i in 0..max_len {
+            for list in &all_personal {
+                if let Some(v) = list.get(i) {
+                    if !v.id.is_empty() && seen.insert(v.id.clone()) {
+                        merged.push(v.clone());
+                    }
+                }
+            }
+        }
+
+        // 3. Always fetch a discovery page to fill out Home and provide infinite-scroll continuation.
+        let mut next_continuation: Option<String> = None;
+        if merged.len() < 24 || next_continuation.is_none() {
+            let mut disc_videos = Vec::new();
+            if let Ok(home_page) = self.fetch_home(None, None).await {
+                if !home_page.videos.is_empty() {
+                    disc_videos = home_page.videos;
+                    next_continuation = home_page
+                        .continuation
+                        .map(|c| format!("local:browse:{c}"));
+                }
+            }
+            if disc_videos.is_empty() {
+                if let Ok(payload) = self.browse(None, "FEtrending", None).await {
+                    let (vids, cont) = parse_browse_feed(&payload);
+                    if !vids.is_empty() {
+                        disc_videos = vids;
+                        next_continuation = cont.map(|c| format!("local:browse:{c}"));
+                    }
+                }
+            }
+            if disc_videos.is_empty() {
+                if let Ok(search_page) = self.search(None, "popular videos", None, None).await {
+                    disc_videos = search_page.videos;
+                    next_continuation = search_page
+                        .continuation
+                        .map(|c| format!("local:search:{c}"));
+                }
+            }
+
+            for v in disc_videos {
+                if !v.id.is_empty() && seen.insert(v.id.clone()) {
+                    merged.push(v);
+                }
+            }
+        }
+
+        info!(
+            count = merged.len(),
+            subs = subscribed_channels.len(),
+            seeds = seed_video_ids.len(),
+            has_more = next_continuation.is_some(),
+            "Built Local Account Home feed"
+        );
+
+        Ok(FeedPage {
+            videos: merged,
+            continuation: next_continuation,
+            fetched_at: Utc::now().timestamp(),
+        })
+    }
+
+    /// Aggregates latest uploads across locally subscribed channels concurrently (round-robin interleaved).
+    pub async fn fetch_local_subscriptions_feed(
+        &self,
+        subscribed_channels: &[Channel],
+    ) -> Result<FeedPage> {
+        if subscribed_channels.is_empty() {
+            return Ok(FeedPage {
+                videos: Vec::new(),
+                continuation: None,
+                fetched_at: Utc::now().timestamp(),
+            });
+        }
+
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+        let mut handles = Vec::new();
+        for ch in subscribed_channels.iter().take(16).cloned() {
+            let client = self.clone();
+            let permit_sem = sem.clone();
+            handles.push(tokio::spawn(async move {
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return Vec::new();
+                };
+                match client.fetch_channel(None, &ch.id, "videos", None).await {
+                    Ok(page) => {
+                        let title = page.channel.title.clone();
+                        let avatar = page.channel.avatar_url.clone().or(ch.avatar_url.clone());
+                        page.videos
+                            .into_iter()
+                            .take(10)
+                            .map(|mut v| {
+                                v.channel_id.get_or_insert_with(|| ch.id.clone());
+                                v.channel_title.get_or_insert_with(|| {
+                                    if !title.is_empty() {
+                                        title.clone()
+                                    } else {
+                                        ch.title.clone()
+                                    }
+                                });
+                                if v.channel_avatar_url.is_none() {
+                                    v.channel_avatar_url = avatar.clone();
+                                }
+                                v
+                            })
+                            .collect()
+                    }
+                    Err(_) => Vec::new(),
+                }
+            }));
+        }
+
+        let mut lists = Vec::new();
+        for h in handles {
+            if let Ok(list) = h.await {
+                if !list.is_empty() {
+                    lists.push(list);
+                }
+            }
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut videos = Vec::new();
+        let max_len = lists.iter().map(|l| l.len()).max().unwrap_or(0);
+        for i in 0..max_len {
+            for list in &lists {
+                if let Some(v) = list.get(i) {
+                    if !v.id.is_empty() && seen.insert(v.id.clone()) {
+                        videos.push(v.clone());
+                    }
+                }
+            }
+        }
+
+        info!(
+            channels = subscribed_channels.len(),
+            count = videos.len(),
+            "Fetched Local Account Subscriptions feed"
+        );
+
+        Ok(FeedPage {
+            videos,
+            continuation: None,
+            fetched_at: Utc::now().timestamp(),
+        })
+    }
+
+    /// Generic `/youtubei/v1/browse` helper reused by Subscriptions, History, Channels & Local discovery.
     pub async fn browse(
         &self,
-        session: &GoogleSession,
+        session: Option<&GoogleSession>,
         browse_id: &str,
         continuation: Option<&str>,
     ) -> Result<Value> {
@@ -119,7 +369,7 @@ impl InnerTubeClient {
 
     pub async fn browse_with_params(
         &self,
-        session: &GoogleSession,
+        session: Option<&GoogleSession>,
         browse_id: &str,
         params: Option<&str>,
         continuation: Option<&str>,
@@ -150,13 +400,27 @@ impl InnerTubeClient {
             .map_err(|e| CoreError::Internal(format!("Serialize browse JSON: {e}")))?;
         let tx_len = body_bytes.len() as u64;
 
-        let headers = build_auth_headers(session, YOUTUBE_ORIGIN);
-        let response = self
+        let mut req = self
             .http
             .post(&url)
-            .headers(headers)
             .header("Content-Type", "application/json")
-            .body(body_bytes)
+            .body(body_bytes);
+
+        if let Some(sess) = session {
+            req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
+        } else {
+            req = req
+                .header("Origin", YOUTUBE_ORIGIN)
+                .header("Referer", format!("{YOUTUBE_ORIGIN}/"))
+                .header("X-YouTube-Client-Name", "1")
+                .header("X-YouTube-Client-Version", YOUTUBE_WEB_CLIENT_VERSION)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                );
+        }
+
+        let response = req
             .send()
             .await
             .map_err(|e| CoreError::Internal(format!("InnerTube browse request failed: {e}")))?;

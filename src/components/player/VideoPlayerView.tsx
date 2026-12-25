@@ -22,6 +22,7 @@ import type { PlaybackStreamSet, VideoSummary } from "../../types/app";
 import {
   clearNowPlaying,
   getProxyBaseUrl,
+  getVideoRating,
   isTauriRuntime,
   onMediaControl,
   onMenuAction,
@@ -156,6 +157,13 @@ export function VideoPlayerView({
       time: resumeSeconds,
       duration: streamSet?.details.lengthSeconds ?? video.durationSeconds ?? 0,
       reportedStart: false,
+    };
+    let cancelled = false;
+    void getVideoRating(video.id).then((saved) => {
+      if (!cancelled) setRating(saved);
+    });
+    return () => {
+      cancelled = true;
     };
   }, [video.id, resumeSeconds, streamSet?.details.lengthSeconds, video.durationSeconds]);
 

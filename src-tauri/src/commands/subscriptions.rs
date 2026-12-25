@@ -42,7 +42,22 @@ pub async fn get_subscriptions_feed(
         }
     }
 
-    let Some(session) = state.session_store.load().map_err(|e| e.to_string())? else {
+    let session = state.session_store.load().map_err(|e| e.to_string())?;
+    let mut page = if let Some(sess) = session {
+        state
+            .innertube
+            .fetch_subscriptions(&sess, None)
+            .await
+            .map_err(|e| e.to_string())?
+    } else if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+        state
+            .innertube
+            .fetch_local_subscriptions_feed(&subs)
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
         return Ok(FeedResponse {
             videos: Vec::new(),
             continuation: None,
@@ -52,12 +67,6 @@ pub async fn get_subscriptions_feed(
             latency_ms: start.elapsed().as_secs_f64() * 1000.0,
         });
     };
-
-    let mut page = state
-        .innertube
-        .fetch_subscriptions(&session, None)
-        .await
-        .map_err(|e| e.to_string())?;
 
     for v in &mut page.videos {
         if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
@@ -90,6 +99,16 @@ pub async fn load_more_subscriptions_feed(
     continuation: String,
 ) -> Result<FeedResponse, String> {
     let start = Instant::now();
+    if state.db.is_active_account_local() {
+        return Ok(FeedResponse {
+            videos: Vec::new(),
+            continuation: None,
+            source: "empty".to_string(),
+            is_stale: false,
+            fetched_at: None,
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        });
+    }
     let session = state
         .session_store
         .load()
@@ -132,6 +151,14 @@ pub async fn get_guide_channels(
     state: State<'_, AppState>,
     force_refresh: bool,
 ) -> Result<Vec<Channel>, String> {
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        return state
+            .db
+            .load_local_subscriptions(&active_id)
+            .map_err(|e| e.to_string());
+    }
+
     if !force_refresh {
         if let Ok(cached) = state.db.load_subscribed_channels() {
             if !cached.is_empty() {
@@ -160,17 +187,26 @@ pub async fn get_channel_page(
     tab: String,
     continuation: Option<String>,
 ) -> Result<ChannelPageResponse, String> {
-    let session = state
-        .session_store
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Sign in with Google to view channel videos".to_string())?;
+    let session = state.session_store.load().ok().flatten();
 
-    let page = state
+    let mut page = state
         .innertube
-        .fetch_channel(&session, &channel_id, &tab, continuation.as_deref())
+        .fetch_channel(session.as_ref(), &channel_id, &tab, continuation.as_deref())
         .await
         .map_err(|e| e.to_string())?;
+
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        let is_sub = state
+            .db
+            .is_local_subscribed(&active_id, &channel_id)
+            .unwrap_or(false);
+        page.channel.is_subscribed = is_sub;
+        if is_sub {
+            let _ = state.db.save_local_subscription(&active_id, &page.channel);
+        }
+    }
+    let _ = state.db.save_subscribed_channels(&[page.channel.clone()]);
 
     let mut videos = page.videos;
     // Merge instant local watch_progress ledger so watched badges update immediately.
@@ -209,6 +245,44 @@ pub async fn set_channel_subscription(
     channel_id: String,
     subscribe: bool,
 ) -> Result<bool, String> {
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        if subscribe {
+            let channel = match state.db.get_cached_channel(&channel_id).ok().flatten() {
+                Some(ch) => ch,
+                None => state
+                    .innertube
+                    .fetch_channel(None, &channel_id, "videos", None)
+                    .await
+                    .map(|p| p.channel)
+                    .unwrap_or_else(|_| Channel {
+                        id: channel_id.clone(),
+                        title: channel_id.clone(),
+                        handle: None,
+                        avatar_url: None,
+                        banner_url: None,
+                        subscriber_count_text: None,
+                        is_subscribed: true,
+                        has_new_content: false,
+                        is_live: false,
+                        updated_at: chrono::Utc::now().timestamp(),
+                    }),
+            };
+            state
+                .db
+                .save_local_subscription(&active_id, &channel)
+                .map_err(|e| e.to_string())?;
+        } else {
+            state
+                .db
+                .remove_local_subscription(&active_id, &channel_id)
+                .map_err(|e| e.to_string())?;
+        }
+        let _ = state.db.clear_feed_cache();
+        state.cache.clear();
+        return Ok(subscribe);
+    }
+
     let session = state
         .session_store
         .load()

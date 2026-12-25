@@ -6,6 +6,6 @@ pub mod subscriptions;
 
 pub use client::{FeedPage, InnerTubeClient};
 pub use discover::CommentItem;
-pub use history::{HistoryGroup, HistoryPage};
+pub use history::{group_local_watch_history, HistoryGroup, HistoryPage};
 pub use parser::{extract_continuation, parse_browse_feed, parse_video_renderer};
 pub use subscriptions::{parse_channel_metadata, parse_guide_channels, ChannelPage};

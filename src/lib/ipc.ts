@@ -284,6 +284,20 @@ export async function addGoogleAccount(): Promise<void> {
   }
   return invoke<void>("add_google_account");
 }
+export async function createLocalAccount(params: {
+  displayName: string;
+  handle?: string | null;
+  avatarUrl?: string | null;
+}): Promise<AuthState> {
+  if (isTauriRuntime()) {
+    return invoke<AuthState>("create_local_account", {
+      displayName: params.displayName,
+      handle: params.handle ?? null,
+      avatarUrl: params.avatarUrl ?? null,
+    });
+  }
+  return apiPost<AuthState>("/api/auth/local", params);
+}
 export async function importCookieSession(cookieHeader: string): Promise<AuthState> {
   if (isTauriRuntime()) return invoke<AuthState>("import_cookie_session", { cookieHeader });
   return apiPost<AuthState>("/api/auth/import_cookies", { cookieHeader });
@@ -503,6 +517,15 @@ export async function rateVideo(
 ): Promise<void> {
   if (isTauriRuntime()) return invoke<void>("rate_video", { videoId, rating });
   await apiPost("/api/rate", { videoId, rating }).catch(() => {});
+}
+export async function getVideoRating(
+  videoId: string,
+): Promise<"LIKE" | "DISLIKE" | "INDIFFERENT"> {
+  const res = isTauriRuntime()
+    ? await invoke<string>("get_video_rating", { videoId }).catch(() => "INDIFFERENT")
+    : await apiGet<string>(`/api/rate/${encodeURIComponent(videoId)}`).catch(() => "INDIFFERENT");
+  if (res === "LIKE" || res === "DISLIKE") return res;
+  return "INDIFFERENT";
 }
 export async function getVideoComments(videoId: string): Promise<CommentItem[]> {
   if (isTauriRuntime()) return invoke<CommentItem[]>("get_video_comments", { videoId });

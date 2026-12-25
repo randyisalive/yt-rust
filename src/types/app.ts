@@ -44,6 +44,7 @@ export interface Account {
   handle: string | null;
   avatarUrl: string | null;
   isPremium: boolean;
+  isLocal?: boolean;
   updatedAt: number;
 }
 

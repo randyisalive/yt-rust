@@ -50,6 +50,7 @@ interface TopBarProps {
   onGoHome: () => void;
   onOpenAbout: () => void;
   onOpenSignIn: () => void;
+  onCreateLocalAccount: () => void;
   onAddAccount: () => void;
   onSwitchAccount: (accountId: string) => void;
   onRemoveAccount: (accountId: string) => void;
@@ -67,6 +68,7 @@ export function TopBar({
   onGoHome,
   onOpenAbout,
   onOpenSignIn,
+  onCreateLocalAccount,
   onAddAccount,
   onSwitchAccount,
   onRemoveAccount,
@@ -417,6 +419,11 @@ export function TopBar({
                 </span>
               )}
               <span className="account-name">{account.displayName}</span>
+              {account.isLocal && (
+                <span className="local-badge" title="Local account (stored on device)">
+                  Local
+                </span>
+              )}
               {account.isPremium && (
                 <span className="premium-badge" title="YouTube Premium detected">
                   <Crown size={11} />
@@ -462,6 +469,7 @@ export function TopBar({
                           <span className="account-dropdown-meta">
                             <span className="account-dropdown-name">
                               {acc.displayName}
+                              {acc.isLocal && <span className="local-badge">Local</span>}
                               {acc.isPremium && (
                                 <Crown size={11} className="account-premium-inline" />
                               )}
@@ -497,11 +505,11 @@ export function TopBar({
                   className="video-action-item"
                   onClick={() => {
                     setAccountMenuOpen(false);
-                    onAddAccount();
+                    onCreateLocalAccount();
                   }}
                 >
                   <UserPlus size={14} />
-                  <span>Add another account</span>
+                  <span>Create local account</span>
                 </button>
                 <button
                   type="button"
@@ -509,12 +517,26 @@ export function TopBar({
                   className="video-action-item"
                   onClick={() => {
                     setAccountMenuOpen(false);
-                    onRefreshAccount();
+                    onAddAccount();
                   }}
                 >
-                  <RefreshCw size={14} />
-                  <span>Refresh profile &amp; Premium</span>
+                  <UserPlus size={14} />
+                  <span>Add Google account</span>
                 </button>
+                {!account.isLocal && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="video-action-item"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onRefreshAccount();
+                    }}
+                  >
+                    <RefreshCw size={14} />
+                    <span>Refresh profile &amp; Premium</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"

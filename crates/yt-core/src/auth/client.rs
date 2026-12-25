@@ -173,6 +173,7 @@ pub fn parse_account_menu(payload: &Value) -> Result<Account> {
         handle,
         avatar_url,
         is_premium,
+        is_local: false,
         updated_at: Utc::now().timestamp(),
     })
 }

@@ -45,6 +45,12 @@ pub async fn get_watch_history(
         }
     }
 
+    // For Local Accounts or offline mode (no remote FEhistory session), group local watch history
+    // into YouTube-style date buckets (Today / Yesterday / This Week / Earlier).
+    if groups.is_empty() {
+        return Ok(yt_core::group_local_watch_history(local));
+    }
+
     // Any video watched in yt-rust that YouTube hasn't returned in FEhistory yet (or offline mode)
     // is ALWAYS surfaced right at the top so Watch History stays 100% in sync.
     let local_only: Vec<VideoSummary> = local

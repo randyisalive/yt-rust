@@ -54,6 +54,50 @@ pub async fn get_library_playlist(
     playlist_id: String,
 ) -> Result<FeedResponse, String> {
     let start = Instant::now();
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        let (videos, source) = match playlist_id.as_str() {
+            "LL" | "VLLL" => (
+                state
+                    .db
+                    .list_local_liked_videos(&active_id, 200)
+                    .map_err(|e| e.to_string())?,
+                "sqlite",
+            ),
+            "WL" | "VLWL" => (
+                state
+                    .db
+                    .list_want_to_watch(200)
+                    .map_err(|e| e.to_string())?,
+                "sqlite",
+            ),
+            _ => {
+                let page = state
+                    .innertube
+                    .fetch_playlist(None, &playlist_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(FeedResponse {
+                    videos: page.videos,
+                    continuation: page.continuation,
+                    source: "network".to_string(),
+                    is_stale: false,
+                    fetched_at: Some(page.fetched_at),
+                    latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+                });
+            }
+        };
+
+        return Ok(FeedResponse {
+            videos,
+            continuation: None,
+            source: source.to_string(),
+            is_stale: false,
+            fetched_at: Some(chrono::Utc::now().timestamp()),
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        });
+    }
+
     let session = state
         .session_store
         .load()
@@ -62,7 +106,7 @@ pub async fn get_library_playlist(
 
     let page = state
         .innertube
-        .fetch_playlist(&session, &playlist_id)
+        .fetch_playlist(Some(&session), &playlist_id)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -82,6 +126,15 @@ pub async fn rate_video(
     video_id: String,
     rating: String,
 ) -> Result<(), String> {
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        state
+            .db
+            .set_local_rating(&active_id, &video_id, &rating)
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
     let session = state
         .session_store
         .load()
@@ -93,6 +146,17 @@ pub async fn rate_video(
         .rate_video(&session, &video_id, &rating)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_video_rating(state: State<'_, AppState>, video_id: String) -> Result<String, String> {
+    let active_id = state.db.active_account_scope();
+    Ok(state
+        .db
+        .get_local_rating(&active_id, &video_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "INDIFFERENT".to_string()))
 }
 
 #[tauri::command]

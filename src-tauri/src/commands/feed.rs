@@ -87,26 +87,39 @@ pub async fn get_home_feed(
         }
     }
 
-    // Fallback / forced live network fetch from authenticated InnerTube.
-    let session = match state.session_store.load().map_err(|e| e.to_string())? {
-        Some(s) => s,
-        None => {
-            return Ok(FeedResponse {
-                videos: Vec::new(),
-                continuation: None,
-                source: "empty".to_string(),
-                is_stale: false,
-                fetched_at: None,
-                latency_ms: start.elapsed().as_secs_f64() * 1000.0,
-            });
-        }
+    // Fallback / forced live network fetch from Google InnerTube or Local Account feed engine.
+    let session = state.session_store.load().map_err(|e| e.to_string())?;
+    let mut page = if let Some(sess) = session {
+        state
+            .innertube
+            .fetch_home(Some(&sess), None)
+            .await
+            .map_err(|e| e.to_string())?
+    } else if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+        let seeds = collect_local_seed_video_ids(&state, &active_id);
+        state
+            .innertube
+            .fetch_local_home_feed(&subs, &seeds, None)
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        return Ok(FeedResponse {
+            videos: Vec::new(),
+            continuation: None,
+            source: "empty".to_string(),
+            is_stale: false,
+            fetched_at: None,
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        });
     };
 
-    let page = state
-        .innertube
-        .fetch_home(&session, None)
-        .await
-        .map_err(|e| e.to_string())?;
+    for v in &mut page.videos {
+        if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+            v.percent_watched = wp.percent.max(v.percent_watched);
+        }
+    }
 
     persist_home_page(&state, &page, false).await;
 
@@ -126,17 +139,31 @@ pub async fn load_more_home_feed(
     continuation: String,
 ) -> Result<FeedResponse, String> {
     let start = Instant::now();
-    let session = state
-        .session_store
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Sign in with Google to load more videos".to_string())?;
+    let session = state.session_store.load().map_err(|e| e.to_string())?;
+    let mut page = if let Some(sess) = session {
+        state
+            .innertube
+            .fetch_home(Some(&sess), Some(&continuation))
+            .await
+            .map_err(|e| e.to_string())?
+    } else if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+        let seeds = collect_local_seed_video_ids(&state, &active_id);
+        state
+            .innertube
+            .fetch_local_home_feed(&subs, &seeds, Some(&continuation))
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        return Err("Sign in or create a local account to load more videos".to_string());
+    };
 
-    let page = state
-        .innertube
-        .fetch_home(&session, Some(&continuation))
-        .await
-        .map_err(|e| e.to_string())?;
+    for v in &mut page.videos {
+        if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+            v.percent_watched = wp.percent.max(v.percent_watched);
+        }
+    }
 
     persist_home_page(&state, &page, true).await;
 
@@ -185,18 +212,55 @@ async fn persist_home_page(state: &AppState, page: &FeedPage, append: bool) {
     }
 }
 
+fn collect_local_seed_video_ids(state: &AppState, account_id: &str) -> Vec<String> {
+    let mut seeds = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Ok(recent) = state.db.list_recent_watch_history(4) {
+        for v in recent {
+            if seen.insert(v.id.clone()) {
+                seeds.push(v.id);
+            }
+        }
+    }
+    if seeds.len() < 4 {
+        if let Ok(liked) = state.db.list_local_liked_videos(account_id, 4) {
+            for v in liked {
+                if seen.insert(v.id.clone()) {
+                    seeds.push(v.id);
+                }
+            }
+        }
+    }
+    seeds.truncate(4);
+    seeds
+}
+
 fn spawn_home_refresh(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let start = Instant::now();
         let state = app.state::<AppState>();
 
-        let session = match state.session_store.load() {
-            Ok(Some(s)) => s,
+        let res = match state.session_store.load() {
+            Ok(Some(s)) => state.innertube.fetch_home(Some(&s), None).await,
+            _ if state.db.is_active_account_local() => {
+                let active_id = state.db.active_account_scope();
+                let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+                let seeds = collect_local_seed_video_ids(&state, &active_id);
+                state
+                    .innertube
+                    .fetch_local_home_feed(&subs, &seeds, None)
+                    .await
+            }
             _ => return,
         };
 
-        match state.innertube.fetch_home(&session, None).await {
-            Ok(page) => {
+        match res {
+            Ok(mut page) => {
+                for v in &mut page.videos {
+                    if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+                        v.percent_watched = wp.percent.max(v.percent_watched);
+                    }
+                }
                 persist_home_page(&state, &page, false).await;
                 let payload = FeedResponse {
                     videos: page.videos,

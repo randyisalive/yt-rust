@@ -41,7 +41,10 @@ fn build_auth_state(state: &AppState, error: Option<String>) -> AuthState {
     let accounts = state.db.list_accounts().unwrap_or_default();
 
     AuthState {
-        is_authenticated: has_keychain_session && account.is_some(),
+        is_authenticated: account
+            .as_ref()
+            .map(|a| a.is_local || has_keychain_session)
+            .unwrap_or(false),
         account,
         accounts,
         has_keychain_session,
@@ -262,6 +265,7 @@ async fn finalize_sign_in(app: &AppHandle, session: GoogleSession) {
                 handle: None,
                 avatar_url: None,
                 is_premium: false,
+                is_local: false,
                 updated_at: chrono::Utc::now().timestamp(),
             }
         }
@@ -295,17 +299,62 @@ async fn finalize_sign_in(app: &AppHandle, session: GoogleSession) {
 }
 
 #[tauri::command]
+pub async fn create_local_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    display_name: String,
+    handle: Option<String>,
+    avatar_url: Option<String>,
+) -> Result<AuthState, String> {
+    let trimmed = display_name.trim();
+    if trimmed.is_empty() {
+        return Err("Display name is required.".to_string());
+    }
+    if trimmed.chars().count() > 50 {
+        return Err("Display name must be 50 characters or fewer.".to_string());
+    }
+
+    let account = state
+        .db
+        .create_local_account(trimmed, handle.as_deref(), avatar_url.as_deref())
+        .map_err(|e| e.to_string())?;
+    state
+        .account_sessions
+        .set_active_id(Some(&account.id))
+        .map_err(|e| e.to_string())?;
+    let _ = state.db.clear_active_feed_cache();
+    state.cache.clear();
+
+    let next_state = build_auth_state(&state, None);
+    let _ = app.emit(AUTH_EVENT_NAME, next_state.clone());
+    info!(account_id = %account.id, name = %account.display_name, "Created Local Account");
+    Ok(next_state)
+}
+
+#[tauri::command]
 pub async fn switch_account(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<AuthState, String> {
-    let found = state
-        .account_sessions
-        .set_active(&account_id)
+    let account = state
+        .db
+        .get_account_by_id(&account_id)
         .map_err(|e| e.to_string())?;
-    if !found {
-        return Err(format!("No saved session found for account '{account_id}'."));
+
+    if account.as_ref().map(|a| a.is_local).unwrap_or(false) {
+        state
+            .account_sessions
+            .set_active_id(Some(&account_id))
+            .map_err(|e| e.to_string())?;
+    } else {
+        let found = state
+            .account_sessions
+            .set_active(&account_id)
+            .map_err(|e| e.to_string())?;
+        if !found {
+            return Err(format!("No saved session found for account '{account_id}'."));
+        }
     }
 
     state
@@ -317,7 +366,7 @@ pub async fn switch_account(
 
     let next_state = build_auth_state(&state, None);
     let _ = app.emit(AUTH_EVENT_NAME, next_state.clone());
-    info!(account_id = %account_id, "Switched active YouTube account");
+    info!(account_id = %account_id, "Switched active account");
     Ok(next_state)
 }
 
@@ -327,14 +376,14 @@ pub async fn remove_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<AuthState, String> {
-    let next_active = state
-        .account_sessions
-        .remove_account(&account_id)
-        .map_err(|e| e.to_string())?;
+    let _ = state.account_sessions.remove_account(&account_id);
     state
         .db
         .delete_account(&account_id)
         .map_err(|e| e.to_string())?;
+    let remaining = state.db.list_accounts().unwrap_or_default();
+    let next_active = remaining.first().map(|a| a.id.clone());
+    let _ = state.account_sessions.set_active_id(next_active.as_deref());
     let _ = state.db.set_active_account_id(next_active.as_deref());
     let _ = state.db.clear_active_feed_cache();
     state.cache.clear();
@@ -368,6 +417,10 @@ pub async fn import_cookie_session(
 
 #[tauri::command]
 pub async fn refresh_account(state: State<'_, AppState>) -> Result<AuthState, String> {
+    if state.db.is_active_account_local() {
+        return Ok(build_auth_state(&state, None));
+    }
+
     let session = state
         .session_store
         .load()

@@ -7,6 +7,7 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { TopBar } from "./components/layout/TopBar";
 import { AboutModal } from "./components/modals/AboutModal";
 import { CommandPalette } from "./components/modals/CommandPalette";
+import { CreateLocalAccountModal } from "./components/modals/CreateLocalAccountModal";
 import { FlagAiModal, type FlagAiRequest } from "./components/modals/FlagAiModal";
 import { ImportCookiesModal } from "./components/modals/ImportCookiesModal";
 import { MuteTopicModal } from "./components/modals/MuteTopicModal";
@@ -28,6 +29,7 @@ import {
   addMutedTopic,
   checkVideosAiBatch,
   clearAppCache,
+  createLocalAccount,
   flagChannelAi,
   getAppInfo,
   getAuthState,
@@ -151,6 +153,9 @@ export function App() {
   const [cookieModalOpen, setCookieModalOpen] = useState(false);
   const [cookieImporting, setCookieImporting] = useState(false);
   const [cookieError, setCookieError] = useState<string | null>(null);
+  const [localAccountModalOpen, setLocalAccountModalOpen] = useState(false);
+  const [localAccountCreating, setLocalAccountCreating] = useState(false);
+  const [localAccountError, setLocalAccountError] = useState<string | null>(null);
 
   // Home feed & modes (For You / Subscriptions / Selected Subscriptions)
   const [homeMode, setHomeMode] = useState<HomeFeedMode>(() =>
@@ -1091,6 +1096,11 @@ export function App() {
     }
   }, []);
 
+  const refreshWantToWatch = useCallback(() => {
+    void getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids)));
+    void getWantToWatch().then(setWantToWatchVideos);
+  }, []);
+
   const handleSwitchAccount = useCallback(
     async (accountId: string) => {
       try {
@@ -1100,7 +1110,9 @@ export function App() {
         setSubsFeed(null);
         setGuideChannels([]);
         setHistoryGroups([]);
+        setLibraryFeed(null);
         setSelectedChannelCache({});
+        refreshWantToWatch();
         if (next.isAuthenticated) {
           void fetchHome(true);
           void fetchSubscriptions(true);
@@ -1110,7 +1122,7 @@ export function App() {
         setAuthError(err instanceof Error ? err.message : String(err));
       }
     },
-    [fetchHome, fetchSubscriptions, refreshDiagnostics],
+    [fetchHome, fetchSubscriptions, refreshDiagnostics, refreshWantToWatch],
   );
 
   const handleRemoveAccount = useCallback(
@@ -1122,7 +1134,9 @@ export function App() {
         setSubsFeed(null);
         setGuideChannels([]);
         setHistoryGroups([]);
+        setLibraryFeed(null);
         setSelectedChannelCache({});
+        refreshWantToWatch();
         if (next.isAuthenticated) {
           void fetchHome(true);
           void fetchSubscriptions(true);
@@ -1135,7 +1149,37 @@ export function App() {
         setAuthError(err instanceof Error ? err.message : String(err));
       }
     },
-    [fetchHome, fetchSubscriptions, refreshDiagnostics],
+    [fetchHome, fetchSubscriptions, refreshDiagnostics, refreshWantToWatch],
+  );
+
+  const handleCreateLocalAccount = useCallback(
+    async (params: { displayName: string; handle: string | null; avatarUrl: string | null }) => {
+      setLocalAccountError(null);
+      setLocalAccountCreating(true);
+      try {
+        const next = await createLocalAccount(params);
+        setAuthState(next);
+        setLocalAccountModalOpen(false);
+        setSkipOnboarding(false);
+        setHomeFeed(null);
+        setSubsFeed(null);
+        setGuideChannels([]);
+        setHistoryGroups([]);
+        setLibraryFeed(null);
+        setSelectedChannelCache({});
+        refreshWantToWatch();
+        if (next.isAuthenticated) {
+          void fetchHome(true);
+          void fetchSubscriptions(true);
+        }
+        void refreshDiagnostics();
+      } catch (err) {
+        setLocalAccountError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLocalAccountCreating(false);
+      }
+    },
+    [fetchHome, fetchSubscriptions, refreshDiagnostics, refreshWantToWatch],
   );
 
   const handleImportCookies = useCallback(
@@ -1282,6 +1326,10 @@ export function App() {
           signingIn={signingIn}
           error={authError}
           onSignIn={() => void handleSignIn()}
+          onCreateLocalAccount={() => {
+            setLocalAccountError(null);
+            setLocalAccountModalOpen(true);
+          }}
           onContinuePreview={() => setSkipOnboarding(true)}
           onOpenAbout={() => setAboutOpen(true)}
         />
@@ -1298,6 +1346,13 @@ export function App() {
           error={cookieError}
           onClose={() => setCookieModalOpen(false)}
           onSubmit={(hdr) => void handleImportCookies(hdr)}
+        />
+        <CreateLocalAccountModal
+          open={localAccountModalOpen}
+          loading={localAccountCreating}
+          error={localAccountError}
+          onClose={() => setLocalAccountModalOpen(false)}
+          onSubmit={(params) => void handleCreateLocalAccount(params)}
         />
       </>
     );
@@ -1334,6 +1389,10 @@ export function App() {
           onOpenSignIn={() => {
             setSkipOnboarding(false);
             void handleSignIn();
+          }}
+          onCreateLocalAccount={() => {
+            setLocalAccountError(null);
+            setLocalAccountModalOpen(true);
           }}
           onAddAccount={() => void handleAddAccount()}
           onSwitchAccount={(id) => void handleSwitchAccount(id)}
@@ -1546,6 +1605,8 @@ export function App() {
                       ? { ...prev, channel: { ...prev.channel, isSubscribed: subscribe } }
                       : prev,
                   );
+                  setSubsFeed(null);
+                  void getGuideChannels(true).then(setGuideChannels).catch(() => {});
                 });
               }}
               onSelectVideo={handleSelectVideoStable}
@@ -1728,6 +1789,14 @@ export function App() {
         error={cookieError}
         onClose={() => setCookieModalOpen(false)}
         onSubmit={(hdr) => void handleImportCookies(hdr)}
+      />
+
+      <CreateLocalAccountModal
+        open={localAccountModalOpen}
+        loading={localAccountCreating}
+        error={localAccountError}
+        onClose={() => setLocalAccountModalOpen(false)}
+        onSubmit={(params) => void handleCreateLocalAccount(params)}
       />
 
       {showBackToTop && (

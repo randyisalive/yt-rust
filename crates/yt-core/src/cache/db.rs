@@ -9,7 +9,7 @@ use crate::bandwidth::HourlyBandwidthBucket;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,13 +188,14 @@ impl Database {
     pub fn upsert_account(&self, account: &Account) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         conn.execute(
-            "INSERT INTO accounts (id, display_name, handle, avatar_url, is_premium, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO accounts (id, display_name, handle, avatar_url, is_premium, is_local, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                 display_name = excluded.display_name,
                 handle = excluded.handle,
                 avatar_url = excluded.avatar_url,
                 is_premium = excluded.is_premium,
+                is_local = excluded.is_local,
                 updated_at = excluded.updated_at;",
             params![
                 account.id,
@@ -202,10 +203,68 @@ impl Database {
                 account.handle,
                 account.avatar_url,
                 account.is_premium as i64,
+                account.is_local as i64,
                 account.updated_at,
             ],
         )?;
         Ok(())
+    }
+
+    pub fn create_local_account(
+        &self,
+        display_name: &str,
+        handle: Option<&str>,
+        avatar_url: Option<&str>,
+    ) -> Result<Account> {
+        let name = display_name.trim();
+        let slug: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let slug = if slug.is_empty() {
+            "user".to_string()
+        } else {
+            slug.chars().take(24).collect()
+        };
+        let now_dt = chrono::Utc::now();
+        let now = now_dt.timestamp();
+        let nonce = now_dt.timestamp_millis();
+        let id = format!("local-{slug}-{nonce}");
+
+        let normalized_handle = handle
+            .map(|h| h.trim())
+            .filter(|h| !h.is_empty())
+            .map(|h| {
+                if h.starts_with('@') {
+                    h.to_string()
+                } else {
+                    format!("@{h}")
+                }
+            })
+            .or_else(|| Some(format!("@{slug}")));
+
+        let normalized_avatar = avatar_url
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .map(|a| a.to_string());
+
+        let account = Account {
+            id: id.clone(),
+            display_name: name.to_string(),
+            handle: normalized_handle,
+            avatar_url: normalized_avatar,
+            is_premium: false,
+            is_local: true,
+            updated_at: now,
+        };
+        self.upsert_account(&account)?;
+        self.set_active_account_id(Some(&id))?;
+        Ok(account)
     }
 
     pub fn get_active_account(&self) -> Result<Option<Account>> {
@@ -217,7 +276,7 @@ impl Database {
         }
         let conn = self.conn.lock().expect("database mutex poisoned");
         conn.query_row(
-            "SELECT id, display_name, handle, avatar_url, is_premium, updated_at
+            "SELECT id, display_name, handle, avatar_url, is_premium, is_local, updated_at
              FROM accounts
              ORDER BY updated_at DESC
              LIMIT 1;",
@@ -229,12 +288,26 @@ impl Database {
                     handle: row.get(2)?,
                     avatar_url: row.get(3)?,
                     is_premium: row.get::<_, i64>(4)? != 0,
-                    updated_at: row.get(5)?,
+                    is_local: row.get::<_, i64>(5)? != 0,
+                    updated_at: row.get(6)?,
                 })
             },
         )
         .optional()
         .map_err(Into::into)
+    }
+
+    pub fn active_account_scope(&self) -> String {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        active_account_scope_conn(&conn)
+    }
+
+    pub fn is_active_account_local(&self) -> bool {
+        self.get_active_account()
+            .ok()
+            .flatten()
+            .map(|a| a.is_local)
+            .unwrap_or(false)
     }
 
     pub fn set_active_account_id(&self, id: Option<&str>) -> Result<()> {
@@ -251,7 +324,7 @@ impl Database {
     pub fn list_accounts(&self) -> Result<Vec<Account>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         let mut stmt = conn.prepare_cached(
-            "SELECT id, display_name, handle, avatar_url, is_premium, updated_at
+            "SELECT id, display_name, handle, avatar_url, is_premium, is_local, updated_at
              FROM accounts
              ORDER BY updated_at DESC;",
         )?;
@@ -262,7 +335,8 @@ impl Database {
                 handle: row.get(2)?,
                 avatar_url: row.get(3)?,
                 is_premium: row.get::<_, i64>(4)? != 0,
-                updated_at: row.get(5)?,
+                is_local: row.get::<_, i64>(5)? != 0,
+                updated_at: row.get(6)?,
             })
         })?;
         let mut out = Vec::new();
@@ -275,7 +349,7 @@ impl Database {
     pub fn get_account_by_id(&self, id: &str) -> Result<Option<Account>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         conn.query_row(
-            "SELECT id, display_name, handle, avatar_url, is_premium, updated_at
+            "SELECT id, display_name, handle, avatar_url, is_premium, is_local, updated_at
              FROM accounts
              WHERE id = ?1;",
             params![id],
@@ -286,7 +360,8 @@ impl Database {
                     handle: row.get(2)?,
                     avatar_url: row.get(3)?,
                     is_premium: row.get::<_, i64>(4)? != 0,
-                    updated_at: row.get(5)?,
+                    is_local: row.get::<_, i64>(5)? != 0,
+                    updated_at: row.get(6)?,
                 })
             },
         )
@@ -296,18 +371,24 @@ impl Database {
 
     pub fn delete_account(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute("DELETE FROM local_subscriptions WHERE account_id = ?1;", params![id])?;
+        conn.execute("DELETE FROM local_ratings WHERE account_id = ?1;", params![id])?;
+        conn.execute("DELETE FROM watch_progress WHERE account_id = ?1;", params![id])?;
+        conn.execute("DELETE FROM want_to_watch WHERE account_id = ?1;", params![id])?;
         conn.execute("DELETE FROM accounts WHERE id = ?1;", params![id])?;
         Ok(())
     }
 
     /// Clears active feed/channel caches when switching accounts while preserving saved accounts,
-    /// Want to Watch tags, muted topics, AI flags, watch progress, and bandwidth telemetry.
+    /// per-account Want to Watch tags, local subscriptions, ratings, watch progress, muted topics,
+    /// AI flags, and bandwidth telemetry.
     pub fn clear_active_feed_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         conn.execute_batch(
             "
             DELETE FROM feed_items;
             DELETE FROM channels;
+            UPDATE videos SET percent_watched = 0;
             DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';
             ",
         )?;
@@ -428,6 +509,9 @@ impl Database {
             DELETE FROM videos;
             DELETE FROM channels;
             DELETE FROM watch_progress;
+            DELETE FROM want_to_watch;
+            DELETE FROM local_subscriptions;
+            DELETE FROM local_ratings;
             DELETE FROM accounts;
             DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%' OR key = 'active_account_id';
             ",
@@ -552,6 +636,7 @@ impl Database {
     ) -> Result<(Vec<VideoSummary>, Option<String>, Option<i64>)> {
         let conn = self.conn.lock().expect("database mutex poisoned");
 
+        let account_id = active_account_scope_conn(&conn);
         let mut stmt = conn.prepare_cached(
             "SELECT
                 v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
@@ -562,13 +647,13 @@ impl Database {
                 v.updated_at
              FROM feed_items fi
              INNER JOIN videos v ON v.id = fi.video_id
-             LEFT JOIN watch_progress wp ON wp.video_id = v.id
+             LEFT JOIN watch_progress wp ON wp.video_id = v.id AND wp.account_id = ?4
              WHERE fi.feed_kind = ?1 AND fi.scope_key = ?2
              ORDER BY fi.position ASC
              LIMIT ?3;",
         )?;
 
-        let rows = stmt.query_map(params![kind.as_str(), scope_key, limit as i64], |row| {
+        let rows = stmt.query_map(params![kind.as_str(), scope_key, limit as i64, account_id], |row| {
             Ok(VideoSummary {
                 id: row.get(0)?,
                 channel_id: row.get(1)?,
@@ -614,12 +699,13 @@ impl Database {
 
     pub fn upsert_watch_progress(&self, progress: &WatchProgress) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         conn.execute(
             "INSERT INTO watch_progress (
-                video_id, channel_id, watched_seconds, duration_seconds,
+                account_id, video_id, channel_id, watched_seconds, duration_seconds,
                 percent, is_watched, last_watched_at, synced_to_google
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-            ON CONFLICT(video_id) DO UPDATE SET
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ON CONFLICT(account_id, video_id) DO UPDATE SET
                 channel_id = COALESCE(excluded.channel_id, watch_progress.channel_id),
                 watched_seconds = excluded.watched_seconds,
                 duration_seconds = excluded.duration_seconds,
@@ -628,6 +714,7 @@ impl Database {
                 last_watched_at = excluded.last_watched_at,
                 synced_to_google = excluded.synced_to_google;",
             params![
+                account_id,
                 progress.video_id,
                 progress.channel_id,
                 progress.watched_seconds as i64,
@@ -643,11 +730,12 @@ impl Database {
 
     pub fn get_watch_progress(&self, video_id: &str) -> Result<Option<WatchProgress>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         conn.query_row(
             "SELECT video_id, channel_id, watched_seconds, duration_seconds,
                     percent, is_watched, last_watched_at, synced_to_google
-             FROM watch_progress WHERE video_id = ?1;",
-            params![video_id],
+             FROM watch_progress WHERE account_id = ?1 AND video_id = ?2;",
+            params![account_id, video_id],
             |row| {
                 Ok(WatchProgress {
                     video_id: row.get(0)?,
@@ -667,9 +755,10 @@ impl Database {
 
     pub fn remove_watch_progress(&self, video_id: &str) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         conn.execute(
-            "DELETE FROM watch_progress WHERE video_id = ?1;",
-            params![video_id],
+            "DELETE FROM watch_progress WHERE account_id = ?1 AND video_id = ?2;",
+            params![account_id, video_id],
         )?;
         conn.execute(
             "UPDATE videos SET percent_watched = 0 WHERE id = ?1;",
@@ -680,6 +769,7 @@ impl Database {
 
     pub fn list_recent_watch_history(&self, limit: usize) -> Result<Vec<VideoSummary>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         let mut stmt = conn.prepare_cached(
             "SELECT
                 v.id, COALESCE(v.channel_id, wp.channel_id), v.channel_title,
@@ -689,11 +779,12 @@ impl Database {
                 wp.percent, v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report, wp.last_watched_at
              FROM watch_progress wp
              INNER JOIN videos v ON v.id = wp.video_id
+             WHERE wp.account_id = ?1
              ORDER BY wp.last_watched_at DESC
-             LIMIT ?1;",
+             LIMIT ?2;",
         )?;
 
-        let rows = stmt.query_map(params![limit as i64], |row| {
+        let rows = stmt.query_map(params![account_id, limit as i64], |row| {
             Ok(VideoSummary {
                 id: row.get(0)?,
                 channel_id: row.get(1)?,
@@ -783,6 +874,221 @@ impl Database {
                 has_new_content: row.get::<_, i64>(7)? != 0,
                 is_live: row.get::<_, i64>(8)? != 0,
                 updated_at: row.get(9)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_local_subscription(&self, account_id: &str, channel: &Channel) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO local_subscriptions (
+                account_id, channel_id, title, handle, avatar_url, banner_url,
+                subscriber_count_text, has_new_content, is_live, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(account_id, channel_id) DO UPDATE SET
+                title = excluded.title,
+                handle = COALESCE(excluded.handle, local_subscriptions.handle),
+                avatar_url = COALESCE(excluded.avatar_url, local_subscriptions.avatar_url),
+                banner_url = COALESCE(excluded.banner_url, local_subscriptions.banner_url),
+                subscriber_count_text = COALESCE(excluded.subscriber_count_text, local_subscriptions.subscriber_count_text),
+                has_new_content = excluded.has_new_content,
+                is_live = excluded.is_live,
+                updated_at = excluded.updated_at;",
+            params![
+                account_id,
+                channel.id,
+                channel.title,
+                channel.handle,
+                channel.avatar_url,
+                channel.banner_url,
+                channel.subscriber_count_text,
+                channel.has_new_content as i64,
+                channel.is_live as i64,
+                channel.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_local_subscription(&self, account_id: &str, channel_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "DELETE FROM local_subscriptions WHERE account_id = ?1 AND channel_id = ?2;",
+            params![account_id, channel_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_local_subscriptions(&self, account_id: &str) -> Result<Vec<Channel>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT channel_id, title, handle, avatar_url, banner_url, subscriber_count_text,
+                    has_new_content, is_live, updated_at
+             FROM local_subscriptions
+             WHERE account_id = ?1
+             ORDER BY is_live DESC, has_new_content DESC, title COLLATE NOCASE ASC;",
+        )?;
+        let rows = stmt.query_map(params![account_id], |row| {
+            Ok(Channel {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                handle: row.get(2)?,
+                avatar_url: row.get(3)?,
+                banner_url: row.get(4)?,
+                subscriber_count_text: row.get(5)?,
+                is_subscribed: true,
+                has_new_content: row.get::<_, i64>(6)? != 0,
+                is_live: row.get::<_, i64>(7)? != 0,
+                updated_at: row.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn is_local_subscribed(&self, account_id: &str, channel_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM local_subscriptions WHERE account_id = ?1 AND channel_id = ?2;",
+            params![account_id, channel_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn get_cached_channel(&self, channel_id: &str) -> Result<Option<Channel>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let from_local = conn
+            .query_row(
+                "SELECT channel_id, title, handle, avatar_url, banner_url, subscriber_count_text,
+                        has_new_content, is_live, updated_at
+                 FROM local_subscriptions
+                 WHERE channel_id = ?1
+                 ORDER BY updated_at DESC
+                 LIMIT 1;",
+                params![channel_id],
+                |row| {
+                    Ok(Channel {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        handle: row.get(2)?,
+                        avatar_url: row.get(3)?,
+                        banner_url: row.get(4)?,
+                        subscriber_count_text: row.get(5)?,
+                        is_subscribed: true,
+                        has_new_content: row.get::<_, i64>(6)? != 0,
+                        is_live: row.get::<_, i64>(7)? != 0,
+                        updated_at: row.get(8)?,
+                    })
+                },
+            )
+            .optional()?;
+        if from_local.is_some() {
+            return Ok(from_local);
+        }
+        conn.query_row(
+            "SELECT id, title, handle, avatar_url, banner_url, subscriber_count_text,
+                    is_subscribed, has_new_content, is_live, updated_at
+             FROM channels
+             WHERE id = ?1;",
+            params![channel_id],
+            |row| {
+                Ok(Channel {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    handle: row.get(2)?,
+                    avatar_url: row.get(3)?,
+                    banner_url: row.get(4)?,
+                    subscriber_count_text: row.get(5)?,
+                    is_subscribed: row.get::<_, i64>(6)? != 0,
+                    has_new_content: row.get::<_, i64>(7)? != 0,
+                    is_live: row.get::<_, i64>(8)? != 0,
+                    updated_at: row.get(9)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_local_rating(&self, account_id: &str, video_id: &str, rating: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let upper = rating.trim().to_uppercase();
+        if upper == "LIKE" || upper == "DISLIKE" {
+            let now = chrono::Utc::now().timestamp();
+            conn.execute(
+                "INSERT INTO local_ratings (account_id, video_id, rating, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(account_id, video_id) DO UPDATE SET
+                    rating = excluded.rating,
+                    updated_at = excluded.updated_at;",
+                params![account_id, video_id, upper, now],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM local_ratings WHERE account_id = ?1 AND video_id = ?2;",
+                params![account_id, video_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn get_local_rating(&self, account_id: &str, video_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.query_row(
+            "SELECT rating FROM local_ratings WHERE account_id = ?1 AND video_id = ?2;",
+            params![account_id, video_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_local_liked_videos(&self, account_id: &str, limit: usize) -> Result<Vec<VideoSummary>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
+                v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
+                v.published_text, v.is_live, v.is_short,
+                COALESCE(wp.percent, v.percent_watched) AS merged_percent,
+                v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report,
+                lr.updated_at
+             FROM local_ratings lr
+             INNER JOIN videos v ON v.id = lr.video_id
+             LEFT JOIN watch_progress wp ON wp.video_id = v.id AND wp.account_id = ?1
+             WHERE lr.account_id = ?1 AND lr.rating = 'LIKE'
+             ORDER BY lr.updated_at DESC
+             LIMIT ?2;",
+        )?;
+        let rows = stmt.query_map(params![account_id, limit as i64], |row| {
+            Ok(VideoSummary {
+                id: row.get(0)?,
+                channel_id: row.get(1)?,
+                channel_title: row.get(2)?,
+                channel_avatar_url: row.get(3)?,
+                title: row.get(4)?,
+                thumbnail_url: row.get(5)?,
+                duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                duration_text: row.get(7)?,
+                view_count_text: row.get(8)?,
+                published_text: row.get(9)?,
+                is_live: row.get::<_, i64>(10)? != 0,
+                is_short: row.get::<_, i64>(11)? != 0,
+                percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                is_ai_generated: row.get::<_, i64>(13)? != 0,
+                ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                ai_reasons: row.get(15)?,
+                user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                updated_at: row.get(17)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1001,18 +1307,20 @@ impl Database {
         if want {
             self.upsert_video_metadata(video)?;
             let conn = self.conn.lock().expect("database mutex poisoned");
+            let account_id = active_account_scope_conn(&conn);
             let now = chrono::Utc::now().timestamp();
             conn.execute(
-                "INSERT INTO want_to_watch (video_id, added_at)
-                 VALUES (?1, ?2)
-                 ON CONFLICT(video_id) DO UPDATE SET added_at = excluded.added_at;",
-                params![video.id, now],
+                "INSERT INTO want_to_watch (account_id, video_id, added_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(account_id, video_id) DO UPDATE SET added_at = excluded.added_at;",
+                params![account_id, video.id, now],
             )?;
         } else {
             let conn = self.conn.lock().expect("database mutex poisoned");
+            let account_id = active_account_scope_conn(&conn);
             conn.execute(
-                "DELETE FROM want_to_watch WHERE video_id = ?1;",
-                params![video.id],
+                "DELETE FROM want_to_watch WHERE account_id = ?1 AND video_id = ?2;",
+                params![account_id, video.id],
             )?;
         }
         Ok(())
@@ -1020,9 +1328,11 @@ impl Database {
 
     pub fn list_want_to_watch_ids(&self) -> Result<Vec<String>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
-        let mut stmt =
-            conn.prepare_cached("SELECT video_id FROM want_to_watch ORDER BY added_at DESC;")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let account_id = active_account_scope_conn(&conn);
+        let mut stmt = conn.prepare_cached(
+            "SELECT video_id FROM want_to_watch WHERE account_id = ?1 ORDER BY added_at DESC;",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -1032,6 +1342,7 @@ impl Database {
 
     pub fn list_want_to_watch(&self, limit: usize) -> Result<Vec<VideoSummary>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         let mut stmt = conn.prepare_cached(
             "SELECT
                 v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
@@ -1042,12 +1353,13 @@ impl Database {
                 wtw.added_at
              FROM want_to_watch wtw
              INNER JOIN videos v ON v.id = wtw.video_id
-             LEFT JOIN watch_progress wp ON wp.video_id = v.id
+             LEFT JOIN watch_progress wp ON wp.video_id = v.id AND wp.account_id = ?1
+             WHERE wtw.account_id = ?1
              ORDER BY wtw.added_at DESC
-             LIMIT ?1;",
+             LIMIT ?2;",
         )?;
 
-        let rows = stmt.query_map(params![limit as i64], |row| {
+        let rows = stmt.query_map(params![account_id, limit as i64], |row| {
             Ok(VideoSummary {
                 id: row.get(0)?,
                 channel_id: row.get(1)?,
@@ -1136,25 +1448,35 @@ impl Database {
 
     pub fn user_stats(&self) -> Result<UserStats> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
+        let is_local: bool = conn
+            .query_row(
+                "SELECT is_local FROM accounts WHERE id = ?1;",
+                params![account_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|v| v != 0)
+            .unwrap_or(false);
 
         let total_watched_seconds: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(watched_seconds), 0) FROM watch_progress;",
-            [],
+            "SELECT COALESCE(SUM(watched_seconds), 0) FROM watch_progress WHERE account_id = ?1;",
+            params![account_id],
             |r| r.get(0),
         )?;
         let videos_completed: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM watch_progress WHERE is_watched = 1 OR percent >= 85;",
-            [],
+            "SELECT COUNT(*) FROM watch_progress WHERE account_id = ?1 AND (is_watched = 1 OR percent >= 85);",
+            params![account_id],
             |r| r.get(0),
         )?;
         let videos_in_progress: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM watch_progress WHERE percent > 0 AND percent < 85;",
-            [],
+            "SELECT COUNT(*) FROM watch_progress WHERE account_id = ?1 AND percent > 0 AND percent < 85;",
+            params![account_id],
             |r| r.get(0),
         )?;
         let avg_pct: f64 = conn.query_row(
-            "SELECT COALESCE(AVG(percent), 0.0) FROM watch_progress WHERE percent > 0;",
-            [],
+            "SELECT COALESCE(AVG(percent), 0.0) FROM watch_progress WHERE account_id = ?1 AND percent > 0;",
+            params![account_id],
             |r| r.get(0),
         )?;
         let total_cached_videos = count_rows(&conn, "videos")?;
@@ -1163,21 +1485,43 @@ impl Database {
             [],
             |r| r.get(0),
         )?;
-        let subscribed_channels: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1;",
-            [],
-            |r| r.get(0),
-        )?;
-        let live_channels: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1 AND is_live = 1;",
-            [],
-            |r| r.get(0),
-        )?;
-        let channels_with_new: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1 AND has_new_content = 1;",
-            [],
-            |r| r.get(0),
-        )?;
+        let (subscribed_channels, live_channels, channels_with_new): (i64, i64, i64) = if is_local {
+            (
+                conn.query_row(
+                    "SELECT COUNT(*) FROM local_subscriptions WHERE account_id = ?1;",
+                    params![account_id],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM local_subscriptions WHERE account_id = ?1 AND is_live = 1;",
+                    params![account_id],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM local_subscriptions WHERE account_id = ?1 AND has_new_content = 1;",
+                    params![account_id],
+                    |r| r.get(0),
+                )?,
+            )
+        } else {
+            (
+                conn.query_row(
+                    "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1;",
+                    [],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1 AND is_live = 1;",
+                    [],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM channels WHERE is_subscribed = 1 AND has_new_content = 1;",
+                    [],
+                    |r| r.get(0),
+                )?,
+            )
+        };
 
         let app_launches: u64 = conn
             .query_row("SELECT value FROM meta WHERE key = 'stat:app_launches';", [], |r| {
@@ -1203,19 +1547,21 @@ impl Database {
         let mut top_stmt = conn.prepare_cached(
             "SELECT
                 COALESCE(wp.channel_id, v.channel_id, 'unknown') AS cid,
-                COALESCE(c.title, v.channel_title, 'Unknown Channel') AS cname,
-                COALESCE(c.avatar_url, v.channel_avatar_url) AS cavatar,
+                COALESCE(ls.title, c.title, v.channel_title, 'Unknown Channel') AS cname,
+                COALESCE(ls.avatar_url, c.avatar_url, v.channel_avatar_url) AS cavatar,
                 COUNT(*) AS vcount,
                 COALESCE(SUM(wp.watched_seconds), 0) AS wsec
              FROM watch_progress wp
              LEFT JOIN videos v ON v.id = wp.video_id
+             LEFT JOIN local_subscriptions ls ON ls.account_id = wp.account_id AND ls.channel_id = COALESCE(wp.channel_id, v.channel_id)
              LEFT JOIN channels c ON c.id = COALESCE(wp.channel_id, v.channel_id)
+             WHERE wp.account_id = ?1
              GROUP BY cid
              ORDER BY wsec DESC, vcount DESC
              LIMIT 8;",
         )?;
 
-        let top_rows = top_stmt.query_map([], |row| {
+        let top_rows = top_stmt.query_map(params![account_id], |row| {
             Ok(TopChannelStat {
                 channel_id: row.get(0)?,
                 title: row.get(1)?,
@@ -1244,8 +1590,8 @@ impl Database {
             let (videos, wsec): (i64, i64) = conn.query_row(
                 "SELECT COUNT(*), COALESCE(SUM(watched_seconds), 0)
                  FROM watch_progress
-                 WHERE last_watched_at >= ?1 AND last_watched_at < ?2;",
-                params![day_start, day_end],
+                 WHERE account_id = ?1 AND last_watched_at >= ?2 AND last_watched_at < ?3;",
+                params![account_id, day_start, day_end],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let date_label = chrono::DateTime::from_timestamp(day_start, 0)
@@ -1305,6 +1651,7 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             handle TEXT,
             avatar_url TEXT,
             is_premium INTEGER NOT NULL DEFAULT 0,
+            is_local INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL
         );
 
@@ -1353,18 +1700,17 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_videos_channel ON videos(channel_id);
 
         CREATE TABLE IF NOT EXISTS watch_progress (
-            video_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL DEFAULT '',
+            video_id TEXT NOT NULL,
             channel_id TEXT,
             watched_seconds INTEGER NOT NULL DEFAULT 0,
             duration_seconds INTEGER NOT NULL DEFAULT 0,
             percent INTEGER NOT NULL DEFAULT 0,
             is_watched INTEGER NOT NULL DEFAULT 0,
             last_watched_at INTEGER NOT NULL,
-            synced_to_google INTEGER NOT NULL DEFAULT 0
+            synced_to_google INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (account_id, video_id)
         );
-
-        CREATE INDEX IF NOT EXISTS idx_watch_progress_channel ON watch_progress(channel_id);
-        CREATE INDEX IF NOT EXISTS idx_watch_progress_recent ON watch_progress(last_watched_at DESC);
         ",
     )?;
 
@@ -1428,10 +1774,35 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         );
 
         CREATE TABLE IF NOT EXISTS want_to_watch (
-            video_id TEXT PRIMARY KEY,
-            added_at INTEGER NOT NULL
+            account_id TEXT NOT NULL DEFAULT '',
+            video_id TEXT NOT NULL,
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, video_id)
         );
-        CREATE INDEX IF NOT EXISTS idx_want_to_watch_added ON want_to_watch(added_at DESC);
+
+        CREATE TABLE IF NOT EXISTS local_subscriptions (
+            account_id TEXT NOT NULL,
+            channel_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            handle TEXT,
+            avatar_url TEXT,
+            banner_url TEXT,
+            subscriber_count_text TEXT,
+            has_new_content INTEGER NOT NULL DEFAULT 0,
+            is_live INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, channel_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_local_subs_account ON local_subscriptions(account_id);
+
+        CREATE TABLE IF NOT EXISTS local_ratings (
+            account_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            rating TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, video_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_local_ratings_account ON local_ratings(account_id);
 
         CREATE TABLE IF NOT EXISTS muted_topics (
             topic TEXT PRIMARY KEY,
@@ -1451,6 +1822,97 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         ",
     )?;
 
+    // Schema v8 migration: safely add `is_local` to `accounts` and scope `watch_progress` /
+    // `want_to_watch` by `account_id`, preserving all existing user rows.
+    let has_account_is_local: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(accounts);")?;
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        names.iter().any(|n| n == "is_local")
+    };
+    if !has_account_is_local {
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN is_local INTEGER NOT NULL DEFAULT 0;",
+            [],
+        )?;
+    }
+
+    let wp_has_account_id: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(watch_progress);")?;
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        names.iter().any(|n| n == "account_id")
+    };
+    if !wp_has_account_id {
+        conn.execute_batch(
+            "
+            ALTER TABLE watch_progress RENAME TO watch_progress_old;
+            CREATE TABLE watch_progress (
+                account_id TEXT NOT NULL DEFAULT '',
+                video_id TEXT NOT NULL,
+                channel_id TEXT,
+                watched_seconds INTEGER NOT NULL DEFAULT 0,
+                duration_seconds INTEGER NOT NULL DEFAULT 0,
+                percent INTEGER NOT NULL DEFAULT 0,
+                is_watched INTEGER NOT NULL DEFAULT 0,
+                last_watched_at INTEGER NOT NULL,
+                synced_to_google INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (account_id, video_id)
+            );
+            INSERT OR IGNORE INTO watch_progress (
+                account_id, video_id, channel_id, watched_seconds, duration_seconds,
+                percent, is_watched, last_watched_at, synced_to_google
+            )
+            SELECT
+                COALESCE((SELECT value FROM meta WHERE key = 'active_account_id'), ''),
+                video_id, channel_id, watched_seconds, duration_seconds,
+                percent, is_watched, last_watched_at, synced_to_google
+            FROM watch_progress_old;
+            DROP TABLE watch_progress_old;
+            ",
+        )?;
+    }
+
+    let wtw_has_account_id: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(want_to_watch);")?;
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        names.iter().any(|n| n == "account_id")
+    };
+    if !wtw_has_account_id {
+        conn.execute_batch(
+            "
+            ALTER TABLE want_to_watch RENAME TO want_to_watch_old;
+            CREATE TABLE want_to_watch (
+                account_id TEXT NOT NULL DEFAULT '',
+                video_id TEXT NOT NULL,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (account_id, video_id)
+            );
+            INSERT OR IGNORE INTO want_to_watch (account_id, video_id, added_at)
+            SELECT
+                COALESCE((SELECT value FROM meta WHERE key = 'active_account_id'), ''),
+                video_id, added_at
+            FROM want_to_watch_old;
+            DROP TABLE want_to_watch_old;
+            ",
+        )?;
+    }
+
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_watch_progress_channel ON watch_progress(account_id, channel_id);
+        CREATE INDEX IF NOT EXISTS idx_watch_progress_recent ON watch_progress(account_id, last_watched_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_want_to_watch_added ON want_to_watch(account_id, added_at DESC);
+        ",
+    )?;
+
     conn.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
@@ -1458,6 +1920,18 @@ fn run_migrations(conn: &Connection) -> Result<()> {
     )?;
 
     Ok(())
+}
+
+fn active_account_scope_conn(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'active_account_id';",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or_default()
 }
 
 fn count_rows(conn: &Connection, table: &str) -> Result<u64> {
@@ -1619,6 +2093,7 @@ mod tests {
             handle: Some("@alpha".into()),
             avatar_url: None,
             is_premium: true,
+            is_local: false,
             updated_at: 100,
         };
         let a2 = Account {
@@ -1627,6 +2102,7 @@ mod tests {
             handle: Some("@beta".into()),
             avatar_url: None,
             is_premium: false,
+            is_local: false,
             updated_at: 200,
         };
         db.upsert_account(&a1).unwrap();
@@ -1638,5 +2114,85 @@ mod tests {
 
         db.delete_account("@alpha").unwrap();
         assert_eq!(db.get_active_account().unwrap().unwrap().id, "@beta");
+    }
+
+    #[test]
+    fn isolates_local_account_data_and_cleans_up_on_delete() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let alice = db.create_local_account("Alice", Some("alice_yt"), None).unwrap();
+        assert!(alice.is_local);
+        assert_eq!(alice.handle.as_deref(), Some("@alice_yt"));
+        assert!(db.is_active_account_local());
+
+        let v_alice = VideoSummary {
+            id: "vid_alice".into(),
+            channel_id: Some("UC_alice".into()),
+            channel_title: Some("Alice Channel".into()),
+            channel_avatar_url: None,
+            title: "Alice Video".into(),
+            thumbnail_url: None,
+            duration_seconds: Some(120),
+            duration_text: Some("2:00".into()),
+            view_count_text: None,
+            published_text: None,
+            is_live: false,
+            is_short: false,
+            percent_watched: 0,
+            is_ai_generated: false,
+            ai_score: 0,
+            ai_reasons: None,
+            user_ai_report: 0,
+            updated_at: 100,
+        };
+        db.upsert_video_metadata(&v_alice).unwrap();
+        db.upsert_watch_progress(&WatchProgress {
+            video_id: "vid_alice".into(),
+            channel_id: Some("UC_alice".into()),
+            watched_seconds: 90,
+            duration_seconds: 120,
+            percent: 75,
+            is_watched: false,
+            last_watched_at: 500,
+            synced_to_google: false,
+        })
+        .unwrap();
+        db.set_want_to_watch(&v_alice, true).unwrap();
+        db.set_local_rating(&alice.id, "vid_alice", "LIKE").unwrap();
+        db.save_local_subscription(
+            &alice.id,
+            &Channel {
+                id: "UC_alice".into(),
+                title: "Alice Channel".into(),
+                handle: Some("@alice_ch".into()),
+                avatar_url: None,
+                banner_url: None,
+                subscriber_count_text: None,
+                is_subscribed: true,
+                has_new_content: false,
+                is_live: false,
+                updated_at: 500,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(db.load_local_subscriptions(&alice.id).unwrap().len(), 1);
+        assert!(db.is_local_subscribed(&alice.id, "UC_alice").unwrap());
+        assert_eq!(db.list_local_liked_videos(&alice.id, 10).unwrap().len(), 1);
+        assert_eq!(db.get_local_rating(&alice.id, "vid_alice").unwrap().as_deref(), Some("LIKE"));
+
+        // Create second local account Bob and verify complete isolation.
+        let bob = db.create_local_account("Bob", None, None).unwrap();
+        assert_eq!(db.load_local_subscriptions(&bob.id).unwrap().len(), 0);
+        assert!(db.get_watch_progress("vid_alice").unwrap().is_none());
+        assert!(db.list_want_to_watch_ids().unwrap().is_empty());
+        assert!(db.list_local_liked_videos(&bob.id, 10).unwrap().is_empty());
+        assert_eq!(db.user_stats().unwrap().subscribed_channels, 0);
+
+        // Delete Alice and verify Bob remains intact.
+        db.delete_account(&alice.id).unwrap();
+        assert!(db.load_local_subscriptions(&alice.id).unwrap().is_empty());
+        assert!(db.list_local_liked_videos(&alice.id, 10).unwrap().is_empty());
+        assert_eq!(db.list_accounts().unwrap().len(), 1);
+        assert_eq!(db.list_accounts().unwrap()[0].id, bob.id);
     }
 }

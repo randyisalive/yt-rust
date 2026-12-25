@@ -127,7 +127,10 @@ fn build_auth_state(state: &ServerState, error: Option<String>) -> AuthState {
     let account = state.db.get_active_account().ok().flatten();
     let accounts = state.db.list_accounts().unwrap_or_default();
     AuthState {
-        is_authenticated: has_keychain_session && account.is_some(),
+        is_authenticated: account
+            .as_ref()
+            .map(|a| a.is_local || has_keychain_session)
+            .unwrap_or(false),
         account,
         accounts,
         has_keychain_session,
@@ -411,6 +414,7 @@ async fn main() {
         .route("/record_video_open", post(record_video_open_handler))
         // Auth & Multi-Account
         .route("/auth", get(get_auth_handler))
+        .route("/auth/local", post(create_local_account_handler))
         .route("/auth/import_cookies", post(import_cookies_handler))
         .route("/auth/switch", post(switch_account_handler))
         .route("/auth/remove", post(remove_account_handler))
@@ -435,6 +439,7 @@ async fn main() {
         .route("/search/suggestions", get(search_suggestions_handler))
         .route("/library/{id}", get(library_handler))
         .route("/rate", post(rate_handler))
+        .route("/rate/{id}", get(get_rate_handler))
         .route("/comments/{id}", get(comments_handler))
         .route("/recommendations/{id}", get(recommendations_handler))
         .route("/want_to_watch", get(get_wtw_handler).post(set_wtw_handler))
@@ -604,6 +609,7 @@ async fn import_cookies_handler(
                 handle: None,
                 avatar_url: None,
                 is_premium: false,
+                is_local: false,
                 updated_at: chrono::Utc::now().timestamp(),
             }
         }
@@ -622,6 +628,43 @@ async fn import_cookies_handler(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct CreateLocalAccountReq {
+    display_name: String,
+    handle: Option<String>,
+    avatar_url: Option<String>,
+}
+
+async fn create_local_account_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<CreateLocalAccountReq>,
+) -> Response {
+    let trimmed = req.display_name.trim();
+    if trimmed.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, "Display name is required.");
+    }
+    if trimmed.chars().count() > 50 {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Display name must be 50 characters or fewer.",
+        );
+    }
+
+    let account = match state.db.create_local_account(
+        trimmed,
+        req.handle.as_deref(),
+        req.avatar_url.as_deref(),
+    ) {
+        Ok(a) => a,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let _ = state.account_sessions.set_active_id(Some(&account.id));
+    let _ = state.db.clear_active_feed_cache();
+    state.cache.clear();
+    Json(build_auth_state(&state, None)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AccountIdReq {
     account_id: String,
 }
@@ -630,27 +673,34 @@ async fn switch_account_handler(
     State(state): State<ServerState>,
     Json(req): Json<AccountIdReq>,
 ) -> Response {
-    match state.account_sessions.set_active(&req.account_id) {
-        Ok(true) => {
-            let _ = state.db.set_active_account_id(Some(&req.account_id));
-            let _ = state.db.clear_active_feed_cache();
-            state.cache.clear();
-            Json(build_auth_state(&state, None)).into_response()
+    let account = state.db.get_account_by_id(&req.account_id).ok().flatten();
+    if account.as_ref().map(|a| a.is_local).unwrap_or(false) {
+        if let Err(e) = state.account_sessions.set_active_id(Some(&req.account_id)) {
+            return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
-        Ok(false) => api_err(StatusCode::NOT_FOUND, "Account session not found"),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    } else {
+        match state.account_sessions.set_active(&req.account_id) {
+            Ok(true) => {}
+            Ok(false) => return api_err(StatusCode::NOT_FOUND, "Account session not found"),
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
     }
+
+    let _ = state.db.set_active_account_id(Some(&req.account_id));
+    let _ = state.db.clear_active_feed_cache();
+    state.cache.clear();
+    Json(build_auth_state(&state, None)).into_response()
 }
 
 async fn remove_account_handler(
     State(state): State<ServerState>,
     Json(req): Json<AccountIdReq>,
 ) -> Response {
-    let next_active = state
-        .account_sessions
-        .remove_account(&req.account_id)
-        .unwrap_or(None);
+    let _ = state.account_sessions.remove_account(&req.account_id);
     let _ = state.db.delete_account(&req.account_id);
+    let remaining = state.db.list_accounts().unwrap_or_default();
+    let next_active = remaining.first().map(|a| a.id.clone());
+    let _ = state.account_sessions.set_active_id(next_active.as_deref());
     let _ = state.db.set_active_account_id(next_active.as_deref());
     let _ = state.db.clear_active_feed_cache();
     state.cache.clear();
@@ -658,6 +708,9 @@ async fn remove_account_handler(
 }
 
 async fn refresh_account_handler(State(state): State<ServerState>) -> Response {
+    if state.db.is_active_account_local() {
+        return Json(build_auth_state(&state, None)).into_response();
+    }
     let Ok(Some(session)) = state.session_store.load() else {
         return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
@@ -694,13 +747,38 @@ struct RefreshQuery {
     force_refresh: Option<bool>,
 }
 
+fn collect_local_seed_video_ids(state: &ServerState, account_id: &str) -> Vec<String> {
+    let mut seeds = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Ok(recent) = state.db.list_recent_watch_history(4) {
+        for v in recent {
+            if seen.insert(v.id.clone()) {
+                seeds.push(v.id);
+            }
+        }
+    }
+    if seeds.len() < 4 {
+        if let Ok(liked) = state.db.list_local_liked_videos(account_id, 4) {
+            for v in liked {
+                if seen.insert(v.id.clone()) {
+                    seeds.push(v.id);
+                }
+            }
+        }
+    }
+    seeds.truncate(4);
+    seeds
+}
+
 async fn home_feed_handler(
     State(state): State<ServerState>,
     Query(q): Query<RefreshQuery>,
 ) -> Response {
     let start = Instant::now();
     let force = q.force_refresh.unwrap_or(false);
-    let Ok(Some(session)) = state.session_store.load() else {
+    let session = state.session_store.load().ok().flatten();
+    let is_local = state.db.is_active_account_local();
+    if session.is_none() && !is_local {
         return Json(FeedResponse {
             videos: Vec::new(),
             continuation: None,
@@ -710,7 +788,7 @@ async fn home_feed_handler(
             latency_ms: start.elapsed().as_secs_f64() * 1000.0,
         })
         .into_response();
-    };
+    }
 
     if !force {
         if let Ok((videos, cont, fetched)) = state.db.load_feed_page(FeedKind::Home, "", 120) {
@@ -728,8 +806,25 @@ async fn home_feed_handler(
         }
     }
 
-    match state.innertube.fetch_home(&session, None).await {
-        Ok(page) => {
+    let result = if let Some(sess) = session {
+        state.innertube.fetch_home(Some(&sess), None).await
+    } else {
+        let active_id = state.db.active_account_scope();
+        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+        let seeds = collect_local_seed_video_ids(&state, &active_id);
+        state
+            .innertube
+            .fetch_local_home_feed(&subs, &seeds, None)
+            .await
+    };
+
+    match result {
+        Ok(mut page) => {
+            for v in &mut page.videos {
+                if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+                    v.percent_watched = wp.percent.max(v.percent_watched);
+                }
+            }
             let _ = state.db.save_feed_page(
                 FeedKind::Home,
                 "",
@@ -762,15 +857,31 @@ async fn home_more_handler(
     Json(req): Json<ContinuationReq>,
 ) -> Response {
     let start = Instant::now();
-    let Ok(Some(session)) = state.session_store.load() else {
+    let session = state.session_store.load().ok().flatten();
+    let result = if let Some(sess) = session {
+        state
+            .innertube
+            .fetch_home(Some(&sess), Some(&req.continuation))
+            .await
+    } else if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+        let seeds = collect_local_seed_video_ids(&state, &active_id);
+        state
+            .innertube
+            .fetch_local_home_feed(&subs, &seeds, Some(&req.continuation))
+            .await
+    } else {
         return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
-    match state
-        .innertube
-        .fetch_home(&session, Some(&req.continuation))
-        .await
-    {
-        Ok(page) => {
+
+    match result {
+        Ok(mut page) => {
+            for v in &mut page.videos {
+                if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+                    v.percent_watched = wp.percent.max(v.percent_watched);
+                }
+            }
             let _ = state.db.save_feed_page(
                 FeedKind::Home,
                 "",
@@ -799,7 +910,9 @@ async fn subs_feed_handler(
 ) -> Response {
     let start = Instant::now();
     let force = q.force_refresh.unwrap_or(false);
-    let Ok(Some(session)) = state.session_store.load() else {
+    let session = state.session_store.load().ok().flatten();
+    let is_local = state.db.is_active_account_local();
+    if session.is_none() && !is_local {
         return Json(FeedResponse {
             videos: Vec::new(),
             continuation: None,
@@ -809,7 +922,7 @@ async fn subs_feed_handler(
             latency_ms: start.elapsed().as_secs_f64() * 1000.0,
         })
         .into_response();
-    };
+    }
 
     if !force {
         if let Ok((videos, cont, fetched)) =
@@ -829,8 +942,21 @@ async fn subs_feed_handler(
         }
     }
 
-    match state.innertube.fetch_subscriptions(&session, None).await {
-        Ok(page) => {
+    let result = if let Some(sess) = session {
+        state.innertube.fetch_subscriptions(&sess, None).await
+    } else {
+        let active_id = state.db.active_account_scope();
+        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+        state.innertube.fetch_local_subscriptions_feed(&subs).await
+    };
+
+    match result {
+        Ok(mut page) => {
+            for v in &mut page.videos {
+                if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+                    v.percent_watched = wp.percent.max(v.percent_watched);
+                }
+            }
             let _ = state.db.save_feed_page(
                 FeedKind::Subscriptions,
                 "",
@@ -858,6 +984,17 @@ async fn subs_more_handler(
     Json(req): Json<ContinuationReq>,
 ) -> Response {
     let start = Instant::now();
+    if state.db.is_active_account_local() {
+        return Json(FeedResponse {
+            videos: Vec::new(),
+            continuation: None,
+            source: "empty".to_string(),
+            is_stale: false,
+            fetched_at: None,
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+        .into_response();
+    }
     let Ok(Some(session)) = state.session_store.load() else {
         return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
@@ -893,6 +1030,16 @@ async fn guide_handler(
     State(state): State<ServerState>,
     Query(q): Query<RefreshQuery>,
 ) -> Response {
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        return Json(
+            state
+                .db
+                .load_local_subscriptions(&active_id)
+                .unwrap_or_default(),
+        )
+        .into_response();
+    }
     let force = q.force_refresh.unwrap_or(false);
     if !force {
         if let Ok(cached) = state.db.load_subscribed_channels() {
@@ -924,16 +1071,28 @@ async fn channel_handler(
     Path(id): Path<String>,
     Query(q): Query<ChannelQuery>,
 ) -> Response {
-    let Ok(Some(session)) = state.session_store.load() else {
-        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
-    };
+    let session = state.session_store.load().ok().flatten();
     let tab = q.tab.as_deref().unwrap_or("videos");
     match state
         .innertube
-        .fetch_channel(&session, &id, tab, q.continuation.as_deref())
+        .fetch_channel(session.as_ref(), &id, tab, q.continuation.as_deref())
         .await
     {
-        Ok(page) => {
+        Ok(mut page) => {
+            if state.db.is_active_account_local() {
+                let active_id = state.db.active_account_scope();
+                let is_sub = state.db.is_local_subscribed(&active_id, &id).unwrap_or(false);
+                page.channel.is_subscribed = is_sub;
+                if is_sub {
+                    let _ = state.db.save_local_subscription(&active_id, &page.channel);
+                }
+            }
+            let _ = state.db.save_subscribed_channels(&[page.channel.clone()]);
+            for v in &mut page.videos {
+                if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+                    v.percent_watched = wp.percent.max(v.percent_watched);
+                }
+            }
             let total = page.videos.len();
             let watched = page.videos.iter().filter(|v| v.percent_watched >= 85).count();
             Json(serde_json::json!({
@@ -960,6 +1119,40 @@ async fn channel_subscribe_handler(
     Path(id): Path<String>,
     Json(req): Json<SubscribeReq>,
 ) -> Response {
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        if req.subscribe {
+            let channel = match state.db.get_cached_channel(&id).ok().flatten() {
+                Some(ch) => ch,
+                None => state
+                    .innertube
+                    .fetch_channel(None, &id, "videos", None)
+                    .await
+                    .map(|p| p.channel)
+                    .unwrap_or_else(|_| yt_core::Channel {
+                        id: id.clone(),
+                        title: id.clone(),
+                        handle: None,
+                        avatar_url: None,
+                        banner_url: None,
+                        subscriber_count_text: None,
+                        is_subscribed: true,
+                        has_new_content: false,
+                        is_live: false,
+                        updated_at: chrono::Utc::now().timestamp(),
+                    }),
+            };
+            if let Err(e) = state.db.save_local_subscription(&active_id, &channel) {
+                return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            }
+        } else if let Err(e) = state.db.remove_local_subscription(&active_id, &id) {
+            return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        let _ = state.db.clear_feed_cache();
+        state.cache.clear();
+        return Json(req.subscribe).into_response();
+    }
+
     let Ok(Some(session)) = state.session_store.load() else {
         return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
@@ -983,6 +1176,9 @@ async fn history_handler(State(state): State<ServerState>) -> Response {
         if let Ok(page) = state.innertube.fetch_history(&session, None).await {
             groups = page.groups;
         }
+    }
+    if groups.is_empty() {
+        return Json(yt_core::group_local_watch_history(local)).into_response();
     }
     if !local.is_empty() {
         let mut seen = std::collections::HashSet::new();
@@ -1180,10 +1376,41 @@ async fn library_handler(
     Path(id): Path<String>,
 ) -> Response {
     let start = Instant::now();
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        let videos = match id.as_str() {
+            "LL" | "VLLL" => state.db.list_local_liked_videos(&active_id, 200).unwrap_or_default(),
+            "WL" | "VLWL" => state.db.list_want_to_watch(200).unwrap_or_default(),
+            _ => match state.innertube.fetch_playlist(None, &id).await {
+                Ok(page) => {
+                    return Json(FeedResponse {
+                        videos: page.videos,
+                        continuation: page.continuation,
+                        source: "network".to_string(),
+                        is_stale: false,
+                        fetched_at: Some(page.fetched_at),
+                        latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+                    })
+                    .into_response();
+                }
+                Err(e) => return api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+            },
+        };
+        return Json(FeedResponse {
+            videos,
+            continuation: None,
+            source: "sqlite".to_string(),
+            is_stale: false,
+            fetched_at: Some(chrono::Utc::now().timestamp()),
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+        .into_response();
+    }
+
     let Ok(Some(session)) = state.session_store.load() else {
         return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
-    match state.innertube.fetch_playlist(&session, &id).await {
+    match state.innertube.fetch_playlist(Some(&session), &id).await {
         Ok(page) => Json(FeedResponse {
             videos: page.videos,
             continuation: page.continuation,
@@ -1205,6 +1432,14 @@ struct RateReq {
 }
 
 async fn rate_handler(State(state): State<ServerState>, Json(req): Json<RateReq>) -> Response {
+    if state.db.is_active_account_local() {
+        let active_id = state.db.active_account_scope();
+        match state.db.set_local_rating(&active_id, &req.video_id, &req.rating) {
+            Ok(()) => return Json(serde_json::json!({ "ok": true })).into_response(),
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    }
+
     let Ok(Some(session)) = state.session_store.load() else {
         return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
@@ -1212,6 +1447,21 @@ async fn rate_handler(State(state): State<ServerState>, Json(req): Json<RateReq>
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
     }
+}
+
+async fn get_rate_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Json<String> {
+    let active_id = state.db.active_account_scope();
+    Json(
+        state
+            .db
+            .get_local_rating(&active_id, &id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "INDIFFERENT".to_string()),
+    )
 }
 
 async fn comments_handler(State(state): State<ServerState>, Path(id): Path<String>) -> Response {

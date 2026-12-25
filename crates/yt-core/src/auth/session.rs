@@ -343,6 +343,15 @@ impl MultiAccountSessionStore {
         Ok(true)
     }
 
+    /// Sets the active account ID unconditionally (used for Local Accounts which intentionally
+    /// have no entry in `vault.sessions`, guaranteeing zero Google cookies are sent while active).
+    pub fn set_active_id(&self, account_id: Option<&str>) -> Result<()> {
+        let mut vault = self.state.lock().expect("vault mutex poisoned");
+        vault.active_account_id = account_id.map(|s| s.to_string());
+        self.persist_locked(&vault)?;
+        Ok(())
+    }
+
     pub fn active_account_id(&self) -> Option<String> {
         self.state
             .lock()
@@ -407,12 +416,10 @@ impl SessionStore for MultiAccountSessionStore {
 
     fn load(&self) -> Result<Option<GoogleSession>> {
         let vault = self.state.lock().expect("vault mutex poisoned");
-        if let Some(ref active) = vault.active_account_id {
-            if let Some(sess) = vault.sessions.get(active) {
-                return Ok(Some(sess.clone()));
-            }
+        match vault.active_account_id {
+            Some(ref active) => Ok(vault.sessions.get(active).cloned()),
+            None => Ok(None),
         }
-        Ok(vault.sessions.values().next().cloned())
     }
 
     fn clear(&self) -> Result<()> {
@@ -523,5 +530,31 @@ mod tests {
         store.clear_all().unwrap();
         assert!(store.load().unwrap().is_none());
         assert!(!vault_path.exists());
+    }
+
+    #[test]
+    fn multi_account_vault_isolates_local_active_id() {
+        let nonce = Utc::now().timestamp_nanos_opt().unwrap_or(3);
+        let vault_path = std::env::temp_dir().join(format!("yt-rust-vault-local-{nonce}.json"));
+        let store = MultiAccountSessionStore::open(&vault_path, None);
+
+        let google = GoogleSession::from_cookie_pairs(vec![
+            ("SAPISID".into(), "sap_g".into()),
+            ("SID".into(), "sid_g".into()),
+        ])
+        .unwrap();
+        store.save_for_account("@google", &google).unwrap();
+        assert!(store.load().unwrap().is_some());
+
+        // Switching to a local account ID must NOT leak the saved Google session cookies.
+        store.set_active_id(Some("local-alice-1")).unwrap();
+        assert_eq!(store.active_account_id().as_deref(), Some("local-alice-1"));
+        assert!(store.load().unwrap().is_none());
+
+        // Switching back restores Google session immediately.
+        assert!(store.set_active("@google").unwrap());
+        assert_eq!(store.load().unwrap().unwrap().sapisid, "sap_g");
+
+        store.clear_all().unwrap();
     }
 }

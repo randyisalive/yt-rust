@@ -24,7 +24,10 @@ pub use cache::{
 };
 pub use config::{is_newer_semver, ClientConfig, UpdateCheckResult};
 pub use error::{CoreError, Result};
-pub use innertube::{ChannelPage, CommentItem, FeedPage, HistoryGroup, HistoryPage, InnerTubeClient};
+pub use innertube::{
+    group_local_watch_history, ChannelPage, CommentItem, FeedPage, HistoryGroup, HistoryPage,
+    InnerTubeClient,
+};
 pub use models::{
     Account, AppInfo, Channel, FeedItem, FeedKind, VideoSummary, WatchProgress, WatchedFilter,
 };

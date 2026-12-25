@@ -25,6 +25,8 @@ pub struct Account {
     pub handle: Option<String>,
     pub avatar_url: Option<String>,
     pub is_premium: bool,
+    #[serde(default)]
+    pub is_local: bool,
     pub updated_at: i64,
 }
 

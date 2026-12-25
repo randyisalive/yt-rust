@@ -113,7 +113,7 @@ impl InnerTubeClient {
     /// Fetches a YouTube playlist (`VLWL` for Watch Later, `VLLL` for Liked Videos, or `VL<id>`).
     pub async fn fetch_playlist(
         &self,
-        session: &GoogleSession,
+        session: Option<&GoogleSession>,
         playlist_id: &str,
     ) -> Result<FeedPage> {
         let browse_id = if playlist_id.starts_with("VL") {

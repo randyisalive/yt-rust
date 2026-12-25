@@ -27,7 +27,7 @@ impl InnerTubeClient {
         session: &GoogleSession,
         continuation: Option<&str>,
     ) -> Result<FeedPage> {
-        let payload = self.browse(session, "FEsubscriptions", continuation).await?;
+        let payload = self.browse(Some(session), "FEsubscriptions", continuation).await?;
         let (videos, next_continuation) = parse_browse_feed(&payload);
         if videos.is_empty() {
             let mut keys = Vec::new();
@@ -83,9 +83,10 @@ impl InnerTubeClient {
     }
 
     /// Fetches a Channel page by `channel_id` and tab (`videos` | `live` | `shorts` | `playlists`).
+    /// Works for both Google sessions (`Some`) and Local Accounts (`None`).
     pub async fn fetch_channel(
         &self,
-        session: &GoogleSession,
+        session: Option<&GoogleSession>,
         channel_id: &str,
         tab: &str,
         continuation: Option<&str>,

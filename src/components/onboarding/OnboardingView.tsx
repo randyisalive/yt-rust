@@ -1,4 +1,4 @@
-import { Lock, Play, ShieldCheck } from "lucide-react";
+import { Lock, Play, ShieldCheck, UserPlus } from "lucide-react";
 import type { AppInfo } from "../../types/app";
 
 interface OnboardingViewProps {
@@ -6,6 +6,7 @@ interface OnboardingViewProps {
   signingIn: boolean;
   error: string | null;
   onSignIn: () => void;
+  onCreateLocalAccount: () => void;
   onContinuePreview: () => void;
   onOpenAbout: () => void;
 }
@@ -15,6 +16,7 @@ export function OnboardingView({
   signingIn,
   error,
   onSignIn,
+  onCreateLocalAccount,
   onContinuePreview,
   onOpenAbout,
 }: OnboardingViewProps) {
@@ -44,6 +46,16 @@ export function OnboardingView({
           <span>
             {signingIn ? "Waiting for Google Sign-In..." : "Continue with Google"}
           </span>
+        </button>
+
+        <button
+          type="button"
+          className="local-account-btn"
+          onClick={onCreateLocalAccount}
+          disabled={signingIn}
+        >
+          <UserPlus size={16} />
+          <span>Create Local Account</span>
         </button>
 
         <button className="ghost-link-btn" onClick={onContinuePreview}>
