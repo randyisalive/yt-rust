@@ -47,6 +47,20 @@ fn init_logging(log_dir: &PathBuf) -> Option<WorkerGuard> {
     Some(guard)
 }
 
+/// Resolves `<repo-root>/logs` when the source checkout exists and is writable,
+/// falling back to the OS app data directory on standalone installs elsewhere.
+fn resolve_log_dir(data_dir: &std::path::Path) -> PathBuf {
+    if let Some(root) = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        if root.is_dir() {
+            let candidate = root.join("logs");
+            if std::fs::create_dir_all(&candidate).is_ok() {
+                return candidate;
+            }
+        }
+    }
+    data_dir.join("logs")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -55,7 +69,7 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve app data directory");
-            let log_dir = data_dir.join("logs");
+            let log_dir = resolve_log_dir(&data_dir);
             let thumb_dir = data_dir.join("thumbnails");
 
             let _log_guard = init_logging(&log_dir);

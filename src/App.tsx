@@ -1220,8 +1220,6 @@ export function App() {
               loading={playerLoading}
               error={playerError}
               resumeSeconds={resumeSeconds}
-              defaultEngine={prefs.defaultPlayerEngine}
-              defaultSpeed={prefs.defaultPlaybackSpeed}
               onBack={minimizePlayer}
               onMinimize={minimizePlayer}
               onExpand={expandPlayer}

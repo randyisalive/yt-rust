@@ -15,8 +15,6 @@ interface SettingsViewProps {
   onSignOut: () => void;
 }
 
-const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-
 export function SettingsView({
   prefs,
   mutedTopics,
@@ -248,43 +246,6 @@ export function SettingsView({
         <div className="settings-card-header">
           <PlayCircle size={16} />
           <h2>Playback</h2>
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-label">Default player engine</div>
-            <div className="settings-desc">
-              Premium Player uses your logged-in YouTube cookies (1080p/4K, zero ads, no 403s).
-            </div>
-          </div>
-          <select
-            className="settings-select"
-            value={prefs.defaultPlayerEngine}
-            onChange={(e) =>
-              onUpdate({ defaultPlayerEngine: e.target.value as "native" | "direct" })
-            }
-          >
-            <option value="native">Premium Player</option>
-            <option value="direct">Rust Proxy (Direct)</option>
-          </select>
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-label">Default playback speed</div>
-            <div className="settings-desc">Applied when using Direct Rust Proxy mode.</div>
-          </div>
-          <select
-            className="settings-select"
-            value={prefs.defaultPlaybackSpeed}
-            onChange={(e) => onUpdate({ defaultPlaybackSpeed: Number(e.target.value) })}
-          >
-            {SPEED_OPTIONS.map((s) => (
-              <option key={s} value={s}>
-                {s}x
-              </option>
-            ))}
-          </select>
         </div>
 
         <div className="settings-row">

@@ -32,14 +32,14 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "0.8.10",
-  displayVersion: "v0.8.10-preview",
+  version: "0.8.11",
+  displayVersion: "v0.8.11-preview",
   gitSha: "browser",
   buildProfile: "preview",
   buildDate: "Web preview mode",
   target: "web-preview",
   dataDir: "(launch Tauri shell for native app data dir)",
-  logDir: "(launch Tauri shell for rolling log files)",
+  logDir: "(repo root /logs)",
   schemaVersion: 6,
 };
 
@@ -457,6 +457,7 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.8.8", title: "Clean Preview, Topic Mute & Up Next", focus: "Control-free native <video> hover preview, Don't Recommend Topic filter & Watch recommendations", status: "done" },
   { version: "v0.8.9", title: "Black Screen & 403 PO-Token Fix", focus: "React hook crash fix + ErrorBoundary, 403 circuit breaker, 480p clean preview, auto-switch to Premium Player", status: "done" },
   { version: "v0.8.10", title: "Mini-Player Scale, Search History & Resource Log", focus: "Half-scale Mini-Player YouTube controls, search history + recommendation autocomplete, React.memo low-resource optimization & resources.log", status: "done" },
+  { version: "v0.8.11", title: "Root Logs & Remove Rust Proxy Player", focus: "Write yt-rust.log & resources.log to <repo-root>/logs/, remove dual-element Rust Proxy player UI for a leaner single player", status: "done" },
   { version: "v0.9.0", title: "Updater & Beta Hardening", focus: "Auto-updater polish, release QA & InnerTube resilience", status: "planned" },
   { version: "v1.0.0", title: "Stable Production Release", focus: "Signed cross-platform builds & final v1.0.0 release", status: "planned" },
 ];

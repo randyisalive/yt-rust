@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.8.11] - 2026-12-25 — Root Source Folder Logs & Remove Rust Proxy Video Player
+
+### Changed
+- **Logs Written to Root Source Folder (`src-tauri/src/lib.rs`)**:
+  - Added `resolve_log_dir` so `yt-rust.log` and `resources.log` are written directly to `<repo-root>/logs/` (`/Users/rei/Documents/GitHub/yt-rust/logs/`, already gitignored), falling back to the OS app data directory on standalone installs elsewhere.
+- **Removed Rust Proxy Video Player Mode (`VideoPlayerView.tsx`, `SettingsView.tsx`, `App.tsx`)**:
+  - Removed the `Premium Player` / `Rust Proxy` switcher, dual-element `<video>` + `<audio>` player, quality/speed popover, and dead fallback/polling code—significantly shrinking `VideoPlayerView.tsx` and the JS bundle.
+  - Kept the lightweight localhost HTTP server solely for the Error-153-proof `/embed/<id>` wrapper and spotless control-free hover previews.
+
 ## [0.8.10] - 2026-12-25 — Compact Mini-Player Controls, Search History Autocomplete & Resource Optimization Log
 
 ### Changed & Optimized
