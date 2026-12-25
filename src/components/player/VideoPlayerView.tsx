@@ -136,8 +136,8 @@ export function VideoPlayerView({
     });
   }, []);
 
-  // Serve embed wrapper from local HTTP server (http://127.0.0.1:<port>/embed/<id>)
-  // so WebKit sends a valid HTTP Referer header and avoids YouTube Error 153.
+  // Serve embed wrapper from local HTTP server (http://localhost:<port>/embed/<id>)
+  // so WebKit sends a valid `localhost` Referer/Origin header and avoids YouTube Error 150 / 153.
   const embedUrl = useMemo(() => {
     const startSec = initialStartRef.current.id === video.id ? initialStartRef.current.sec : 0;
     if (isTauriRuntime()) {

@@ -185,7 +185,12 @@ impl StreamProxy {
     ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let base_url = format!("http://127.0.0.1:{port}");
+        // Use `localhost` (not `127.0.0.1`) so YouTube's embed Referer/origin check
+        // accepts the iframe instead of failing with Error 150 ("This video is unavailable").
+        let base_url = format!("http://localhost:{port}");
+        // Also listen on IPv6 loopback (`::1`) on the same port when available,
+        // since macOS resolves `localhost` to `::1` before `127.0.0.1`.
+        let v6_listener = TcpListener::bind(format!("[::1]:{port}")).await.ok();
 
         let chunk_cache: Cache<ChunkKey, CachedChunk> = Cache::builder()
             .weigher(|_k: &ChunkKey, v: &CachedChunk| v.data.len().min(u32::MAX as usize) as u32)
@@ -218,25 +223,28 @@ impl StreamProxy {
             "High-performance localhost Rust media proxy started"
         );
 
-        tokio::spawn(async move {
-            loop {
-                match listener.accept().await {
-                    Ok((socket, _)) => {
-                        let _ = socket.set_nodelay(true);
-                        let state = inner_bg.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) = handle_connection(socket, state).await {
-                                debug!(error = %err, "Proxy connection closed");
-                            }
-                        });
-                    }
-                    Err(err) => {
-                        warn!(error = %err, "Proxy accept error");
-                        tokio::time::sleep(Duration::from_millis(25)).await;
+        for active_listener in std::iter::once(listener).chain(v6_listener) {
+            let state = inner_bg.clone();
+            tokio::spawn(async move {
+                loop {
+                    match active_listener.accept().await {
+                        Ok((socket, _)) => {
+                            let _ = socket.set_nodelay(true);
+                            let conn_state = state.clone();
+                            tokio::spawn(async move {
+                                if let Err(err) = handle_connection(socket, conn_state).await {
+                                    debug!(error = %err, "Proxy connection closed");
+                                }
+                            });
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "Proxy accept error");
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
 
         Ok(Self { base_url, inner })
     }
@@ -370,7 +378,7 @@ pub fn build_embed_html_for_origin(
 }
 
 fn build_embed_html(video_id: &str, start_secs: u64, is_preview: bool, proxy_port: u16) -> String {
-    let origin = format!("http://127.0.0.1:{proxy_port}");
+    let origin = format!("http://localhost:{proxy_port}");
     build_embed_html_for_origin(video_id, start_secs, is_preview, &origin)
 }
 
@@ -439,7 +447,7 @@ async fn handle_connection(mut socket: TcpStream, state: ProxyInner) -> std::io:
             continue;
         }
 
-        // Serve YouTube embed wrapper from http://127.0.0.1:<port>/embed/<id>[?start=N&preview=1]
+        // Serve YouTube embed wrapper from http://localhost:<port>/embed/<id>[?start=N&preview=1]
         if let Some(rest) = path.strip_prefix("/embed/") {
             let (video_id, query) = rest.split_once('?').unwrap_or((rest, ""));
             if !is_valid_video_id(video_id) {
@@ -1117,5 +1125,7 @@ mod tests {
         assert!(html.contains("controls=0"));
         assert!(html.contains("pointer-events:none"));
         assert!(html.contains("playlist=dQw4w9WgXcQ"));
+        assert!(html.contains("origin=http://localhost:12345"));
+        assert!(!html.contains("127.0.0.1"));
     }
 }
