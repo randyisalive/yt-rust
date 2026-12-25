@@ -48,6 +48,18 @@ tail -f logs/bandwidth.log logs/resources.log
 - In browser/server mode, click **Sign in** (or **Add another account** in the TopBar account switcher) to import a YouTube `Cookie` header from your browser DevTools.
 - Open **User & Server Stats** to view live throughput, session/today/all-time egress & upstream RX, category breakdown, and the 24-hour bandwidth chart.
 
+## React Native Companion App (`mobile/`)
+
+Connect from iOS or Android using the Expo companion app wired directly to your `yt-server`:
+
+```bash
+cd mobile
+npm install
+npx expo start
+```
+
+See [mobile/README.md](./mobile/README.md) for details.
+
 ## Versioning
 
 Bump all manifests (`Cargo.toml`, `src-tauri/tauri.conf.json`, `package.json`) and create an annotated Git tag:

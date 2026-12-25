@@ -23,3 +23,10 @@ logs/
 .DS_Store
 .vscode/
 .idea/
+
+# React Native Companion App
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/ios/
+mobile/android/

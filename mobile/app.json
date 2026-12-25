@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "yt-rust",
+    "slug": "yt-rust-mobile",
+    "version": "0.8.12",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0f0f0f",
+    "scheme": "ytrust-mobile",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.ytrust.mobile",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      }
+    },
+    "android": {
+      "package": "com.ytrust.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#0f0f0f"
+      },
+      "usesCleartextTraffic": true
+    }
+  }
+}
