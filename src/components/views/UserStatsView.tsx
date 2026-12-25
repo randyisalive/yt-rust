@@ -109,11 +109,13 @@ export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
     <div className="content-container">
       <div className="feed-toolbar">
         <div className="feed-toolbar-left">
-          <h1>
-            <BarChart3 size={20} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
-            User &amp; Server Stats
-          </h1>
-          <span className="pill-muted">YouTube activity, cache &amp; bandwidth monitor</span>
+          <div className="feed-toolbar-heading">
+            <h1>
+              <BarChart3 size={20} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
+              User &amp; Server Stats
+            </h1>
+            <p className="muted-text">YouTube activity, cache &amp; bandwidth monitor</p>
+          </div>
         </div>
 
         <button className="primary-btn compact-btn" onClick={() => void load()} disabled={loading}>

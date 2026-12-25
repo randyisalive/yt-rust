@@ -8,6 +8,7 @@ import {
   Info,
   LogOut,
   Menu,
+  Play,
   RefreshCw,
   Search,
   Trash2,
@@ -46,6 +47,7 @@ interface TopBarProps {
   account: Account | null;
   accounts: Account[];
   onOpenMobileMenu: () => void;
+  onGoHome: () => void;
   onOpenAbout: () => void;
   onOpenSignIn: () => void;
   onAddAccount: () => void;
@@ -62,6 +64,7 @@ export function TopBar({
   account,
   accounts,
   onOpenMobileMenu,
+  onGoHome,
   onOpenAbout,
   onOpenSignIn,
   onAddAccount,
@@ -80,6 +83,13 @@ export function TopBar({
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!mobileSearchOpen) return;
+    const raf = window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [mobileSearchOpen]);
 
   // Close account switcher dropdown on outside click / Escape.
   useEffect(() => {
@@ -201,7 +211,7 @@ export function TopBar({
           <Menu size={19} />
         </button>
 
-        {mobileSearchOpen && (
+        {mobileSearchOpen ? (
           <button
             type="button"
             className="icon-button mobile-only-btn"
@@ -209,6 +219,18 @@ export function TopBar({
             aria-label="Close search"
           >
             <ArrowLeft size={18} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="mobile-brand-btn mobile-only-btn"
+            onClick={onGoHome}
+            aria-label="yt-rust Home"
+          >
+            <span className="brand-logo">
+              <Play size={13} fill="currentColor" />
+            </span>
+            <span className="mobile-brand-name">yt-rust</span>
           </button>
         )}
       </div>
@@ -224,6 +246,7 @@ export function TopBar({
         >
           <Search size={16} className="search-icon" />
           <input
+            ref={searchInputRef}
             className="search-input"
             type="text"
             placeholder="Search YouTube..."

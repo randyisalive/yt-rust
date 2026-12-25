@@ -126,6 +126,7 @@ export function App() {
   const [recommendations, setRecommendations] = useState<VideoSummary[]>([]);
   const [recsLoading, setRecsLoading] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
+  const [playerFloating, setPlayerFloating] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const aiCheckedRef = useRef<Set<string>>(new Set());
@@ -1271,6 +1272,12 @@ export function App() {
     }
   }, [prefs.developerMode, activeSection]);
 
+  useEffect(() => {
+    if (activeSection !== "player") {
+      setPlayerFloating(false);
+    }
+  }, [activeSection]);
+
   if (authReady && !authState.isAuthenticated && !skipOnboarding) {
     return (
       <>
@@ -1326,6 +1333,7 @@ export function App() {
           account={authState.account}
           accounts={authState.accounts ?? []}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onGoHome={() => handleSelectSection("home")}
           onOpenAbout={() => setAboutOpen(true)}
           onOpenSignIn={() => {
             setSkipOnboarding(false);
@@ -1348,7 +1356,7 @@ export function App() {
 
         <main
           ref={mainScrollRef}
-          className={`main-scroll ${hasMiniPlayer ? "main-with-mini-player" : ""}`}
+          className={`main-scroll ${hasMiniPlayer ? "main-with-mini-player" : ""} ${activeSection === "player" ? "main-player-active" : ""}`}
           onScroll={(e) => {
             const shouldShow = e.currentTarget.scrollTop > 520;
             setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
@@ -1367,6 +1375,7 @@ export function App() {
               onMinimize={minimizePlayer}
               onExpand={expandPlayer}
               onClose={closePlayer}
+              onFloatingChange={setPlayerFloating}
               onOpenChannel={(id) => void openChannel(id)}
               onReportProgress={handleReportProgress}
               onReportAi={requestReportVideoAi}
@@ -1728,7 +1737,7 @@ export function App() {
       {showBackToTop && (
         <button
           type="button"
-          className={`back-to-top-btn ${hasMiniPlayer ? "back-to-top-with-mini" : ""}`}
+          className={`back-to-top-btn ${hasMiniPlayer || playerFloating ? "back-to-top-with-mini" : ""}`}
           onClick={() => mainScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
           title="Back to top"
           aria-label="Back to top"

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowUp,
   Ban,
   Bookmark,
   ChevronDown,
@@ -18,6 +19,7 @@ import {
   ThumbsUp,
   X,
 } from "lucide-react";
+import { ScrollableBar } from "../ui/ScrollableBar";
 import type { PlaybackStreamSet, VideoSummary } from "../../types/app";
 import {
   clearNowPlaying,
@@ -51,6 +53,27 @@ interface VideoPlayerViewProps {
   commentsOpen?: boolean;
   commentsSlot?: React.ReactNode;
   recommendationsSlot?: React.ReactNode;
+  onFloatingChange?: (floating: boolean) => void;
+}
+
+function formatViewCountText(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^([\d,]+)(?:\s*(views?))?$/i);
+  if (!match) return trimmed;
+  const num = Number(match[1].replace(/,/g, ""));
+  if (!Number.isFinite(num)) return trimmed;
+  let compact: string;
+  if (num >= 1_000_000_000) {
+    compact = `${(num / 1_000_000_000).toFixed(num >= 10_000_000_000 ? 0 : 1).replace(/\.0$/, "")}B`;
+  } else if (num >= 1_000_000) {
+    compact = `${(num / 1_000_000).toFixed(num >= 10_000_000 ? 0 : 1).replace(/\.0$/, "")}M`;
+  } else if (num >= 1_000) {
+    compact = `${(num / 1_000).toFixed(num >= 10_000 ? 0 : 1).replace(/\.0$/, "")}K`;
+  } else {
+    compact = String(num);
+  }
+  return `${compact} ${match[2] ?? (num === 1 ? "view" : "views")}`;
 }
 
 export function VideoPlayerView({
@@ -76,10 +99,12 @@ export function VideoPlayerView({
   commentsOpen,
   commentsSlot,
   recommendationsSlot,
+  onFloatingChange,
 }: VideoPlayerViewProps) {
   const isMini = mode === "mini";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const iframeProgressRef = useRef<{ time: number; duration: number; reportedStart: boolean }>({
     time: 0,
     duration: 0,
@@ -102,6 +127,8 @@ export function VideoPlayerView({
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");
   const [proxyBaseUrl, setProxyBaseUrl] = useState<string | null>(null);
+  const [desktopScrolledPast, setDesktopScrolledPast] = useState(false);
+  const [descExpanded, setDescExpanded] = useState(false);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -126,12 +153,67 @@ export function VideoPlayerView({
   useEffect(() => {
     setIsPlaying(true);
     setRating("INDIFFERENT");
+    setDescExpanded(false);
     iframeProgressRef.current = {
       time: resumeSeconds,
       duration: streamSet?.details.lengthSeconds ?? video.durationSeconds ?? 0,
       reportedStart: false,
     };
   }, [video.id, resumeSeconds, streamSet?.details.lengthSeconds, video.durationSeconds]);
+
+  useEffect(() => {
+    setDesktopScrolledPast(false);
+  }, [isMini, video.id]);
+
+  useEffect(() => {
+    onFloatingChange?.(!isMini && desktopScrolledPast);
+    return () => {
+      onFloatingChange?.(false);
+    };
+  }, [isMini, desktopScrolledPast, onFloatingChange]);
+
+  // On desktop (>= 769px), float the active player in the bottom-right corner when scrolled past
+  // so users can browse comments and recommendations while still watching the playing video.
+  // On mobile (<= 768px), native CSS `position: sticky; top: 0` keeps the video pinned at the top.
+  useEffect(() => {
+    if (isMini || typeof window === "undefined" || !window.matchMedia) {
+      setDesktopScrolledPast(false);
+      return;
+    }
+    const mq = window.matchMedia("(min-width: 769px)");
+    let observer: IntersectionObserver | null = null;
+
+    const bind = () => {
+      observer?.disconnect();
+      observer = null;
+      const target = stageWrapRef.current;
+      if (!mq.matches || !target) {
+        setDesktopScrolledPast(false);
+        return;
+      }
+      const root = target.closest(".main-scroll");
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          if (!entry.isIntersecting && entry.boundingClientRect.bottom < (entry.rootBounds?.top ?? 0) + 48) {
+            setDesktopScrolledPast(true);
+          } else if (entry.isIntersecting) {
+            setDesktopScrolledPast(false);
+          }
+        },
+        { root, threshold: [0, 0.15] },
+      );
+      observer.observe(target);
+    };
+
+    bind();
+    mq.addEventListener("change", bind);
+    return () => {
+      mq.removeEventListener("change", bind);
+      observer?.disconnect();
+    };
+  }, [isMini, video.id]);
 
   const sendIframeCommand = useCallback((func: string) => {
     iframeRef.current?.contentWindow?.postMessage(
@@ -271,6 +353,13 @@ export function VideoPlayerView({
   const title = streamSet?.details.title ?? video.title;
   const author = streamSet?.details.author ?? video.channelTitle ?? "Unknown Channel";
   const channelId = streamSet?.details.channelId ?? video.channelId;
+  const rawViewCount = streamSet?.details.viewCountText ?? video.viewCountText;
+  const formattedViewCount = formatViewCountText(rawViewCount);
+  const rawDescription =
+    streamSet?.details.description ||
+    "Shortcuts: I/P mini-player • T theater • F fullscreen • ? help • ⌘K command palette";
+  const isLongDescription =
+    rawDescription.length > 140 || rawDescription.split("\n").length > 2;
 
   // Sync metadata & play state to macOS Now Playing / Control Center / Media Keys.
   useEffect(() => {
@@ -382,7 +471,14 @@ export function VideoPlayerView({
         </div>
       )}
 
-      <div className={isMini ? "mini-player-shell" : "full-player-stage-wrap"}>
+      <div
+        ref={stageWrapRef}
+        className={
+          isMini
+            ? "mini-player-shell"
+            : `full-player-stage-wrap ${desktopScrolledPast ? "full-player-stage-floating" : ""}`
+        }
+      >
         <div className="player-stage" ref={containerRef}>
           {embedUrl ? (
             <iframe
@@ -397,6 +493,19 @@ export function VideoPlayerView({
             />
           ) : (
             <div className="player-loading">Starting player…</div>
+          )}
+          {!isMini && desktopScrolledPast && (
+            <button
+              type="button"
+              className="floating-player-return-btn"
+              onClick={() =>
+                stageWrapRef.current?.closest(".main-scroll")?.scrollTo({ top: 0, behavior: "smooth" })
+              }
+              title="Back to video"
+            >
+              <ArrowUp size={13} />
+              <span>Back to video</span>
+            </button>
           )}
         </div>
 
@@ -466,15 +575,15 @@ export function VideoPlayerView({
                   ) : (
                     <span className="player-channel-text">{author}</span>
                   )}
-                  {(streamSet?.details.viewCountText ?? video.viewCountText) && (
-                    <span className="muted-text">
-                      · {streamSet?.details.viewCountText ?? video.viewCountText}
+                  {formattedViewCount && (
+                    <span className="muted-text" title={rawViewCount ?? undefined}>
+                      · {formattedViewCount}
                     </span>
                   )}
                 </div>
               </div>
 
-              <div className="player-controls-bar">
+              <ScrollableBar className="player-controls-scroll" ariaLabel="Video actions">
                 {onRate && (
                   <>
                     <button
@@ -567,7 +676,7 @@ export function VideoPlayerView({
                 </button>
 
                 <button
-                  className="chip-button"
+                  className="chip-button hide-on-mobile"
                   onClick={() => setTheaterMode((v) => !v)}
                   title="Theater mode (T)"
                 >
@@ -576,13 +685,13 @@ export function VideoPlayerView({
                 </button>
 
                 <button
-                  className={`chip-button ${showShortcuts ? "chip-active" : ""}`}
+                  className={`chip-button hide-on-mobile ${showShortcuts ? "chip-active" : ""}`}
                   onClick={() => setShowShortcuts((v) => !v)}
                   title="Keyboard shortcuts (?)"
                 >
                   <Keyboard size={14} />
                 </button>
-              </div>
+              </ScrollableBar>
             </div>
 
             {showShortcuts && (
@@ -598,10 +707,22 @@ export function VideoPlayerView({
               </div>
             )}
 
-            <p className="player-description">
-              {streamSet?.details.description ||
-                "Shortcuts: I/P mini-player • T theater • F fullscreen • ? help • ⌘K command palette"}
-            </p>
+            <div className="player-description-box">
+              <p
+                className={`player-description ${isLongDescription && !descExpanded ? "player-desc-clamped" : ""}`}
+              >
+                {rawDescription}
+              </p>
+              {isLongDescription && (
+                <button
+                  type="button"
+                  className="player-desc-toggle"
+                  onClick={() => setDescExpanded((v) => !v)}
+                >
+                  {descExpanded ? "Show less" : "Show more"}
+                </button>
+              )}
+            </div>
           </div>
 
           {commentsOpen && commentsSlot}

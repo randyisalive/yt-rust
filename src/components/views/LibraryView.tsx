@@ -1,6 +1,7 @@
 import { Bookmark, Clock, Heart, RefreshCw } from "lucide-react";
 import type { FeedResponse, VideoSummary } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
+import { ScrollableBar } from "../ui/ScrollableBar";
 
 export type LibraryTab = "WTW" | "WL" | "LL";
 
@@ -42,29 +43,6 @@ export function LibraryView({
       <div className="feed-toolbar">
         <div className="feed-toolbar-left">
           <h1>Library</h1>
-          <div className="filter-pills-row">
-            <button
-              className={`chip-button ${activePlaylist === "WTW" ? "chip-active" : ""}`}
-              onClick={() => onChangePlaylist("WTW")}
-            >
-              <Bookmark size={14} fill={activePlaylist === "WTW" ? "currentColor" : "none"} />
-              <span>Want to Watch ({wantToWatchVideos.length})</span>
-            </button>
-            <button
-              className={`chip-button ${activePlaylist === "WL" ? "chip-active" : ""}`}
-              onClick={() => onChangePlaylist("WL")}
-            >
-              <Clock size={14} />
-              <span>Watch Later</span>
-            </button>
-            <button
-              className={`chip-button ${activePlaylist === "LL" ? "chip-active" : ""}`}
-              onClick={() => onChangePlaylist("LL")}
-            >
-              <Heart size={14} />
-              <span>Liked Videos</span>
-            </button>
-          </div>
         </div>
 
         <button className="primary-btn compact-btn" onClick={onRefresh} disabled={loading}>
@@ -72,6 +50,33 @@ export function LibraryView({
           <span>Refresh</span>
         </button>
       </div>
+
+      <ScrollableBar ariaLabel="Library playlists">
+        <button
+          type="button"
+          className={`chip-button ${activePlaylist === "WTW" ? "chip-active" : ""}`}
+          onClick={() => onChangePlaylist("WTW")}
+        >
+          <Bookmark size={14} fill={activePlaylist === "WTW" ? "currentColor" : "none"} />
+          <span>Want to Watch ({wantToWatchVideos.length})</span>
+        </button>
+        <button
+          type="button"
+          className={`chip-button ${activePlaylist === "WL" ? "chip-active" : ""}`}
+          onClick={() => onChangePlaylist("WL")}
+        >
+          <Clock size={14} />
+          <span>Watch Later</span>
+        </button>
+        <button
+          type="button"
+          className={`chip-button ${activePlaylist === "LL" ? "chip-active" : ""}`}
+          onClick={() => onChangePlaylist("LL")}
+        >
+          <Heart size={14} />
+          <span>Liked Videos</span>
+        </button>
+      </ScrollableBar>
 
       {videos.length === 0 ? (
         <div className="empty-state-card">
