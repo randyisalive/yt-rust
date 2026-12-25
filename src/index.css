@@ -85,7 +85,9 @@ body,
 }
 
 .sidebar-collapsed {
-  width: 68px;
+  width: 78px;
+  padding-left: 8px;
+  padding-right: 8px;
 }
 
 .sidebar-brand {
@@ -95,6 +97,26 @@ body,
   gap: 6px;
   padding: 2px 4px 12px;
   flex-shrink: 0;
+}
+
+.sidebar-collapsed .sidebar-brand {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 0 12px;
+}
+
+.sidebar-collapsed .brand-button {
+  justify-content: center;
+  padding: 4px;
+  gap: 0;
+}
+
+.sidebar-collapsed.sidebar-mobile-open .sidebar-brand {
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 2px 4px 12px;
 }
 
 .brand-button {
@@ -2796,9 +2818,41 @@ body,
 }
 
 .platform-macos .sidebar-collapsed .sidebar-brand {
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
   padding-left: 0;
   padding-right: 0;
+}
+
+.sidebar-dev-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar-group-header {
+  padding: 2px 10px 4px;
+}
+
+.sidebar-group-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 8px 4px;
+}
+
+.sidebar-toggle-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.sidebar-toggle-chip {
+  height: 30px;
+  font-size: 12px;
 }
 
 .platform-macos .main-column {

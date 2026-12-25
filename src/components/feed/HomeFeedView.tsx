@@ -33,6 +33,7 @@ interface HomeFeedViewProps {
   hideShortsDefault: boolean;
   hoverPreviewEnabled: boolean;
   statsForNerds: boolean;
+  developerMode: boolean;
   onToggleHideAi: () => void;
   mutedTopics: string[];
   onMuteTopic: (video: VideoSummary) => void;
@@ -75,6 +76,7 @@ export function HomeFeedView({
   hideShortsDefault,
   hoverPreviewEnabled,
   statsForNerds,
+  developerMode,
   onToggleHideAi,
   mutedTopics,
   onMuteTopic,
@@ -163,9 +165,11 @@ export function HomeFeedView({
         </div>
 
         <div className="feed-toolbar-right">
-          <button className="ghost-toolbar-btn hide-on-mobile" onClick={onOpenSystem}>
-            Roadmap &amp; Stats
-          </button>
+          {developerMode && (
+            <button className="ghost-toolbar-btn hide-on-mobile" onClick={onOpenSystem}>
+              Roadmap &amp; Stats
+            </button>
+          )}
           <button className="primary-btn compact-btn" onClick={onRefresh} disabled={isBusy}>
             <RefreshCw size={14} className={isBusy ? "spin" : ""} />
             <span>{isBusy ? "Refreshing..." : "Refresh"}</span>
@@ -334,9 +338,11 @@ export function HomeFeedView({
             <button className="primary-btn" onClick={onSignIn}>
               Continue with Google
             </button>
-            <button className="ghost-toolbar-btn" onClick={onOpenSystem}>
-              View Roadmap &amp; Diagnostics
-            </button>
+            {developerMode && (
+              <button className="ghost-toolbar-btn" onClick={onOpenSystem}>
+                View Roadmap &amp; Diagnostics
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -1259,6 +1259,18 @@ export function App() {
     return () => window.cancelAnimationFrame(raf);
   }, [activeSection, activeVideo?.id]);
 
+  // Redirect away from developer-only pages if Developer mode is turned off.
+  useEffect(() => {
+    if (
+      !prefs.developerMode &&
+      (activeSection === "changelog" ||
+        activeSection === "code_stats" ||
+        activeSection === "system")
+    ) {
+      setActiveSection("home");
+    }
+  }, [prefs.developerMode, activeSection]);
+
   if (authReady && !authState.isAuthenticated && !skipOnboarding) {
     return (
       <>
@@ -1304,6 +1316,8 @@ export function App() {
         channels={guideChannels}
         onOpenChannel={(id) => void openChannel(id)}
         onOpenAbout={() => setAboutOpen(true)}
+        developerMode={prefs.developerMode}
+        hiddenNavItems={prefs.hiddenNavItems}
       />
 
       <div className="main-column">
@@ -1458,6 +1472,7 @@ export function App() {
               hideShortsDefault={prefs.hideShortsDefault}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
               statsForNerds={prefs.statsForNerds}
+              developerMode={prefs.developerMode}
               onToggleHideAi={toggleHideAi}
               mutedTopics={mutedTopicStrings}
               onMuteTopic={handleRequestMuteTopic}
@@ -1644,7 +1659,12 @@ export function App() {
           )}
         </main>
 
-        <MobileBottomNav activeSection={activeSection} onSelectSection={handleSelectSection} />
+        <MobileBottomNav
+          activeSection={activeSection}
+          onSelectSection={handleSelectSection}
+          developerMode={prefs.developerMode}
+          hiddenNavItems={prefs.hiddenNavItems}
+        />
       </div>
 
       <AboutModal
@@ -1660,6 +1680,7 @@ export function App() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         channels={guideChannels}
+        developerMode={prefs.developerMode}
         onNavigate={handleSelectSection}
         onSearch={(q) => void runSearch(q)}
         onOpenChannel={(id) => void openChannel(id)}

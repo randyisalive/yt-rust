@@ -29,17 +29,27 @@ interface SidebarProps {
   channels: Channel[];
   onOpenChannel: (channelId: string) => void;
   onOpenAbout: () => void;
+  developerMode: boolean;
+  hiddenNavItems: NavSection[];
 }
 
-const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
-  { id: "home", label: "Home", icon: Home },
+export const USER_NAV_ITEMS: Array<{
+  id: NavSection;
+  label: string;
+  icon: typeof Home;
+  pinned?: boolean;
+}> = [
+  { id: "home", label: "Home", icon: Home, pinned: true },
   { id: "subscriptions", label: "Subscriptions", icon: TvMinimalPlay },
   { id: "history", label: "History", icon: History },
   { id: "library", label: "Library", icon: Library },
+  { id: "user_stats", label: "User Stats", icon: BarChart3 },
+  { id: "settings", label: "Settings", icon: Settings, pinned: true },
+];
+
+export const DEV_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
   { id: "changelog", label: "Changelog", icon: FileText },
   { id: "code_stats", label: "Code Stats", icon: PieChart },
-  { id: "user_stats", label: "User Stats", icon: BarChart3 },
-  { id: "settings", label: "Settings", icon: Settings },
   { id: "system", label: "Roadmap & Status", icon: Activity },
 ];
 
@@ -55,9 +65,23 @@ export function Sidebar({
   channels,
   onOpenChannel,
   onOpenAbout,
+  developerMode,
+  hiddenNavItems,
 }: SidebarProps) {
   const [channelFilter, setChannelFilter] = useState("");
   const showLabels = !collapsed || mobileOpen;
+
+  const hiddenSet = useMemo(() => new Set(hiddenNavItems), [hiddenNavItems]);
+
+  const visibleUserItems = useMemo(
+    () => USER_NAV_ITEMS.filter((item) => item.pinned || !hiddenSet.has(item.id)),
+    [hiddenSet],
+  );
+
+  const visibleDevItems = useMemo(
+    () => (developerMode ? DEV_NAV_ITEMS.filter((item) => !hiddenSet.has(item.id)) : []),
+    [developerMode, hiddenSet],
+  );
 
   const filteredChannels = useMemo(() => {
     const q = channelFilter.trim().toLowerCase();
@@ -127,7 +151,7 @@ export function Sidebar({
 
         <div className="sidebar-scroll-region">
           <nav className="sidebar-nav" aria-label="Main navigation">
-            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+            {visibleUserItems.map(({ id, label, icon: Icon }) => {
               const isActive = activeSection === id;
               return (
                 <button
@@ -144,6 +168,35 @@ export function Sidebar({
                 </button>
               );
             })}
+
+            {visibleDevItems.length > 0 && (
+              <div className="sidebar-dev-section">
+                {showLabels ? (
+                  <div className="sidebar-section-header sidebar-group-header">
+                    <span>Developer</span>
+                  </div>
+                ) : (
+                  <div className="sidebar-group-divider" aria-hidden="true" />
+                )}
+                {visibleDevItems.map(({ id, label, icon: Icon }) => {
+                  const isActive = activeSection === id;
+                  return (
+                    <button
+                      key={id}
+                      className={`nav-item ${isActive ? "nav-item-active" : ""}`}
+                      onClick={() => {
+                        onSelectSection(id);
+                        onCloseMobile();
+                      }}
+                      title={label}
+                    >
+                      <Icon size={18} strokeWidth={isActive ? 2.2 : 1.8} />
+                      {showLabels && <span className="nav-label">{label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </nav>
 
           {showLabels && channels.length > 0 && (
@@ -201,15 +254,17 @@ export function Sidebar({
               onOpenAbout();
               onCloseMobile();
             }}
-            title="View version, build metadata & roadmap progress"
+            title="View version & build metadata"
           >
             <span className="status-dot" />
             {showLabels ? (
               <span className="version-text">
-                {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v1.1.0"}
+                {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.8.12"}
               </span>
             ) : (
-              <span className="version-text-short">v1.1</span>
+              <span className="version-text-short">
+                {appInfo ? `v${appInfo.version.split(".").slice(0, 2).join(".")}` : "v0.8"}
+              </span>
             )}
           </button>
         </div>

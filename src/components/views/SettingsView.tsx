@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Activity, Ban, RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
+import { Activity, Ban, Check, Code2, RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
 import { flagChannelAi, listFlaggedAiChannels, logResourceStats } from "../../lib/ipc";
-import type { FlaggedAiChannel, HomeFeedMode, MutedTopic, ResourceSnapshot, UserPreferences } from "../../types/app";
+import type { FlaggedAiChannel, HomeFeedMode, MutedTopic, NavSection, ResourceSnapshot, UserPreferences } from "../../types/app";
+import { DEV_NAV_ITEMS, USER_NAV_ITEMS } from "../layout/Sidebar";
 
 interface SettingsViewProps {
   prefs: UserPreferences;
@@ -321,6 +322,63 @@ export function SettingsView({
             />
             <span className="toggle-slider" />
           </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">
+              <Code2 size={13} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+              Developer mode
+            </div>
+            <div className="settings-desc">
+              Show developer-only sidebar items (<code>Changelog</code>, <code>Code Stats</code>,{" "}
+              <code>Roadmap &amp; Status</code>) and Home toolbar shortcuts. Disabled by default
+              for a cleaner viewer experience.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={prefs.developerMode}
+              onChange={(e) => onUpdate({ developerMode: e.target.checked })}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row settings-row-col">
+          <div>
+            <div className="settings-label">Sidebar menu items</div>
+            <div className="settings-desc">
+              Toggle optional navigation items on or off. <code>Home</code> and{" "}
+              <code>Settings</code> stay pinned.
+            </div>
+          </div>
+          <div className="sidebar-toggle-grid">
+            {[
+              ...USER_NAV_ITEMS.filter((i) => !i.pinned),
+              ...(prefs.developerMode ? DEV_NAV_ITEMS : []),
+            ].map((item) => {
+              const hidden = prefs.hiddenNavItems.includes(item.id);
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`chip-button sidebar-toggle-chip ${!hidden ? "chip-active" : ""}`}
+                  onClick={() => {
+                    const next = hidden
+                      ? prefs.hiddenNavItems.filter((id: NavSection) => id !== item.id)
+                      : [...prefs.hiddenNavItems, item.id];
+                    onUpdate({ hiddenNavItems: next });
+                  }}
+                >
+                  {!hidden ? <Check size={12} /> : <Icon size={12} />}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="settings-row">

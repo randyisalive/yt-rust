@@ -18,6 +18,7 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   channels: Channel[];
+  developerMode: boolean;
   onNavigate: (section: NavSection) => void;
   onSearch: (query: string) => void;
   onOpenChannel: (channelId: string) => void;
@@ -27,6 +28,7 @@ export function CommandPalette({
   open,
   onClose,
   channels,
+  developerMode,
   onNavigate,
   onSearch,
   onOpenChannel,
@@ -87,16 +89,18 @@ export function CommandPalette({
 
           <div className="palette-section-label">Navigate</div>
           {[
-            { id: "home" as NavSection, label: "Home Feed", icon: Home },
-            { id: "subscriptions" as NavSection, label: "Subscriptions", icon: TvMinimalPlay },
-            { id: "history" as NavSection, label: "Watch History", icon: History },
-            { id: "library" as NavSection, label: "Library & Playlists", icon: Library },
-            { id: "changelog" as NavSection, label: "Changelog", icon: FileText },
-            { id: "code_stats" as NavSection, label: "Code Stats (Pie Chart)", icon: PieChart },
-            { id: "user_stats" as NavSection, label: "User Stats", icon: BarChart3 },
-            { id: "settings" as NavSection, label: "Settings", icon: Settings },
-            { id: "system" as NavSection, label: "Roadmap & Status", icon: Activity },
-          ].map(({ id, label, icon: Icon }) => (
+            { id: "home" as NavSection, label: "Home Feed", icon: Home, devOnly: false },
+            { id: "subscriptions" as NavSection, label: "Subscriptions", icon: TvMinimalPlay, devOnly: false },
+            { id: "history" as NavSection, label: "Watch History", icon: History, devOnly: false },
+            { id: "library" as NavSection, label: "Library & Playlists", icon: Library, devOnly: false },
+            { id: "user_stats" as NavSection, label: "User Stats", icon: BarChart3, devOnly: false },
+            { id: "settings" as NavSection, label: "Settings", icon: Settings, devOnly: false },
+            { id: "changelog" as NavSection, label: "Changelog", icon: FileText, devOnly: true },
+            { id: "code_stats" as NavSection, label: "Code Stats (Pie Chart)", icon: PieChart, devOnly: true },
+            { id: "system" as NavSection, label: "Roadmap & Status", icon: Activity, devOnly: true },
+          ]
+            .filter((item) => !item.devOnly || developerMode)
+            .map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               className="palette-item"

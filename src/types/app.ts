@@ -359,6 +359,8 @@ export interface UserPreferences {
   startCollapsed: boolean;
   showLatencyPill: boolean;
   statsForNerds: boolean;
+  developerMode: boolean;
+  hiddenNavItems: NavSection[];
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -375,6 +377,8 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   startCollapsed: false,
   showLatencyPill: false,
   statsForNerds: false,
+  developerMode: false,
+  hiddenNavItems: [],
 };
 
 export type NavSection =
