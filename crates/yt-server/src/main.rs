@@ -15,6 +15,8 @@ use tokio::sync::Semaphore;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::{info, warn};
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::EnvFilter;
 use yt_core::player::proxy::{build_embed_html_for_origin, is_allowed_media_host, is_valid_video_id};
 use yt_core::{
@@ -257,6 +259,71 @@ async fn append_resource_log(
     snap
 }
 
+fn open_rolling_log_appender(
+    preferred_log_dir: PathBuf,
+    data_dir: &std::path::Path,
+) -> (PathBuf, Option<RollingFileAppender>) {
+    let try_dir = |dir: &std::path::Path| -> std::io::Result<RollingFileAppender> {
+        std::fs::create_dir_all(dir)?;
+        RollingFileAppender::builder()
+            .rotation(Rotation::DAILY)
+            .filename_prefix("yt-rust-server.log")
+            .build(dir)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+    };
+
+    match try_dir(&preferred_log_dir) {
+        Ok(appender) => (preferred_log_dir, Some(appender)),
+        Err(err) => {
+            let fallback_dir = data_dir.join("logs");
+            eprintln!(
+                "warning: log dir {} is not writable ({err}); falling back to {}",
+                preferred_log_dir.display(),
+                fallback_dir.display()
+            );
+            match try_dir(&fallback_dir) {
+                Ok(appender) => (fallback_dir, Some(appender)),
+                Err(fallback_err) => {
+                    eprintln!(
+                        "warning: fallback log dir {} is not writable ({fallback_err}); logging to stdout only",
+                        fallback_dir.display()
+                    );
+                    (fallback_dir, None)
+                }
+            }
+        }
+    }
+}
+
+fn init_logging(
+    preferred_log_dir: PathBuf,
+    data_dir: &std::path::Path,
+) -> (PathBuf, Option<tracing_appender::non_blocking::WorkerGuard>) {
+    let (resolved_dir, appender) = open_rolling_log_appender(preferred_log_dir, data_dir);
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("yt_server=info,yt_core=info,warn"));
+
+    match appender {
+        Some(file_appender) => {
+            let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_writer(std::io::stdout.and(non_blocking))
+                .with_ansi(false)
+                .try_init();
+            (resolved_dir, Some(guard))
+        }
+        None => {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_writer(std::io::stdout)
+                .with_ansi(false)
+                .try_init();
+            (resolved_dir, None)
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let host = std::env::var("YT_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
@@ -269,17 +336,7 @@ async fn main() {
     let static_dir = PathBuf::from(std::env::var("YT_STATIC_DIR").unwrap_or_else(|_| "./dist".to_string()));
 
     let _ = std::fs::create_dir_all(&data_dir);
-    let _ = std::fs::create_dir_all(&log_dir);
-
-    let file_appender = tracing_appender::rolling::daily(&log_dir, "yt-rust-server.log");
-    let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("yt_server=info,yt_core=info,warn"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(non_blocking)
-        .with_ansi(false)
-        .try_init();
+    let (log_dir, _log_guard) = init_logging(log_dir, &data_dir);
 
     let db = Database::open(data_dir.join("yt-rust.db")).expect("failed to open SQLite WAL db");
     let _ = db.increment_counter("stat:app_launches");
@@ -399,6 +456,7 @@ async fn main() {
         .route("/preview/{id}", get(preview_handler));
 
     let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
+    let log_dir_display = state.log_dir.display().to_string();
 
     let app = Router::new()
         .nest("/api", api)
@@ -414,6 +472,11 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind server socket");
+    println!(
+        "yt-rust server listening on http://{addr} (static_dir={}, log_dir={})",
+        static_dir.display(),
+        log_dir_display
+    );
     axum::serve(listener, app).await.expect("server exited unexpectedly");
 }
 
@@ -1537,4 +1600,24 @@ async fn stream_passthrough_handler(
     builder.body(Body::from(bytes)).unwrap_or_else(|_| {
         (StatusCode::INTERNAL_SERVER_ERROR, "Response build error").into_response()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_rolling_log_appender;
+    use std::path::PathBuf;
+
+    #[test]
+    fn falls_back_when_preferred_log_dir_is_unwritable() {
+        let temp_data = std::env::temp_dir().join(format!("yt-rust-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_data);
+        std::fs::create_dir_all(&temp_data).unwrap();
+
+        let (resolved, appender) =
+            open_rolling_log_appender(PathBuf::from("/dev/null/impossible-dir"), &temp_data);
+        assert_eq!(resolved, temp_data.join("logs"));
+        assert!(appender.is_some());
+
+        let _ = std::fs::remove_dir_all(&temp_data);
+    }
 }
