@@ -1109,6 +1109,38 @@ export function App() {
     mutedTopicStrings,
   ]);
 
+  const handleRequestMuteTopic = useCallback((video: VideoSummary) => {
+    setPendingMuteTopicVideo(video);
+  }, []);
+
+  const handleToggleWantToWatchStable = useCallback(
+    (v: VideoSummary, want: boolean) => {
+      void handleToggleWantToWatch(v, want);
+    },
+    [handleToggleWantToWatch],
+  );
+
+  const handleToggleWatchedStable = useCallback(
+    (v: VideoSummary, w: boolean) => {
+      void handleToggleWatched(v, w);
+    },
+    [handleToggleWatched],
+  );
+
+  const handleOpenChannelStable = useCallback(
+    (id: string) => {
+      void openChannel(id);
+    },
+    [openChannel],
+  );
+
+  const handleSelectVideoStable = useCallback(
+    (v: VideoSummary) => {
+      openVideo(v);
+    },
+    [openVideo],
+  );
+
   if (authReady && !authState.isAuthenticated && !skipOnboarding) {
     return (
       <>
@@ -1198,9 +1230,9 @@ export function App() {
               onReportProgress={handleReportProgress}
               onReportAi={requestReportVideoAi}
               onFlagChannelAi={requestFlagChannelAi}
-              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+              onMuteTopic={handleRequestMuteTopic}
               isWantToWatch={wantToWatchIds.has(activeVideo.id)}
-              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+              onToggleWantToWatch={handleToggleWantToWatchStable}
               onRate={(rating) => void rateVideo(activeVideo.id, rating)}
               commentsOpen={commentsOpen}
               onToggleComments={() => {
@@ -1255,13 +1287,13 @@ export function App() {
                         <VideoCard
                           key={rec.id}
                           video={rec}
-                          onSelect={(v) => void openVideo(v)}
-                          onOpenChannel={(id) => void openChannel(id)}
-                          onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+                          onSelect={handleSelectVideoStable}
+                          onOpenChannel={handleOpenChannelStable}
+                          onToggleWatched={handleToggleWatchedStable}
                           onReportAi={requestReportVideoAi}
-                          onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+                          onMuteTopic={handleRequestMuteTopic}
                           isWantToWatch={wantToWatchIds.has(rec.id)}
-                          onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+                          onToggleWantToWatch={handleToggleWantToWatchStable}
                           hoverPreviewEnabled={prefs.hoverVideoPreview}
                         />
                       ))}
@@ -1301,7 +1333,7 @@ export function App() {
               showLatencyPill={prefs.showLatencyPill}
               onToggleHideAi={toggleHideAi}
               mutedTopics={mutedTopicStrings}
-              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+              onMuteTopic={handleRequestMuteTopic}
               onRefresh={() => {
                 if (homeMode === "for_you") void fetchHome(true);
                 else if (homeMode === "subscriptions") void fetchSubscriptions(true);
@@ -1316,12 +1348,12 @@ export function App() {
                 void handleSignIn();
               }}
               onOpenSystem={() => navigate("system")}
-              onSelectVideo={(v) => void openVideo(v)}
-              onOpenChannel={(id) => void openChannel(id)}
-              onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+              onSelectVideo={handleSelectVideoStable}
+              onOpenChannel={handleOpenChannelStable}
+              onToggleWatched={handleToggleWatchedStable}
               onReportAi={requestReportVideoAi}
               wantToWatchIds={wantToWatchIds}
-              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+              onToggleWantToWatch={handleToggleWantToWatchStable}
             />
           )}
 
@@ -1335,14 +1367,14 @@ export function App() {
               onToggleHideAi={toggleHideAi}
               onRefresh={() => void fetchSubscriptions(true)}
               onLoadMore={() => void handleLoadMoreSubs()}
-              onSelectVideo={(v) => void openVideo(v)}
-              onOpenChannel={(id) => void openChannel(id)}
-              onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+              onSelectVideo={handleSelectVideoStable}
+              onOpenChannel={handleOpenChannelStable}
+              onToggleWatched={handleToggleWatchedStable}
               onReportAi={requestReportVideoAi}
               mutedTopics={mutedTopicStrings}
-              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+              onMuteTopic={handleRequestMuteTopic}
               wantToWatchIds={wantToWatchIds}
-              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+              onToggleWantToWatch={handleToggleWantToWatchStable}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1369,13 +1401,13 @@ export function App() {
                   );
                 });
               }}
-              onSelectVideo={(v) => void openVideo(v)}
-              onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+              onSelectVideo={handleSelectVideoStable}
+              onToggleWatched={handleToggleWatchedStable}
               onReportAi={requestReportVideoAi}
               mutedTopics={mutedTopicStrings}
-              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+              onMuteTopic={handleRequestMuteTopic}
               wantToWatchIds={wantToWatchIds}
-              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+              onToggleWantToWatch={handleToggleWantToWatchStable}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1385,8 +1417,8 @@ export function App() {
               groups={historyGroups}
               loading={historyLoading}
               onRefresh={() => void fetchHistory(true)}
-              onSelectVideo={(v) => void openVideo(v)}
-              onOpenChannel={(id) => void openChannel(id)}
+              onSelectVideo={handleSelectVideoStable}
+              onOpenChannel={handleOpenChannelStable}
               onRemoveItem={(v) => {
                 void removeHistoryItem(v.id).then(() => {
                   setHistoryGroups((prev) =>
@@ -1397,7 +1429,7 @@ export function App() {
                 });
               }}
               onReportAi={requestReportVideoAi}
-              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+              onMuteTopic={handleRequestMuteTopic}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1411,11 +1443,11 @@ export function App() {
               wantToWatchIds={wantToWatchIds}
               loading={libraryLoading}
               onRefresh={() => void fetchLibrary(activePlaylist)}
-              onSelectVideo={(v) => void openVideo(v)}
-              onOpenChannel={(id) => void openChannel(id)}
-              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+              onSelectVideo={handleSelectVideoStable}
+              onOpenChannel={handleOpenChannelStable}
+              onToggleWantToWatch={handleToggleWantToWatchStable}
               onReportAi={requestReportVideoAi}
-              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+              onMuteTopic={handleRequestMuteTopic}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1431,13 +1463,13 @@ export function App() {
               onToggleHideAi={toggleHideAi}
               onFilter={(p) => void runSearch(searchQuery, p)}
               onLoadMore={() => void handleLoadMoreSearch()}
-              onSelectVideo={(v) => void openVideo(v)}
-              onOpenChannel={(id) => void openChannel(id)}
+              onSelectVideo={handleSelectVideoStable}
+              onOpenChannel={handleOpenChannelStable}
               onReportAi={requestReportVideoAi}
               mutedTopics={mutedTopicStrings}
-              onMuteTopic={(v) => setPendingMuteTopicVideo(v)}
+              onMuteTopic={handleRequestMuteTopic}
               wantToWatchIds={wantToWatchIds}
-              onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+              onToggleWantToWatch={handleToggleWantToWatchStable}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}

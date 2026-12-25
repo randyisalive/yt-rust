@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Ban, Bookmark, Check, Eye, EyeOff, Radio, ShieldAlert, Trash2 } from "lucide-react";
 import {
   canHoverPreview,
@@ -22,7 +22,7 @@ interface VideoCardProps {
   layout?: "grid" | "list";
 }
 
-export function VideoCard({
+export const VideoCard = memo(function VideoCard({
   video,
   onSelect,
   onOpenChannel,
@@ -295,4 +295,4 @@ export function VideoCard({
       </div>
     </article>
   );
-}
+});

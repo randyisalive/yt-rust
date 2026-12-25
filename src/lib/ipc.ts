@@ -17,6 +17,7 @@ import type {
   MutedTopic,
   PlaybackStreamSet,
   ProxyStats,
+  ResourceSnapshot,
   RoadmapMilestone,
   ThumbnailCacheStats,
   UpdateCheckResult,
@@ -31,8 +32,8 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_APP_INFO: AppInfo = {
   name: "yt-rust",
-  version: "0.8.9",
-  displayVersion: "v0.8.9-preview",
+  version: "0.8.10",
+  displayVersion: "v0.8.10-preview",
   gitSha: "browser",
   buildProfile: "preview",
   buildDate: "Web preview mode",
@@ -119,6 +120,13 @@ export async function getUserStats(): Promise<UserStats> {
 export async function recordVideoOpen(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke<number>("record_video_open").catch(() => {});
+}
+export async function logResourceStats(reason = "manual"): Promise<ResourceSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  const perf = performance as Performance & { memory?: { usedJSHeapSize?: number } };
+  const heapBytes = perf.memory?.usedJSHeapSize;
+  const jsHeapMb = typeof heapBytes === "number" ? heapBytes / (1024 * 1024) : null;
+  return invoke<ResourceSnapshot>("log_resource_stats", { reason, jsHeapMb }).catch(() => null);
 }
 export async function clearAppCache(): Promise<void> {
   if (!isTauriRuntime()) return;
@@ -448,6 +456,7 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.8.7", title: "AI Flag Modal, Preview & Proxy Cache", focus: "AI flag confirmation popup, smooth scrolling, Keep-Alive RAM-cached lookahead Rust proxy", status: "done" },
   { version: "v0.8.8", title: "Clean Preview, Topic Mute & Up Next", focus: "Control-free native <video> hover preview, Don't Recommend Topic filter & Watch recommendations", status: "done" },
   { version: "v0.8.9", title: "Black Screen & 403 PO-Token Fix", focus: "React hook crash fix + ErrorBoundary, 403 circuit breaker, 480p clean preview, auto-switch to Premium Player", status: "done" },
+  { version: "v0.8.10", title: "Mini-Player Scale, Search History & Resource Log", focus: "Half-scale Mini-Player YouTube controls, search history + recommendation autocomplete, React.memo low-resource optimization & resources.log", status: "done" },
   { version: "v0.9.0", title: "Updater & Beta Hardening", focus: "Auto-updater polish, release QA & InnerTube resilience", status: "planned" },
   { version: "v1.0.0", title: "Stable Production Release", focus: "Signed cross-platform builds & final v1.0.0 release", status: "planned" },
 ];

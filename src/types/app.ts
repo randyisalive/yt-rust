@@ -253,6 +253,30 @@ export interface ThumbnailCacheStats {
   maxBytes: number;
 }
 
+export interface ResourceSnapshot {
+  timestamp: string;
+  appVersion: string;
+  rssMb: number;
+  l1FeedEntries: number;
+  l1PlayerEntries: number;
+  l1Hits: number;
+  l1Misses: number;
+  l1HitRatePercent: number;
+  proxyCachedChunks: number;
+  proxyCachedMb: number;
+  proxyHits: number;
+  proxyMisses: number;
+  proxyHitRatePercent: number;
+  proxyPrefetchedChunks: number;
+  proxyBytesServedMb: number;
+  estimatedSavedMb: number;
+  thumbnailCacheFiles: number;
+  thumbnailCacheMb: number;
+  sqliteDbMb: number;
+  jsHeapMb: number | null;
+  logFilePath: string;
+}
+
 export interface ProxyStats {
   cacheHits: number;
   cacheMisses: number;

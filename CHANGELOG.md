@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.8.10] - 2026-12-25 — Compact Mini-Player Controls, Search History Autocomplete & Resource Optimization Log
+
+### Changed & Optimized
+- **Proportional Mini-Player Controls (`src/index.css`)**:
+  - Scaled the embedded YouTube `<iframe>` inside `.player-host-mini` to `50%` (`width: 200%; height: 200%; transform: scale(0.5); transform-origin: top left`) so YouTube's title bar, play button, CC, settings, share icon, and progress bar stay sleek and compact instead of covering the Mini-Player.
+  - Slightly tightened `.player-host-mini` (`340px`) and `.mini-player-bar` padding.
+- **Low-Resource React & CSS Optimization (`VideoCard.tsx`, `App.tsx`, `VideoPlayerView.tsx`, `index.css`)**:
+  - Note: `yt-rust` uses **zero-runtime pure CSS** (lighter than Tailwind) for minimal CSS/bundle footprint.
+  - Wrapped `VideoCard` in `React.memo` and stabilized callbacks in `App.tsx` so feed cards skip redundant re-renders during playback ticks, scrolling, AI scans, and modal toggles.
+  - Disabled idle buffer polling in `VideoPlayerView` when minimized or in `Premium Player` mode; added `contain: layout style paint` on thumbnails and `content-visibility: auto` on `.history-group`.
+
+### Added
+- **Search Autocomplete with Search History & Recommendations (`TopBar.tsx`)**:
+  - Disabled macOS native spellcheck pill overlays (`autoComplete="off"`, `spellCheck={false}`).
+  - Added persisted **Recent Searches** (`yt-rust:search-history`, max 20 items, per-item remove `×` + **Clear** button) combined with live debounced **YouTube Suggestions** and full keyboard navigation (`ArrowDown` / `ArrowUp` / `Enter` / `Escape`).
+- **Resource Usage & Savings Log (`resources.log`, `log_resource_stats`)**:
+  - Added Rust command computing live process **RSS MB**, **L1 moka hit rate**, **Rust Proxy RAM & chunk hits**, **disk thumbnail cache MB**, **SQLite WAL size**, optional **JS Heap MB**, and **estimated network MB saved**, appended automatically to `~/Library/Application Support/com.ytrust.desktop/logs/resources.log` on startup and every 5 minutes.
+  - Added live **Resource Usage & Savings Log** card with **Log Snapshot** button in **Settings → Interface & Storage**.
+
 ## [0.8.9] - 2026-12-25 — Fix Black Screen, PO-Token 403 Circuit Breaker & Seamless Auto-Switch
 
 > All versions are now tracked strictly below `v1.0.0` (target stable milestone).

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Ban, RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
-import { flagChannelAi, listFlaggedAiChannels } from "../../lib/ipc";
-import type { FlaggedAiChannel, HomeFeedMode, MutedTopic, UserPreferences } from "../../types/app";
+import { Activity, Ban, RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
+import { flagChannelAi, listFlaggedAiChannels, logResourceStats } from "../../lib/ipc";
+import type { FlaggedAiChannel, HomeFeedMode, MutedTopic, ResourceSnapshot, UserPreferences } from "../../types/app";
 
 interface SettingsViewProps {
   prefs: UserPreferences;
@@ -32,9 +32,12 @@ export function SettingsView({
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
   const [flaggedChannels, setFlaggedChannels] = useState<FlaggedAiChannel[]>([]);
   const [newTopic, setNewTopic] = useState("");
+  const [resourceSnap, setResourceSnap] = useState<ResourceSnapshot | null>(null);
+  const [loggingStats, setLoggingStats] = useState(false);
 
   useEffect(() => {
     void listFlaggedAiChannels().then(setFlaggedChannels);
+    void logResourceStats("settings_open").then(setResourceSnap);
   }, []);
 
   const handleClear = async () => {
@@ -392,6 +395,49 @@ export function SettingsView({
             <Trash2 size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
             {clearing ? "Clearing..." : "Clear Cache"}
           </button>
+        </div>
+
+        <div className="settings-row settings-row-col">
+          <div className="resource-log-header">
+            <div>
+              <div className="settings-label">
+                <Activity size={13} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+                Resource Usage &amp; Savings Log
+              </div>
+              <div className="settings-desc">
+                Zero-runtime CSS + memoized <code>React.memo</code> cards + Rust WAL cache.
+                Snapshots auto-append to <code>resources.log</code> on startup and every 5 minutes.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="ghost-toolbar-btn"
+              disabled={loggingStats}
+              onClick={() => {
+                setLoggingStats(true);
+                void logResourceStats("manual")
+                  .then((snap) => {
+                    if (snap) setResourceSnap(snap);
+                  })
+                  .finally(() => setLoggingStats(false));
+              }}
+            >
+              {loggingStats ? "Logging..." : "Log Snapshot"}
+            </button>
+          </div>
+          {resourceSnap && (
+            <div className="resource-stats-box mono">
+              <div className="resource-stats-grid">
+                <div><span>Process RSS</span><strong>{resourceSnap.rssMb.toFixed(1)} MB</strong></div>
+                <div><span>Network Saved</span><strong className="text-green">{resourceSnap.estimatedSavedMb.toFixed(2)} MB</strong></div>
+                <div><span>L1 Cache Hit</span><strong>{resourceSnap.l1HitRatePercent.toFixed(1)}%</strong></div>
+                <div><span>Proxy RAM</span><strong>{resourceSnap.proxyCachedMb.toFixed(2)} MB</strong></div>
+                <div><span>Disk Thumbs</span><strong>{resourceSnap.thumbnailCacheMb.toFixed(2)} MB</strong></div>
+                <div><span>SQLite WAL</span><strong>{resourceSnap.sqliteDbMb.toFixed(2)} MB</strong></div>
+              </div>
+              <div className="resource-log-path">Log file: {resourceSnap.logFilePath}</div>
+            </div>
+          )}
         </div>
 
         {isAuthenticated && (

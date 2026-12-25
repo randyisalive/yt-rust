@@ -289,9 +289,9 @@ export function VideoPlayerView({
     return () => window.cancelAnimationFrame(rafId);
   }, [engine, companionAudio, activeFormat?.itag]);
 
-  // Sample live buffer-ahead seconds & Rust proxy RAM cache stats when Rust Proxy settings are open.
+  // Sample live buffer-ahead seconds & Rust proxy RAM cache stats ONLY when visible (zero idle CPU).
   useEffect(() => {
-    if (engine !== "direct") return;
+    if (engine !== "direct" || isMini) return;
     const poll = () => {
       const el = videoRef.current;
       if (el && el.buffered.length > 0) {
@@ -312,9 +312,9 @@ export function VideoPlayerView({
       }
     };
     poll();
-    const timer = window.setInterval(poll, showSettings ? 1200 : 2500);
+    const timer = window.setInterval(poll, showSettings ? 1200 : 3500);
     return () => window.clearInterval(timer);
-  }, [engine, showSettings, video.id]);
+  }, [engine, isMini, showSettings, video.id]);
 
   const sendIframeCommand = useCallback((func: string) => {
     iframeRef.current?.contentWindow?.postMessage(

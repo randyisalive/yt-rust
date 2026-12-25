@@ -255,6 +255,144 @@ pub fn clear_app_cache(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceSnapshot {
+    pub timestamp: String,
+    pub app_version: String,
+    pub rss_mb: f64,
+    pub l1_feed_entries: u64,
+    pub l1_player_entries: u64,
+    pub l1_hits: u64,
+    pub l1_misses: u64,
+    pub l1_hit_rate_percent: f64,
+    pub proxy_cached_chunks: u64,
+    pub proxy_cached_mb: f64,
+    pub proxy_hits: u64,
+    pub proxy_misses: u64,
+    pub proxy_hit_rate_percent: f64,
+    pub proxy_prefetched_chunks: u64,
+    pub proxy_bytes_served_mb: f64,
+    pub estimated_saved_mb: f64,
+    pub thumbnail_cache_files: u64,
+    pub thumbnail_cache_mb: f64,
+    pub sqlite_db_mb: f64,
+    pub js_heap_mb: Option<f64>,
+    pub log_file_path: String,
+}
+
+fn read_process_rss_mb() -> f64 {
+    let pid = std::process::id().to_string();
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output();
+    if let Ok(out) = output {
+        if out.status.success() {
+            if let Ok(kb) = String::from_utf8_lossy(&out.stdout).trim().parse::<f64>() {
+                return (kb / 1024.0 * 10.0).round() / 10.0;
+            }
+        }
+    }
+    0.0
+}
+
+pub async fn build_and_append_resource_log(
+    state: &AppState,
+    reason: &str,
+    js_heap_mb: Option<f64>,
+) -> ResourceSnapshot {
+    let cache = state.cache.stats().await;
+    let proxy = state.stream_proxy.stats();
+    let thumbs = state.thumbnail_cache.stats();
+    let db_bytes = state.db.health().map(|h| h.size_bytes).unwrap_or(0);
+    let rss_mb = read_process_rss_mb();
+
+    // Conservative savings estimate:
+    // - Each L1 moka feed/player hit avoids a ~450 KB InnerTube network parse & JSON decode.
+    // - Each Rust proxy chunk hit serves up to 1 MiB from RAM instead of re-fetching Googlevideo.
+    let saved_bytes = (cache.hits as f64) * 450_000.0 + (proxy.cache_hits as f64) * (1024.0 * 1024.0);
+    let estimated_saved_mb = ((saved_bytes / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let proxy_cached_mb = ((proxy.cached_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let proxy_bytes_served_mb =
+        ((proxy.bytes_served as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let thumb_mb = ((thumbs.total_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let db_mb = ((db_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let timestamp = chrono::Utc::now().to_rfc3339();
+    let log_path = state.log_dir.join("resources.log");
+
+    let snap = ResourceSnapshot {
+        timestamp: timestamp.clone(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        rss_mb,
+        l1_feed_entries: cache.feed_entries,
+        l1_player_entries: cache.player_entries,
+        l1_hits: cache.hits,
+        l1_misses: cache.misses,
+        l1_hit_rate_percent: (cache.hit_rate_percent * 10.0).round() / 10.0,
+        proxy_cached_chunks: proxy.cached_chunks,
+        proxy_cached_mb,
+        proxy_hits: proxy.cache_hits,
+        proxy_misses: proxy.cache_misses,
+        proxy_hit_rate_percent: (proxy.hit_rate_percent * 10.0).round() / 10.0,
+        proxy_prefetched_chunks: proxy.prefetched_chunks,
+        proxy_bytes_served_mb,
+        estimated_saved_mb,
+        thumbnail_cache_files: thumbs.file_count,
+        thumbnail_cache_mb: thumb_mb,
+        sqlite_db_mb: db_mb,
+        js_heap_mb: js_heap_mb.map(|h| (h * 10.0).round() / 10.0),
+        log_file_path: log_path.display().to_string(),
+    };
+
+    if std::fs::create_dir_all(&state.log_dir).is_ok() {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let heap_str = snap
+                .js_heap_mb
+                .map(|h| format!("{h:.1} MB"))
+                .unwrap_or_else(|| "n/a".to_string());
+            let _ = writeln!(
+                file,
+                "[{}] v{} ({}) | RSS: {:.1} MB | JS Heap: {} | L1 Cache: {:.1}% hit ({}h/{}m, {}f/{}p) | Proxy RAM: {:.2} MB ({} chunks, {:.1}% hit, {} prefetched, {:.2} MB served) | Disk Thumbs: {:.2} MB ({} files) | SQLite WAL: {:.2} MB | Est. Network Saved: {:.2} MB",
+                snap.timestamp,
+                snap.app_version,
+                reason,
+                snap.rss_mb,
+                heap_str,
+                snap.l1_hit_rate_percent,
+                snap.l1_hits,
+                snap.l1_misses,
+                snap.l1_feed_entries,
+                snap.l1_player_entries,
+                snap.proxy_cached_mb,
+                snap.proxy_cached_chunks,
+                snap.proxy_hit_rate_percent,
+                snap.proxy_prefetched_chunks,
+                snap.proxy_bytes_served_mb,
+                snap.thumbnail_cache_mb,
+                snap.thumbnail_cache_files,
+                snap.sqlite_db_mb,
+                snap.estimated_saved_mb,
+            );
+        }
+    }
+
+    snap
+}
+
+#[tauri::command]
+pub async fn log_resource_stats(
+    state: State<'_, AppState>,
+    reason: Option<String>,
+    js_heap_mb: Option<f64>,
+) -> Result<ResourceSnapshot, String> {
+    Ok(build_and_append_resource_log(&state, reason.as_deref().unwrap_or("manual"), js_heap_mb).await)
+}
+
 #[tauri::command]
 pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();

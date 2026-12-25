@@ -39,6 +39,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v0.8.7** | AI Flag Modal, Preview & Proxy Cache | AI flag confirmation popup, muted hover video preview, smooth scrolling, Keep-Alive RAM-cached lookahead Rust proxy & telemetry | `[x]` | `v0.8.7` |
 | **v0.8.8** | Clean Preview, Topic Mute & Up Next | Control-free native `<video>` hover preview, live TTFB Rust proxy + A/V barrier sync, Don't Recommend Topic filter & Watch recommendations | `[x]` | `v0.8.8` |
 | **v0.8.9** | Black Screen & 403 PO-Token Fix | Fix React hook crash + `ErrorBoundary`, HTTP 403 circuit breaker, 480p clean preview, seamless auto-switch to Premium Player | `[x]` | `v0.8.9` |
+| **v0.8.10** | Mini-Player Scale, Search History & Resource Log | Half-scale Mini-Player YouTube controls, search history + recommendation autocomplete, `React.memo` low-resource optimization & `resources.log` | `[x]` | `v0.8.10` |
 | **v0.9.0** | Updater & Resilience | Auto-updater polish, release QA & InnerTube client resilience | `[ ]` | `v0.9.0` |
 | **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation | `[ ]` | `v1.0.0` |
 

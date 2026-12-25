@@ -116,6 +116,19 @@ pub fn run() {
             commands::media::init_media_controls(app.handle(), &media_state);
             app.manage(media_state);
 
+            // Write baseline + periodic low-overhead resource usage & savings log (`resources.log`).
+            let log_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let state = log_handle.state::<AppState>();
+                let _ = commands::system::build_and_append_resource_log(&state, "startup", None).await;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                    let st = log_handle.state::<AppState>();
+                    let _ = commands::system::build_and_append_resource_log(&st, "periodic", None).await;
+                }
+            });
+
             // Native macOS window vibrancy, AppKit menu bar & status bar tray.
             macos_native::apply_window_vibrancy(app);
             if let Err(err) = macos_native::setup_app_menu(app) {
@@ -184,6 +197,7 @@ pub fn run() {
             commands::system::get_user_stats,
             commands::system::record_video_open,
             commands::system::clear_app_cache,
+            commands::system::log_resource_stats,
             commands::system::check_videos_ai_batch,
             commands::system::report_video_ai,
             commands::system::flag_channel_ai,
