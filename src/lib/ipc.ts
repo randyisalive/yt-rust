@@ -25,6 +25,7 @@ import type {
   ThumbnailCacheStats,
   UpdateCheckResult,
   UpdateProgress,
+  UpdaterStatusReport,
   UserStats,
   VideoSummary,
   WatchProgress,
@@ -299,14 +300,88 @@ export async function onPipClosed(
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "0.8.12",
-      latestVersion: "0.8.12",
+      currentVersion: "0.8.14",
+      latestVersion: "0.8.14",
       hasUpdate: false,
       releaseUrl: null,
       releaseNotes: null,
     };
   }
   return invoke<UpdateCheckResult>("check_for_updates");
+}
+export async function checkUpdaterStatus(): Promise<UpdaterStatusReport> {
+  if (!isTauriRuntime()) {
+    const start = performance.now();
+    let apiStatus: "ok" | "warn" | "error" = "error";
+    let apiHttp: number | null = null;
+    let apiSummary = "Unable to reach GitHub Releases API from web preview";
+    let apiDetail: string | null = null;
+    let latestTag: string | null = null;
+    try {
+      const res = await fetch(
+        "https://api.github.com/repos/randyisalive/yt-rust/releases/latest",
+        { headers: { Accept: "application/vnd.github+json" } },
+      );
+      apiHttp = res.status;
+      if (res.ok) {
+        const data = (await res.json()) as {
+          tag_name?: string;
+          assets?: Array<{ name?: string }>;
+        };
+        latestTag = data.tag_name ?? null;
+        const hasManifest = Boolean(
+          data.assets?.some((a) => a.name?.toLowerCase() === "latest.json"),
+        );
+        apiStatus = hasManifest ? "ok" : "warn";
+        apiSummary = hasManifest
+          ? `Latest release ${latestTag ?? "(unknown)"} includes latest.json`
+          : `Release ${latestTag ?? "(unknown)"} is missing latest.json`;
+        apiDetail = `${data.assets?.length ?? 0} asset(s)`;
+      } else {
+        apiStatus = res.status === 403 || res.status === 429 ? "warn" : "error";
+        apiSummary = `GitHub API returned HTTP ${res.status}`;
+      }
+    } catch (err) {
+      apiDetail = err instanceof Error ? err.message : String(err);
+    }
+    const latencyMs = Math.round(performance.now() - start);
+    return {
+      overallStatus: "warn",
+      summary: "Web preview cannot run the native Tauri signed updater plugin.",
+      checkedAt: new Date().toISOString(),
+      currentVersion: "0.8.14",
+      endpointUrl: "https://github.com/randyisalive/yt-rust/releases/latest/download/latest.json",
+      githubRepoUrl: "https://github.com/randyisalive/yt-rust/releases",
+      latestManifestVersion: null,
+      latestGithubTag: latestTag,
+      updateAvailable: false,
+      currentPlatformKey: "web-preview",
+      hasPlatformArtifact: false,
+      hasSignature: false,
+      isTauriUpdaterWorking: false,
+      steps: [
+        {
+          id: "tauri_updater",
+          label: "Tauri Signed Updater Plugin",
+          status: "warn",
+          latencyMs: 0,
+          httpStatus: null,
+          summary: "Unavailable in browser preview mode",
+          detail: "Open the desktop macOS app to test signed updater verification end-to-end.",
+        },
+        {
+          id: "github_api",
+          label: "GitHub Releases API",
+          status: apiStatus,
+          latencyMs,
+          httpStatus: apiHttp,
+          summary: apiSummary,
+          detail: apiDetail,
+        },
+      ],
+    };
+  }
+  return invoke<UpdaterStatusReport>("check_updater_status");
 }
 export async function installAppUpdate(): Promise<void> {
   if (!isTauriRuntime()) {

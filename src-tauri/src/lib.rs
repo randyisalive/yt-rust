@@ -269,6 +269,7 @@ pub fn run() {
             commands::system::flag_channel_ai,
             commands::system::list_flagged_ai_channels,
             commands::system::check_for_updates,
+            commands::system::check_updater_status,
             commands::system::install_app_update,
         ]);
 

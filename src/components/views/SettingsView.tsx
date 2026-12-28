@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Activity, Ban, Check, Code2, RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
+import { Activity, ArrowDownCircle, Ban, Check, Code2, RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
 import { flagChannelAi, listFlaggedAiChannels, logResourceStats } from "../../lib/ipc";
 import type { FlaggedAiChannel, HomeFeedMode, MutedTopic, NavSection, ResourceSnapshot, UserPreferences } from "../../types/app";
 import { DEV_NAV_ITEMS, USER_NAV_ITEMS } from "../layout/Sidebar";
+import { UpdaterStatusPanel } from "../ui/UpdaterStatusPanel";
 
 interface SettingsViewProps {
   prefs: UserPreferences;
@@ -476,6 +477,21 @@ export function SettingsView({
             </button>
           </div>
         )}
+      </section>
+
+      {/* Auto-Updater & GitHub Status */}
+      <section className="settings-card">
+        <div className="settings-card-header">
+          <ArrowDownCircle size={16} />
+          <h2>Auto-Updater &amp; GitHub Status</h2>
+        </div>
+        <div className="settings-row settings-row-col">
+          <div className="settings-desc">
+            Verify whether GitHub Releases, the signed <code>latest.json</code> manifest, and
+            Tauri&apos;s updater plugin are reachable and configured properly for this build.
+          </div>
+          <UpdaterStatusPanel />
+        </div>
       </section>
     </div>
   );

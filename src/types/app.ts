@@ -207,6 +207,35 @@ export interface UpdateProgress {
   percent: number | null;
 }
 
+export type UpdaterCheckHealth = "ok" | "warn" | "error";
+
+export interface UpdaterCheckStep {
+  id: string;
+  label: string;
+  status: UpdaterCheckHealth;
+  latencyMs: number;
+  httpStatus: number | null;
+  summary: string;
+  detail: string | null;
+}
+
+export interface UpdaterStatusReport {
+  overallStatus: UpdaterCheckHealth;
+  summary: string;
+  checkedAt: string;
+  currentVersion: string;
+  endpointUrl: string;
+  githubRepoUrl: string;
+  latestManifestVersion: string | null;
+  latestGithubTag: string | null;
+  updateAvailable: boolean;
+  currentPlatformKey: string;
+  hasPlatformArtifact: boolean;
+  hasSignature: boolean;
+  isTauriUpdaterWorking: boolean;
+  steps: UpdaterCheckStep[];
+}
+
 export interface PipPayload {
   videoId: string;
   title: string;

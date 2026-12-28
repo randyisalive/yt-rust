@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { checkForUpdates, isTauriRuntime, ROADMAP_MILESTONES } from "../../lib/ipc";
+import { UpdaterStatusPanel } from "../ui/UpdaterStatusPanel";
 import type {
   AppInfo,
   CacheStats,
@@ -50,6 +51,8 @@ export function AboutModal({
 }: AboutModalProps) {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(availableUpdate);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [statusTriggerToken, setStatusTriggerToken] = useState(0);
 
   useEffect(() => {
     if (availableUpdate) setUpdateInfo(availableUpdate);
@@ -57,10 +60,14 @@ export function AboutModal({
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
+    setCheckError(null);
+    setStatusTriggerToken((n) => n + 1);
     try {
       const result = await checkForUpdates();
       setUpdateInfo(result);
       if (result.hasUpdate) onUpdateFound?.(result);
+    } catch (err) {
+      setCheckError(err instanceof Error ? err.message : String(err));
     } finally {
       setCheckingUpdate(false);
     }
@@ -83,7 +90,7 @@ export function AboutModal({
           <div>
             <h2>About yt-rust</h2>
             <p className="muted-text">
-              {appInfo?.displayVersion ?? "v0.8.12"} · {runtimeLabel}
+              {appInfo?.displayVersion ?? "v0.8.14"} · {runtimeLabel}
             </p>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Close modal">
@@ -146,11 +153,15 @@ export function AboutModal({
             </div>
           )}
 
-          {updateError && <p className="update-error-text">{updateError}</p>}
+          {(updateError || checkError) && (
+            <p className="update-error-text">{updateError ?? checkError}</p>
+          )}
 
           {updateInfo?.hasUpdate && updateInfo.releaseNotes && (
             <pre className="update-notes-box">{updateInfo.releaseNotes}</pre>
           )}
+
+          <UpdaterStatusPanel compact triggerToken={statusTriggerToken} />
         </div>
 
         <div className="modal-section">
