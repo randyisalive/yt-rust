@@ -1,10 +1,13 @@
 pub mod app;
 pub mod auth;
+pub mod data;
 pub mod discover;
 pub mod feed;
 pub mod history;
 pub mod media;
 pub mod pip;
 pub mod player;
+pub mod security;
+pub mod smart_cache;
 pub mod subscriptions;
 pub mod system;

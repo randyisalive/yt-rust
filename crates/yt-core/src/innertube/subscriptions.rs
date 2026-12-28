@@ -101,9 +101,21 @@ impl InnerTubeClient {
         let payload = self
             .browse_with_params(session, channel_id, params, continuation)
             .await?;
-        let (videos, next_continuation) = parse_browse_feed(&payload);
+        let (mut videos, next_continuation) = parse_browse_feed(&payload);
         let channel = parse_channel_metadata(&payload, channel_id);
         let fetched_at = Utc::now().timestamp();
+
+        for v in &mut videos {
+            if v.channel_id.is_none() {
+                v.channel_id = Some(channel.id.clone());
+            }
+            if v.channel_title.is_none() && channel.title != "Channel" {
+                v.channel_title = Some(channel.title.clone());
+            }
+            if v.channel_avatar_url.is_none() {
+                v.channel_avatar_url = channel.avatar_url.clone();
+            }
+        }
 
         Ok(ChannelPage {
             channel,
@@ -239,7 +251,14 @@ pub fn parse_channel_metadata(payload: &Value, channel_id: &str) -> Channel {
 
     let avatar_url = meta
         .and_then(|m| pick_thumbnail(m.get("avatar")))
-        .or_else(|| header_c4.and_then(|h| pick_thumbnail(h.get("avatar"))));
+        .or_else(|| header_c4.and_then(|h| pick_thumbnail(h.get("avatar"))))
+        .or_else(|| {
+            header_page.and_then(|h| {
+                pick_thumbnail(
+                    h.pointer("/content/pageHeaderViewModel/image/decoratedAvatarViewModel/avatar/avatarViewModel/image"),
+                )
+            })
+        });
 
     let banner_url = header_c4.and_then(|h| pick_thumbnail(h.get("banner")));
     let subscriber_count_text = header_c4.and_then(|h| extract_text(h.get("subscriberCountText")));

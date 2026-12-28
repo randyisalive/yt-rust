@@ -226,14 +226,15 @@ impl InnerTubeClient {
     }
 
     /// Fetches related / recommended videos shown on YouTube's watch sidebar via `/youtubei/v1/next`.
+    /// Supports infinite scroll via `continuation`.
     pub async fn fetch_recommendations(
         &self,
         session: Option<&GoogleSession>,
         video_id: &str,
-    ) -> Result<Vec<crate::models::VideoSummary>> {
+        continuation: Option<&str>,
+    ) -> Result<FeedPage> {
         let url = format!("{YOUTUBE_ORIGIN}/youtubei/v1/next?prettyPrint=false");
-        let body = json!({
-            "videoId": video_id,
+        let mut body = json!({
             "context": {
                 "client": {
                     "clientName": "WEB",
@@ -243,6 +244,12 @@ impl InnerTubeClient {
                 }
             }
         });
+        let is_continuation = continuation.is_some();
+        if let Some(token) = continuation {
+            body["continuation"] = json!(token);
+        } else {
+            body["videoId"] = json!(video_id);
+        }
 
         let mut req = self.http_client().post(&url).json(&body);
         if let Some(sess) = session {
@@ -256,19 +263,20 @@ impl InnerTubeClient {
             .await
             .map_err(|e| CoreError::Internal(format!("Invalid recommendations JSON: {e}")))?;
 
-        let target = payload
-            .pointer("/contents/twoColumnWatchNextResults/secondaryResults/secondaryResults")
-            .unwrap_or(&payload);
-
-        let (mut videos, _) = parse_browse_feed(target);
-        if videos.is_empty() && !std::ptr::eq(target, &payload) {
-            let (fallback, _) = parse_browse_feed(&payload);
-            videos = fallback;
-        }
-        videos.retain(|v| v.id != video_id);
-        videos.truncate(24);
-        info!(video_id = %video_id, count = videos.len(), "Fetched watch recommendations");
-        Ok(videos)
+        let (videos, next_continuation) =
+            parse_recommendations_payload(&payload, video_id, is_continuation);
+        info!(
+            video_id = %video_id,
+            count = videos.len(),
+            has_more = next_continuation.is_some(),
+            is_continuation,
+            "Fetched watch recommendations"
+        );
+        Ok(FeedPage {
+            videos,
+            continuation: next_continuation,
+            fetched_at: chrono::Utc::now().timestamp(),
+        })
     }
 
     /// Lazy-loads top-level comments for a video via `/youtubei/v1/next`.
@@ -438,5 +446,122 @@ fn collect_comments(node: &Value, out: &mut Vec<CommentItem>, depth: usize) {
             }
         }
         _ => {}
+    }
+}
+
+/// Parses watch-page recommendations and their pagination continuation token.
+/// On initial loads, strictly targets `secondaryResults` so comments continuation
+/// tokens under `primaryResults` are never picked up by mistake.
+pub fn parse_recommendations_payload(
+    payload: &Value,
+    video_id: &str,
+    is_continuation: bool,
+) -> (Vec<crate::models::VideoSummary>, Option<String>) {
+    let target = if is_continuation {
+        payload
+            .pointer("/onResponseReceivedEndpoints")
+            .unwrap_or(payload)
+    } else {
+        payload
+            .pointer("/contents/twoColumnWatchNextResults/secondaryResults/secondaryResults")
+            .unwrap_or(payload)
+    };
+
+    let (mut videos, mut next_cont) = parse_browse_feed(target);
+    if videos.is_empty() && !std::ptr::eq(target, payload) {
+        let (fallback_videos, _) = parse_browse_feed(payload);
+        videos = fallback_videos;
+        if is_continuation {
+            let (_, fallback_cont) = parse_browse_feed(payload);
+            next_cont = fallback_cont;
+        }
+    }
+    videos.retain(|v| v.id != video_id);
+    (videos, next_cont)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_recommendations_without_leaking_comments_continuation() {
+        let payload = json!({
+            "contents": {
+                "twoColumnWatchNextResults": {
+                    "results": {
+                        "results": {
+                            "contents": [{
+                                "continuationItemRenderer": {
+                                    "continuationEndpoint": {
+                                        "continuationCommand": { "token": "COMMENTS_TOKEN_BAD" }
+                                    }
+                                }
+                            }]
+                        }
+                    },
+                    "secondaryResults": {
+                        "secondaryResults": {
+                            "results": [
+                                {
+                                    "compactVideoRenderer": {
+                                        "videoId": "currentVid0",
+                                        "title": { "simpleText": "Current Video" }
+                                    }
+                                },
+                                {
+                                    "compactVideoRenderer": {
+                                        "videoId": "recVid11111",
+                                        "title": { "simpleText": "Recommended One" }
+                                    }
+                                },
+                                {
+                                    "continuationItemRenderer": {
+                                        "continuationEndpoint": {
+                                            "continuationCommand": { "token": "RECS_CONT_OK" }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+
+        let (videos, cont) = parse_recommendations_payload(&payload, "currentVid0", false);
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].id, "recVid11111");
+        assert_eq!(cont.as_deref(), Some("RECS_CONT_OK"));
+    }
+
+    #[test]
+    fn parses_recommendations_continuation_response() {
+        let payload = json!({
+            "onResponseReceivedEndpoints": [{
+                "appendContinuationItemsAction": {
+                    "continuationItems": [
+                        {
+                            "compactVideoRenderer": {
+                                "videoId": "recVid22222",
+                                "title": { "simpleText": "Recommended Two" }
+                            }
+                        },
+                        {
+                            "continuationItemRenderer": {
+                                "continuationEndpoint": {
+                                    "continuationCommand": { "token": "RECS_CONT_PAGE3" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let (videos, cont) = parse_recommendations_payload(&payload, "currentVid0", true);
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].id, "recVid22222");
+        assert_eq!(cont.as_deref(), Some("RECS_CONT_PAGE3"));
     }
 }

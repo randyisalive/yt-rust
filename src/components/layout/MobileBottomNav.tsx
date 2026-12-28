@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Activity, BarChart3, History, Home, Library, Settings, TvMinimalPlay } from "lucide-react";
+import { Activity, BarChart3, Download, History, Home, Library, Settings, TvMinimalPlay } from "lucide-react";
 import type { NavSection } from "../../types/app";
 
 interface MobileBottomNavProps {
@@ -21,6 +21,7 @@ const MOBILE_ITEMS: Array<{
   { id: "history", label: "History", icon: History },
   { id: "user_stats", label: "Stats", icon: BarChart3 },
   { id: "library", label: "Library", icon: Library },
+  { id: "downloads", label: "Downloads", icon: Download },
   { id: "settings", label: "Settings", icon: Settings, pinned: true },
   { id: "system", label: "Status", icon: Activity, devOnly: true },
 ];

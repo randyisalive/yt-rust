@@ -47,6 +47,10 @@ interface HomeFeedViewProps {
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
   wantToWatchIds: Set<string>;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
+  cachedVideoIds?: Set<string>;
+  downloadingVideoIds?: Set<string>;
+  onCacheVideo?: (video: VideoSummary) => void;
+  onDeleteCachedVideo?: (videoId: string) => void;
 }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -90,6 +94,10 @@ export function HomeFeedView({
   onReportAi,
   wantToWatchIds,
   onToggleWantToWatch,
+  cachedVideoIds,
+  downloadingVideoIds,
+  onCacheVideo,
+  onDeleteCachedVideo,
 }: HomeFeedViewProps) {
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
   const [hideShorts, setHideShorts] = useState(hideShortsDefault);
@@ -401,6 +409,10 @@ export function HomeFeedView({
                 onMuteTopic={onMuteTopic}
                 isWantToWatch={wantToWatchIds.has(video.id)}
                 onToggleWantToWatch={onToggleWantToWatch}
+                isCached={cachedVideoIds?.has(video.id)}
+                isDownloading={downloadingVideoIds?.has(video.id)}
+                onCacheVideo={onCacheVideo}
+                onDeleteCachedVideo={onDeleteCachedVideo}
                 hoverPreviewEnabled={hoverPreviewEnabled}
               />
             ))}

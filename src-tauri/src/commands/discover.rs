@@ -208,18 +208,20 @@ pub fn get_want_to_watch_ids(state: State<'_, AppState>) -> Result<Vec<String>, 
 pub async fn get_video_recommendations(
     state: State<'_, AppState>,
     video_id: String,
-) -> Result<Vec<yt_core::VideoSummary>, String> {
+    continuation: Option<String>,
+) -> Result<FeedResponse, String> {
+    let start = Instant::now();
     let session = state.session_store.load().ok().flatten();
-    let mut videos = state
+    let mut page = state
         .innertube
-        .fetch_recommendations(session.as_ref(), &video_id)
+        .fetch_recommendations(session.as_ref(), &video_id, continuation.as_deref())
         .await
         .map_err(|e| e.to_string())?;
 
     // Overlay local watch progress & cached AI flags immediately.
-    let ids: Vec<String> = videos.iter().map(|v| v.id.clone()).collect();
+    let ids: Vec<String> = page.videos.iter().map(|v| v.id.clone()).collect();
     if let Ok(ai_map) = state.db.get_cached_ai_statuses(&ids) {
-        for v in &mut videos {
+        for v in &mut page.videos {
             if let Some(s) = ai_map.get(&v.id) {
                 v.is_ai_generated = s.is_ai_generated;
                 v.ai_score = s.ai_score;
@@ -231,7 +233,14 @@ pub async fn get_video_recommendations(
             }
         }
     }
-    Ok(videos)
+    Ok(FeedResponse {
+        videos: page.videos,
+        continuation: page.continuation,
+        source: "network".to_string(),
+        is_stale: false,
+        fetched_at: Some(page.fetched_at),
+        latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+    })
 }
 
 #[tauri::command]

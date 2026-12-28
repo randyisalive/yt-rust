@@ -9,9 +9,9 @@ use tracing::{info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 use yt_core::{
-    AuthClient, BandwidthTracker, Database, InnerTubeClient, MemoryCache,
-    MultiAccountSessionStore, PlayerResolver, SessionStore, StreamProxy, ThumbnailCache,
-    WatchtimeSyncClient,
+    AccessLockManager, AuthClient, BandwidthTracker, Database, InnerTubeClient, MemoryCache,
+    MultiAccountSessionStore, PlayerResolver, SessionStore, SmartCacheManager, StreamProxy,
+    ThumbnailCache, WatchtimeSyncClient,
 };
 
 pub struct AppState {
@@ -23,6 +23,8 @@ pub struct AppState {
     pub player_resolver: PlayerResolver,
     pub watchtime_sync: WatchtimeSyncClient,
     pub stream_proxy: StreamProxy,
+    pub smart_cache: SmartCacheManager,
+    pub access_lock: AccessLockManager,
     pub bandwidth: BandwidthTracker,
     pub account_sessions: Arc<MultiAccountSessionStore>,
     pub session_store: Arc<dyn SessionStore>,
@@ -124,6 +126,15 @@ pub fn run() {
                 Box::leak(Box::new(guard));
             }
 
+            let video_cache_dir = data_dir.join("video_cache");
+            stream_proxy.set_video_cache_dir(video_cache_dir.clone());
+            let smart_cache = SmartCacheManager::new(
+                db.clone(),
+                player_resolver.clone(),
+                video_cache_dir,
+            );
+            let access_lock = AccessLockManager::new(db.clone());
+
             app.manage(AppState {
                 db,
                 cache,
@@ -133,11 +144,45 @@ pub fn run() {
                 player_resolver,
                 watchtime_sync,
                 stream_proxy,
+                smart_cache,
+                access_lock,
                 bandwidth,
                 account_sessions,
                 session_store,
                 data_dir,
                 log_dir,
+            });
+
+            // Background Smart Cache scheduler (AI 9router auto-downloads).
+            let sc_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                {
+                    let st = sc_handle.state::<AppState>();
+                    let cfg = st.smart_cache.load_config();
+                    if cfg.enabled && cfg.auto_download_on_launch {
+                        let sess = st.session_store.load().ok().flatten();
+                        if let Err(err) = st.smart_cache.run_smart_download(sess, None).await {
+                            warn!(error = %err, "Startup AI smart download failed");
+                        }
+                    }
+                }
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                    let st = sc_handle.state::<AppState>();
+                    let cfg = st.smart_cache.load_config();
+                    if !cfg.enabled || cfg.auto_interval_hours == 0 {
+                        continue;
+                    }
+                    let interval_secs = (cfg.auto_interval_hours as i64) * 3600;
+                    let last = st.smart_cache.last_run_at().unwrap_or(0);
+                    if chrono::Utc::now().timestamp() - last >= interval_secs {
+                        let sess = st.session_store.load().ok().flatten();
+                        if let Err(err) = st.smart_cache.run_smart_download(sess, None).await {
+                            warn!(error = %err, "Scheduled AI smart download failed");
+                        }
+                    }
+                }
             });
 
             let media_state = commands::media::MediaState::default();
@@ -271,6 +316,22 @@ pub fn run() {
             commands::system::check_for_updates,
             commands::system::check_updater_status,
             commands::system::install_app_update,
+            commands::smart_cache::get_smart_cache_status,
+            commands::smart_cache::save_smart_cache_config,
+            commands::smart_cache::test_9router_connection,
+            commands::smart_cache::run_smart_download,
+            commands::smart_cache::cache_video_now,
+            commands::smart_cache::delete_cached_video,
+            commands::smart_cache::clear_smart_video_cache,
+            commands::smart_cache::get_cached_video_url,
+            commands::security::get_access_lock_status,
+            commands::security::unlock_access_lock,
+            commands::security::lock_access_now,
+            commands::security::configure_access_lock,
+            commands::security::disable_access_lock,
+            commands::data::export_youtube_data,
+            commands::data::export_subscriptions_csv,
+            commands::data::import_youtube_data,
         ]);
 
     let app = builder

@@ -166,8 +166,38 @@ jobs:
           releaseName: "yt-rust ${{ needs.check-release.outputs.tag }}"
           releaseBody: |
             See CHANGELOG.md for full release notes.
-            Installed macOS apps will update automatically via **yt-rust → Check for Updates…** or the in-app update banner.
+            Download the `.dmg` below for fresh macOS installs, or update existing apps automatically via **yt-rust → Check for Updates…** or the in-app update banner.
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
-          args: --target universal-apple-darwin
+          args: --target universal-apple-darwin --bundles app,dmg
+
+      - name: Ensure .dmg installer is attached to GitHub Release
+        if: steps.guard.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check-release.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          DMG_FILES=(target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#DMG_FILES[@]}" -eq 0 ]; then
+            echo "::error::No .dmg file found under target/universal-apple-darwin/release/bundle/dmg/"
+            exit 1
+          fi
+
+          EXISTING_ASSETS="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
+          for dmg in "${DMG_FILES[@]}"; do
+            name="$(basename "$dmg")"
+            if echo "$EXISTING_ASSETS" | grep -Fxq "$name"; then
+              echo "Verified .dmg already attached to ${TAG}: ${name}"
+            else
+              echo "Uploading missing .dmg to ${TAG}: ${name}"
+              gh release upload "$TAG" "$dmg" --repo "$REPO" --clobber
+            fi
+          done
+
+          echo "Final assets on ${TAG}:"
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name'

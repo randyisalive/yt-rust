@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -81,6 +82,7 @@ impl ProxyMetrics {
 struct ProxyInner {
     http: Client,
     tokens: Arc<Mutex<HashMap<String, RegisteredStream>>>,
+    video_cache_dir: Arc<Mutex<Option<PathBuf>>>,
     chunk_cache: Cache<ChunkKey, CachedChunk>,
     blocked_chunks: Cache<ChunkKey, u16>,
     in_flight: Arc<Mutex<HashSet<ChunkKey>>>,
@@ -206,6 +208,7 @@ impl StreamProxy {
         let inner = ProxyInner {
             http,
             tokens: Arc::new(Mutex::new(HashMap::new())),
+            video_cache_dir: Arc::new(Mutex::new(None)),
             chunk_cache,
             blocked_chunks,
             in_flight: Arc::new(Mutex::new(HashSet::new())),
@@ -251,6 +254,12 @@ impl StreamProxy {
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    pub fn set_video_cache_dir(&self, dir: PathBuf) {
+        if let Ok(mut guard) = self.inner.video_cache_dir.lock() {
+            *guard = Some(dir);
+        }
     }
 
     pub fn stats(&self) -> ProxyStats {
@@ -481,6 +490,50 @@ async fn handle_connection(mut socket: TcpStream, state: ProxyInner) -> std::io:
                 }
             }
             let _ = socket.flush().await;
+            if wants_close {
+                break;
+            }
+            continue;
+        }
+
+        // Serve locally cached offline videos with HTTP Range (`206 Partial Content`) support.
+        if let Some(rest) = path.strip_prefix("/cached-video/") {
+            let video_id = rest.split('?').next().unwrap_or(rest);
+            if !is_valid_video_id(video_id) {
+                let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 16\r\nConnection: close\r\n\r\nInvalid video ID";
+                socket.write_all(resp.as_bytes()).await?;
+                break;
+            }
+            let dir = state
+                .video_cache_dir
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            let Some(cache_dir) = dir else {
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 18\r\nConnection: {conn_hdr}\r\n\r\nCache unavailable."
+                );
+                socket.write_all(resp.as_bytes()).await?;
+                if wants_close {
+                    break;
+                }
+                continue;
+            };
+            let file_path = cache_dir.join(format!("{video_id}.mp4"));
+            let served = serve_cached_mp4(
+                &mut socket,
+                file_path,
+                method,
+                raw_range.as_deref(),
+                conn_hdr,
+            )
+            .await?;
+            if let Some(ref bw) = state.bandwidth {
+                if served > 0 {
+                    bw.record_request();
+                    bw.record_egress(served, BandwidthCategory::Media);
+                }
+            }
             if wants_close {
                 break;
             }
@@ -1074,6 +1127,109 @@ fn spawn_lookahead_prefetch(
             let _ = fetch_or_get_chunk(&bg_state, &next_key, &bg_stream, true).await;
         });
     }
+}
+
+/// Streams a locally cached `.mp4` file over the localhost keep-alive TCP socket with full
+/// HTTP `Range` (`206 Partial Content`) support and constant 64 KiB memory usage.
+async fn serve_cached_mp4(
+    socket: &mut TcpStream,
+    file_path: PathBuf,
+    method: &str,
+    range_hdr: Option<&str>,
+    conn_hdr: &str,
+) -> std::io::Result<u64> {
+    let meta_path = file_path.clone();
+    let total_len = match tokio::task::spawn_blocking(move || std::fs::metadata(&meta_path).ok().map(|m| m.len())).await {
+        Ok(Some(len)) if len > 0 => len,
+        _ => {
+            let resp = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 16\r\nConnection: {conn_hdr}\r\n\r\nVideo not cached"
+            );
+            socket.write_all(resp.as_bytes()).await?;
+            let _ = socket.flush().await;
+            return Ok(0);
+        }
+    };
+
+    let (status_line, start, end, extra_range_hdr) = if let Some(raw_range) = range_hdr {
+        match parse_range_header(raw_range) {
+            Some((req_start, opt_end)) => {
+                if req_start >= total_len {
+                    let resp = format!(
+                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\nContent-Length: 0\r\nConnection: {conn_hdr}\r\n\r\n"
+                    );
+                    socket.write_all(resp.as_bytes()).await?;
+                    let _ = socket.flush().await;
+                    return Ok(0);
+                }
+                let end = opt_end.unwrap_or(total_len - 1).min(total_len - 1);
+                let end = end.max(req_start);
+                (
+                    "HTTP/1.1 206 Partial Content",
+                    req_start,
+                    end,
+                    format!("Content-Range: bytes {req_start}-{end}/{total_len}\r\n"),
+                )
+            }
+            None => (
+                "HTTP/1.1 200 OK",
+                0,
+                total_len - 1,
+                String::new(),
+            ),
+        }
+    } else {
+        ("HTTP/1.1 200 OK", 0, total_len - 1, String::new())
+    };
+
+    let content_len = end - start + 1;
+    let header = format!(
+        "{status_line}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\n{extra_range_hdr}Content-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: public, max-age=3600\r\nConnection: {conn_hdr}\r\n\r\n"
+    );
+    socket.write_all(header.as_bytes()).await?;
+    if method == "HEAD" {
+        let _ = socket.flush().await;
+        return Ok(0);
+    }
+
+    let open_path = file_path;
+    let mut file_opt = tokio::task::spawn_blocking(move || -> std::io::Result<std::fs::File> {
+        use std::io::{Seek, SeekFrom};
+        let mut f = std::fs::File::open(open_path)?;
+        f.seek(SeekFrom::Start(start))?;
+        Ok(f)
+    })
+    .await
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))??;
+
+    let mut remaining = content_len;
+    let mut sent = 0u64;
+    const BUF_SIZE: usize = 64 * 1024;
+    while remaining > 0 {
+        let to_read = remaining.min(BUF_SIZE as u64) as usize;
+        let read_res = tokio::task::spawn_blocking(move || -> std::io::Result<(std::fs::File, Vec<u8>)> {
+            use std::io::Read;
+            let mut buf = vec![0u8; to_read];
+            let n = file_opt.read(&mut buf)?;
+            buf.truncate(n);
+            Ok((file_opt, buf))
+        })
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))??;
+        file_opt = read_res.0;
+        let chunk = read_res.1;
+        if chunk.is_empty() {
+            break;
+        }
+        if let Err(err) = socket.write_all(&chunk).await {
+            return Err(err);
+        }
+        let n = chunk.len() as u64;
+        remaining = remaining.saturating_sub(n);
+        sent = sent.saturating_add(n);
+    }
+    let _ = socket.flush().await;
+    Ok(sent)
 }
 
 #[cfg(test)]

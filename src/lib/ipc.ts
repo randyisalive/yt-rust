@@ -2,15 +2,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import changelogRaw from "../../CHANGELOG.md?raw";
 import type {
+  AccessLockStatus,
   AiCheckResult,
   AppInfo,
   AuthState,
   BandwidthStats,
   CacheStats,
+  CachedVideoEntry,
   Channel,
   ChannelPageResponse,
   CodeStats,
   CommentItem,
+  DataImportSummary,
   DbHealth,
   FeedResponse,
   FlaggedAiChannel,
@@ -22,6 +25,10 @@ import type {
   ProxyStats,
   ResourceSnapshot,
   RoadmapMilestone,
+  RouterTestResult,
+  SmartCacheConfig,
+  SmartCacheStatus,
+  SmartDownloadRunResult,
   ThumbnailCacheStats,
   UpdateCheckResult,
   UpdateProgress,
@@ -29,17 +36,28 @@ import type {
   UserStats,
   VideoSummary,
   WatchProgress,
+  YoutubeDataExport,
 } from "../types/app";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+function handleLockedResponse(status: number, errBody: { locked?: boolean; error?: string }): void {
+  if (status === 401 && (errBody?.locked || errBody?.error === "LOCKED") && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("yt-rust:locked"));
+  }
+}
+
 // REST helpers for self-hosted Docker / `yt-server` web deployment mode.
 async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: { Accept: "application/json" } });
+  const res = await fetch(path, {
+    headers: { Accept: "application/json" },
+    credentials: "same-origin",
+  });
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
+    handleLockedResponse(res.status, errBody);
     throw new Error(errBody?.error || `HTTP ${res.status}`);
   }
   return res.json() as Promise<T>;
@@ -49,19 +67,26 @@ async function apiPost<T>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
+    credentials: "same-origin",
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
+    handleLockedResponse(res.status, errBody);
     throw new Error(errBody?.error || `HTTP ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
 
 async function apiDelete<T>(path: string): Promise<T> {
-  const res = await fetch(path, { method: "DELETE", headers: { Accept: "application/json" } });
+  const res = await fetch(path, {
+    method: "DELETE",
+    headers: { Accept: "application/json" },
+    credentials: "same-origin",
+  });
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
+    handleLockedResponse(res.status, errBody);
     throw new Error(errBody?.error || `HTTP ${res.status}`);
   }
   return res.json() as Promise<T>;
@@ -678,9 +703,20 @@ export async function getWantToWatchIds(): Promise<string[]> {
   if (isTauriRuntime()) return invoke<string[]>("get_want_to_watch_ids").catch(() => []);
   return apiGet<string[]>("/api/want_to_watch/ids").catch(() => []);
 }
-export async function getVideoRecommendations(videoId: string): Promise<VideoSummary[]> {
-  if (isTauriRuntime()) return invoke<VideoSummary[]>("get_video_recommendations", { videoId }).catch(() => []);
-  return apiGet<VideoSummary[]>(`/api/recommendations/${encodeURIComponent(videoId)}`).catch(() => []);
+export async function getVideoRecommendations(
+  videoId: string,
+  continuation?: string | null,
+): Promise<FeedResponse> {
+  if (isTauriRuntime()) {
+    return invoke<FeedResponse>("get_video_recommendations", {
+      videoId,
+      continuation: continuation ?? null,
+    }).catch(() => PREVIEW_FEED_RESPONSE);
+  }
+  const qs = continuation ? `?continuation=${encodeURIComponent(continuation)}` : "";
+  return apiGet<FeedResponse>(`/api/recommendations/${encodeURIComponent(videoId)}${qs}`).catch(
+    () => PREVIEW_FEED_RESPONSE,
+  );
 }
 export async function addMutedTopic(
   topic: string,
@@ -701,6 +737,146 @@ export async function removeMutedTopic(topic: string): Promise<MutedTopic[]> {
 export async function listMutedTopics(): Promise<MutedTopic[]> {
   if (isTauriRuntime()) return invoke<MutedTopic[]>("list_muted_topics").catch(() => []);
   return apiGet<MutedTopic[]>("/api/muted_topics").catch(() => []);
+}
+
+// Smart Video Cache (AI 9router)
+export async function getSmartCacheStatus(): Promise<SmartCacheStatus | null> {
+  if (isTauriRuntime()) return invoke<SmartCacheStatus>("get_smart_cache_status").catch(() => null);
+  return apiGet<SmartCacheStatus>("/api/smart_cache/status").catch(() => null);
+}
+export async function saveSmartCacheConfig(config: SmartCacheConfig): Promise<SmartCacheConfig> {
+  if (isTauriRuntime()) return invoke<SmartCacheConfig>("save_smart_cache_config", { config });
+  return apiPost<SmartCacheConfig>("/api/smart_cache/config", config);
+}
+export async function test9RouterConnection(config?: SmartCacheConfig): Promise<RouterTestResult> {
+  if (isTauriRuntime()) {
+    return invoke<RouterTestResult>("test_9router_connection", { config: config ?? null });
+  }
+  return apiPost<RouterTestResult>("/api/smart_cache/test_router", config);
+}
+export async function runSmartDownload(): Promise<SmartDownloadRunResult> {
+  const language =
+    typeof navigator !== "undefined" && navigator.language ? navigator.language : null;
+  if (isTauriRuntime()) {
+    return invoke<SmartDownloadRunResult>("run_smart_download", { language });
+  }
+  return apiPost<SmartDownloadRunResult>("/api/smart_cache/run", { language });
+}
+export async function cacheVideoNow(video: VideoSummary): Promise<CachedVideoEntry> {
+  if (isTauriRuntime()) return invoke<CachedVideoEntry>("cache_video_now", { video });
+  return apiPost<CachedVideoEntry>("/api/smart_cache/download", { video });
+}
+export async function deleteCachedVideo(videoId: string): Promise<SmartCacheStatus> {
+  if (isTauriRuntime()) return invoke<SmartCacheStatus>("delete_cached_video", { videoId });
+  return apiDelete<SmartCacheStatus>(`/api/smart_cache/${encodeURIComponent(videoId)}`);
+}
+export async function clearSmartVideoCache(): Promise<SmartCacheStatus> {
+  if (isTauriRuntime()) return invoke<SmartCacheStatus>("clear_smart_video_cache");
+  return apiPost<SmartCacheStatus>("/api/smart_cache/clear");
+}
+export async function getCachedVideoUrl(videoId: string): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>("get_cached_video_url", { videoId }).catch(() => null);
+  }
+  return `/api/smart_cache/stream/${encodeURIComponent(videoId)}`;
+}
+
+// Access Lock (PIN / Password)
+export async function getAccessLockStatus(): Promise<AccessLockStatus> {
+  if (isTauriRuntime()) {
+    return invoke<AccessLockStatus>("get_access_lock_status").catch(() => ({
+      enabled: false,
+      unlocked: true,
+      mode: "pin",
+      autoLockMinutes: 0,
+      envManaged: false,
+    }));
+  }
+  return apiGet<AccessLockStatus>("/api/lock/status").catch(() => ({
+    enabled: false,
+    unlocked: true,
+    mode: "pin",
+    autoLockMinutes: 0,
+    envManaged: false,
+  }));
+}
+export async function unlockAccessLock(secret: string): Promise<AccessLockStatus> {
+  if (isTauriRuntime()) return invoke<AccessLockStatus>("unlock_access_lock", { secret });
+  return apiPost<AccessLockStatus>("/api/lock/unlock", { secret });
+}
+export async function lockAccessNow(): Promise<AccessLockStatus> {
+  if (isTauriRuntime()) return invoke<AccessLockStatus>("lock_access_now");
+  return apiPost<AccessLockStatus>("/api/lock/lock");
+}
+export async function configureAccessLock(params: {
+  currentSecret?: string | null;
+  newSecret: string;
+  mode: "pin" | "password";
+  autoLockMinutes: number;
+}): Promise<AccessLockStatus> {
+  if (isTauriRuntime()) {
+    return invoke<AccessLockStatus>("configure_access_lock", {
+      currentSecret: params.currentSecret ?? null,
+      newSecret: params.newSecret,
+      mode: params.mode,
+      autoLockMinutes: params.autoLockMinutes,
+    });
+  }
+  return apiPost<AccessLockStatus>("/api/lock/configure", {
+    currentSecret: params.currentSecret ?? null,
+    newSecret: params.newSecret,
+    mode: params.mode,
+    autoLockMinutes: params.autoLockMinutes,
+  });
+}
+export async function disableAccessLock(currentSecret?: string | null): Promise<AccessLockStatus> {
+  if (isTauriRuntime()) {
+    return invoke<AccessLockStatus>("disable_access_lock", {
+      currentSecret: currentSecret ?? null,
+    });
+  }
+  return apiPost<AccessLockStatus>("/api/lock/disable", {
+    currentSecret: currentSecret ?? null,
+  });
+}
+
+// Import / Export YouTube Data
+export async function exportYoutubeData(
+  preferences?: Record<string, unknown> | null,
+): Promise<YoutubeDataExport> {
+  if (isTauriRuntime()) {
+    return invoke<YoutubeDataExport>("export_youtube_data", {
+      preferences: preferences ?? null,
+    });
+  }
+  return apiPost<YoutubeDataExport>("/api/data/export", {
+    preferences: preferences ?? null,
+  });
+}
+
+export async function exportSubscriptionsCsv(): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("export_subscriptions_csv");
+  }
+  const res = await fetch("/api/data/export_subscriptions_csv", {
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    handleLockedResponse(res.status, errBody);
+    throw new Error(errBody?.error || `HTTP ${res.status}`);
+  }
+  return res.text();
+}
+
+export async function importYoutubeData(
+  content: string,
+  mode: "merge" | "replace" = "merge",
+): Promise<DataImportSummary> {
+  if (isTauriRuntime()) {
+    return invoke<DataImportSummary>("import_youtube_data", { content, mode });
+  }
+  return apiPost<DataImportSummary>("/api/data/import", { content, mode });
 }
 
 export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
@@ -724,6 +900,10 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.8.10", title: "Mini-Player Scale, Search History & Resource Log", focus: "Half-scale Mini-Player YouTube controls, search history + recommendation autocomplete, React.memo low-resource optimization & resources.log", status: "done" },
   { version: "v0.8.11", title: "Root Logs & Remove Rust Proxy Player", focus: "Write yt-rust.log & resources.log to <repo-root>/logs/, remove dual-element Rust Proxy player UI for a leaner single player", status: "done" },
   { version: "v0.8.12", title: "Card Menu UX, Multi-Account, Bandwidth & Docker", focus: "Labeled ⋮ action menus, switchable 2+ accounts, Stats for nerds (off by default), expand auto-scroll, bandwidth monitoring & Docker Compose server", status: "done" },
+  { version: "v0.8.13", title: "Signed macOS Auto-Update Pipeline", focus: "Ed25519-signed GitHub Releases updater, Error 150 localhost fix, Docker build/log hardening & mobile player UX", status: "done" },
+  { version: "v0.8.14", title: "Native macOS PiP & Updater Checker", focus: "Always-on-top Picture-in-Picture window (⌘⇧P) & live GitHub auto-updater status diagnostics", status: "done" },
+  { version: "v0.8.15", title: "Automated Cloud Releases on main", focus: "GitHub Actions check-release guard, npm run bump & auto-publish on main version bumps", status: "done" },
+  { version: "v0.8.16", title: "Smart Downloads (9router), Lock & Settings UX", focus: "AI 9router video caching, dedicated Smart Downloads page, PIN/Password lock, tabbed Settings, uploaded time & infinite recs scroll", status: "in_progress" },
   { version: "v0.9.0", title: "Updater & Beta Hardening", focus: "Auto-updater polish, release QA & InnerTube resilience", status: "planned" },
   { version: "v1.0.0", title: "Stable Production Release", focus: "Signed cross-platform builds & final v1.0.0 release", status: "planned" },
 ];

@@ -18,6 +18,10 @@ use crate::player::models::{
 /// Enhanced bitrate YouTube Premium `itag` values (e.g. 1080p Premium VP9 / AVC / AV1).
 const PREMIUM_ITAGS: &[u32] = &[616, 356, 721];
 
+const ANDROID_VR_CLIENT_VERSION: &str = "1.60.19";
+const ANDROID_VR_USER_AGENT: &str =
+    "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+
 const ANDROID_CLIENT_VERSION: &str = "20.10.38";
 const ANDROID_USER_AGENT: &str =
     "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
@@ -28,30 +32,44 @@ const IOS_USER_AGENT: &str =
 
 #[derive(Clone, Copy)]
 enum PlayerClientProfile {
-    Android,
+    AndroidVr,
     Ios,
+    Android,
     Web,
 }
 
 impl PlayerClientProfile {
     fn name(&self) -> &'static str {
         match self {
-            PlayerClientProfile::Android => "ANDROID",
+            PlayerClientProfile::AndroidVr => "ANDROID_VR",
             PlayerClientProfile::Ios => "IOS",
+            PlayerClientProfile::Android => "ANDROID",
             PlayerClientProfile::Web => "WEB",
         }
     }
 
     fn user_agent(&self) -> &'static str {
         match self {
-            PlayerClientProfile::Android => ANDROID_USER_AGENT,
+            PlayerClientProfile::AndroidVr => ANDROID_VR_USER_AGENT,
             PlayerClientProfile::Ios => IOS_USER_AGENT,
+            PlayerClientProfile::Android => ANDROID_USER_AGENT,
             PlayerClientProfile::Web => DEFAULT_USER_AGENT,
         }
     }
 
     fn client_context(&self) -> Value {
         match self {
+            PlayerClientProfile::AndroidVr => json!({
+                "clientName": "ANDROID_VR",
+                "clientVersion": ANDROID_VR_CLIENT_VERSION,
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "androidSdkVersion": 32,
+                "osName": "Android",
+                "osVersion": "12L",
+                "hl": "en",
+                "gl": "US"
+            }),
             PlayerClientProfile::Android => json!({
                 "clientName": "ANDROID",
                 "clientVersion": ANDROID_CLIENT_VERSION,
@@ -82,8 +100,8 @@ impl PlayerClientProfile {
 }
 
 /// Multi-client `/youtubei/v1/player` resolver.
-/// Uses `ANDROID` -> `IOS` -> authenticated `WEB` fallback so direct `HTTP 206` playable URLs
-/// up to 4K + AAC `140` audio always work reliably without `signatureCipher` / SABR blocks.
+/// Uses `ANDROID_VR` -> `IOS` -> `ANDROID` -> authenticated `WEB` fallback so direct `HTTP 206`
+/// playable URLs and HLS manifests work reliably without `signatureCipher` / SABR / PO-Token blocks.
 #[derive(Clone)]
 pub struct PlayerResolver {
     http: Client,
@@ -118,8 +136,9 @@ impl PlayerResolver {
         video_id: &str,
     ) -> Result<PlaybackStreamSet> {
         let profiles = [
-            PlayerClientProfile::Android,
+            PlayerClientProfile::AndroidVr,
             PlayerClientProfile::Ios,
+            PlayerClientProfile::Android,
             PlayerClientProfile::Web,
         ];
 
@@ -128,8 +147,9 @@ impl PlayerResolver {
         for profile in profiles {
             match self.resolve_with_profile(profile, session, video_id).await {
                 Ok(set) => {
-                    let has_playable =
-                        !set.video_formats.is_empty() || !set.progressive_formats.is_empty();
+                    let has_playable = !set.video_formats.is_empty()
+                        || !set.progressive_formats.is_empty()
+                        || set.hls_manifest_url.is_some();
                     if has_playable {
                         info!(
                             video_id = %video_id,
@@ -137,6 +157,7 @@ impl PlayerResolver {
                             progressive = set.progressive_formats.len(),
                             adaptive_video = set.video_formats.len(),
                             adaptive_audio = set.audio_formats.len(),
+                            hls = set.hls_manifest_url.is_some(),
                             premium = set.has_premium_quality,
                             "Resolved playable streams"
                         );
@@ -163,6 +184,43 @@ impl PlayerResolver {
         Err(last_err.unwrap_or_else(|| {
             CoreError::Internal("No playable stream URLs returned by YouTube".to_string())
         }))
+    }
+
+    /// Resolves playable stream sets across every supported InnerTube client profile
+    /// (`ANDROID_VR`, `IOS`, `ANDROID`, `WEB`) so downloaders can fail over when one
+    /// client's URLs return HTTP 403 due to PO-Token / GVS attestation.
+    pub async fn resolve_all(
+        &self,
+        session: Option<&GoogleSession>,
+        video_id: &str,
+    ) -> Vec<(&'static str, PlaybackStreamSet)> {
+        let profiles = [
+            PlayerClientProfile::AndroidVr,
+            PlayerClientProfile::Ios,
+            PlayerClientProfile::Android,
+            PlayerClientProfile::Web,
+        ];
+        let mut results = Vec::new();
+        for profile in profiles {
+            if let Ok(set) = self.resolve_with_profile(profile, session, video_id).await {
+                if !set.video_formats.is_empty()
+                    || !set.progressive_formats.is_empty()
+                    || set.hls_manifest_url.is_some()
+                {
+                    info!(
+                        video_id = %video_id,
+                        client = profile.name(),
+                        progressive = set.progressive_formats.len(),
+                        adaptive_video = set.video_formats.len(),
+                        adaptive_audio = set.audio_formats.len(),
+                        hls = set.hls_manifest_url.is_some(),
+                        "Resolved candidate profile for download"
+                    );
+                    results.push((profile.name(), set));
+                }
+            }
+        }
+        results
     }
 
     async fn resolve_with_profile(

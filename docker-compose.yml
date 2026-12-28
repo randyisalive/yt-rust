@@ -13,6 +13,11 @@ services:
       YT_DATA_DIR: "/data"
       YT_LOG_DIR: "/app/logs"
       YT_STATIC_DIR: "/app/dist"
+      YT_ACCESS_PIN: "${YT_ACCESS_PIN:-}"
+      YT_ACCESS_PASSWORD: "${YT_ACCESS_PASSWORD:-}"
+      YT_9ROUTER_URL: "${YT_9ROUTER_URL:-}"
+      YT_9ROUTER_API_KEY: "${YT_9ROUTER_API_KEY:-}"
+      YT_9ROUTER_MODEL: "${YT_9ROUTER_MODEL:-}"
       RUST_LOG: "${RUST_LOG:-yt_server=info,yt_core=info,warn}"
     volumes:
       - yt_rust_data:/data

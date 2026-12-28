@@ -3,8 +3,11 @@ import {
   Ban,
   Bookmark,
   Check,
+  Clock,
+  Download,
   Eye,
   EyeOff,
+  HardDrive,
   MoreVertical,
   Radio,
   ShieldAlert,
@@ -28,6 +31,10 @@ interface VideoCardProps {
   onMuteTopic?: (video: VideoSummary) => void;
   isWantToWatch?: boolean;
   onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
+  isCached?: boolean;
+  isDownloading?: boolean;
+  onCacheVideo?: (video: VideoSummary) => void;
+  onDeleteCachedVideo?: (videoId: string) => void;
   onRemove?: (video: VideoSummary) => void;
   hoverPreviewEnabled?: boolean;
   layout?: "grid" | "list";
@@ -42,6 +49,10 @@ export const VideoCard = memo(function VideoCard({
   onMuteTopic,
   isWantToWatch = false,
   onToggleWantToWatch,
+  isCached = false,
+  isDownloading = false,
+  onCacheVideo,
+  onDeleteCachedVideo,
   onRemove,
   hoverPreviewEnabled = true,
   layout = "grid",
@@ -55,10 +66,15 @@ export const VideoCard = memo(function VideoCard({
   const [previewReady, setPreviewReady] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const metaParts = [video.viewCountText, video.publishedText].filter(Boolean);
   const isWatched = video.percentWatched >= 85;
   const hasActions = Boolean(
-    onToggleWantToWatch || onMuteTopic || onToggleWatched || onReportAi || onRemove,
+    onToggleWantToWatch ||
+      onCacheVideo ||
+      onDeleteCachedVideo ||
+      onMuteTopic ||
+      onToggleWatched ||
+      onReportAi ||
+      onRemove,
   );
 
   // Global single-slot coordinator: only one preview ever plays at once,
@@ -212,6 +228,16 @@ export const VideoCard = memo(function VideoCard({
           </span>
         )}
 
+        {(isCached || isDownloading) && !previewReady && (
+          <span
+            className={`video-cached-badge ${isDownloading ? "video-cached-badge-loading" : ""}`}
+            title={isDownloading ? "Caching video for offline playback" : "Cached locally for offline playback"}
+          >
+            <HardDrive size={10} />
+            {isDownloading ? "Caching…" : "Cached"}
+          </span>
+        )}
+
         {video.isAiGenerated && !previewReady && (
           <span
             className="video-ai-badge"
@@ -280,7 +306,25 @@ export const VideoCard = memo(function VideoCard({
               {video.channelTitle}
             </button>
           )}
-          {metaParts.length > 0 && <div className="video-meta">{metaParts.join(" • ")}</div>}
+          {(video.viewCountText || video.publishedText) && (
+            <div className="video-meta">
+              {video.viewCountText && <span className="video-views">{video.viewCountText}</span>}
+              {video.viewCountText && video.publishedText && (
+                <span className="video-meta-sep" aria-hidden="true">
+                  •
+                </span>
+              )}
+              {video.publishedText && (
+                <span
+                  className="video-uploaded-time"
+                  title={`Uploaded ${video.publishedText}`}
+                >
+                  <Clock size={11} aria-hidden="true" />
+                  <span>{video.publishedText}</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {hasActions && (
@@ -321,6 +365,40 @@ export const VideoCard = memo(function VideoCard({
                       {isWantToWatch ? "Remove from Want to Watch" : "Save to Want to Watch"}
                     </span>
                   </button>
+                )}
+
+                {isCached && onDeleteCachedVideo ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="video-action-item text-green"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onDeleteCachedVideo(video.id);
+                    }}
+                  >
+                    <HardDrive size={14} />
+                    <span>Remove from Local Cache</span>
+                  </button>
+                ) : (
+                  onCacheVideo &&
+                  !video.isLive && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="video-action-item"
+                      disabled={isDownloading}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onCacheVideo(video);
+                      }}
+                    >
+                      <Download size={14} />
+                      <span>
+                        {isDownloading ? "Downloading to cache…" : "Download to Local Cache"}
+                      </span>
+                    </button>
+                  )
                 )}
 
                 {onToggleWatched && (

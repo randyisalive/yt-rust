@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   BarChart3,
+  Download,
   FileText,
   History,
   Home,
@@ -93,6 +94,7 @@ export function CommandPalette({
             { id: "subscriptions" as NavSection, label: "Subscriptions", icon: TvMinimalPlay, devOnly: false },
             { id: "history" as NavSection, label: "Watch History", icon: History, devOnly: false },
             { id: "library" as NavSection, label: "Library & Playlists", icon: Library, devOnly: false },
+            { id: "downloads" as NavSection, label: "Smart Downloads", icon: Download, devOnly: false },
             { id: "user_stats" as NavSection, label: "User Stats", icon: BarChart3, devOnly: false },
             { id: "settings" as NavSection, label: "Settings", icon: Settings, devOnly: false },
             { id: "changelog" as NavSection, label: "Changelog", icon: FileText, devOnly: true },

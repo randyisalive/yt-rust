@@ -351,6 +351,124 @@ export interface MutedTopic {
   createdAt: number;
 }
 
+export interface SmartCacheConfig {
+  enabled: boolean;
+  routerBaseUrl: string;
+  routerApiKey: string;
+  routerModel: string;
+  customPrompt: string;
+  maxCachedVideos: number;
+  maxStorageMb: number;
+  maxQuality: "360p" | "720p" | "1080p" | string;
+  maxDurationMinutes: number;
+  sourceFeed: "home" | "subscriptions" | "want_to_watch" | "all" | string;
+  autoDownloadOnLaunch: boolean;
+  autoIntervalHours: number;
+  autoEvictWatched: boolean;
+}
+
+export interface CachedVideoEntry {
+  videoId: string;
+  title: string;
+  channelId: string | null;
+  channelTitle: string | null;
+  thumbnailUrl: string | null;
+  durationSeconds: number | null;
+  durationText: string | null;
+  viewCountText: string | null;
+  publishedText: string | null;
+  filePath: string;
+  mimeType: string;
+  qualityLabel: string | null;
+  fileSizeBytes: number;
+  status: "queued" | "downloading" | "ready" | "failed" | string;
+  progressPercent: number;
+  aiSelected: boolean;
+  aiReason: string | null;
+  errorMessage: string | null;
+  createdAt: number;
+  completedAt: number | null;
+  lastAccessedAt: number;
+}
+
+export interface SmartCacheStatus {
+  config: SmartCacheConfig;
+  ffmpegAvailable: boolean;
+  ytDlpAvailable?: boolean;
+  cacheDir: string;
+  totalFiles: number;
+  readyCount: number;
+  downloadingCount: number;
+  totalBytes: number;
+  maxBytes: number;
+  items: CachedVideoEntry[];
+}
+
+export interface RouterTestResult {
+  ok: boolean;
+  latencyMs: number;
+  endpoint: string;
+  modelCount: number;
+  sampleModels: string[];
+  message: string;
+}
+
+export interface AiSelectionItem {
+  videoId: string;
+  reason: string;
+}
+
+export interface SmartDownloadRunResult {
+  selectedCount: number;
+  queuedVideoIds: string[];
+  selections: AiSelectionItem[];
+  message: string;
+}
+
+export interface AccessLockStatus {
+  enabled: boolean;
+  unlocked: boolean;
+  mode: "pin" | "password" | string;
+  autoLockMinutes: number;
+  envManaged: boolean;
+}
+
+export interface YoutubeDataExport {
+  app: string;
+  formatVersion: number;
+  exportedAt: string;
+  accountId: string;
+  subscriptions: Channel[];
+  watchHistory: WatchProgress[];
+  wantToWatch: VideoSummary[];
+  ratings: Array<{ videoId: string; rating: string; updatedAt: number }>;
+  videos: VideoSummary[];
+  mutedTopics: MutedTopic[];
+  flaggedAiChannels: FlaggedAiChannel[];
+  aiOverrides: Array<{
+    videoId: string;
+    isAiGenerated: boolean;
+    aiScore: number;
+    aiReasons: string | null;
+    userAiReport: number;
+  }>;
+  preferences?: Record<string, unknown> | null;
+}
+
+export interface DataImportSummary {
+  detectedFormat: string;
+  mode: "merge" | "replace" | string;
+  subscriptionsImported: number;
+  watchHistoryImported: number;
+  wantToWatchImported: number;
+  ratingsImported: number;
+  mutedTopicsImported: number;
+  flaggedAiChannelsImported: number;
+  aiOverridesImported: number;
+  preferences?: Record<string, unknown> | null;
+  message: string;
+}
+
 export interface AiCheckResult {
   videoId: string;
   isAiGenerated: boolean;
@@ -437,6 +555,7 @@ export type NavSection =
   | "subscriptions"
   | "history"
   | "library"
+  | "downloads"
   | "search"
   | "channel"
   | "player"

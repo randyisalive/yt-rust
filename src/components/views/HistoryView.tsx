@@ -12,6 +12,10 @@ interface HistoryViewProps {
   onRemoveItem: (video: VideoSummary) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
   onMuteTopic: (video: VideoSummary) => void;
+  cachedVideoIds?: Set<string>;
+  downloadingVideoIds?: Set<string>;
+  onCacheVideo?: (video: VideoSummary) => void;
+  onDeleteCachedVideo?: (videoId: string) => void;
   hoverPreviewEnabled: boolean;
 }
 
@@ -24,6 +28,10 @@ export function HistoryView({
   onRemoveItem,
   onReportAi,
   onMuteTopic,
+  cachedVideoIds,
+  downloadingVideoIds,
+  onCacheVideo,
+  onDeleteCachedVideo,
   hoverPreviewEnabled,
 }: HistoryViewProps) {
   const [search, setSearch] = useState("");
@@ -85,6 +93,10 @@ export function HistoryView({
                   onRemove={onRemoveItem}
                   onReportAi={onReportAi}
                   onMuteTopic={onMuteTopic}
+                  isCached={cachedVideoIds?.has(video.id)}
+                  isDownloading={downloadingVideoIds?.has(video.id)}
+                  onCacheVideo={onCacheVideo}
+                  onDeleteCachedVideo={onDeleteCachedVideo}
                   hoverPreviewEnabled={hoverPreviewEnabled}
                 />
               ))}

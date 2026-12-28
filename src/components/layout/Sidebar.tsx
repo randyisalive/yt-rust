@@ -4,6 +4,7 @@ import {
   BarChart3,
   ChevronDown,
   ChevronUp,
+  Download,
   FileText,
   History,
   Home,
@@ -45,6 +46,7 @@ export const USER_NAV_ITEMS: Array<{
   { id: "subscriptions", label: "Subscriptions", icon: TvMinimalPlay },
   { id: "history", label: "History", icon: History },
   { id: "library", label: "Library", icon: Library },
+  { id: "downloads", label: "Downloads", icon: Download },
   { id: "user_stats", label: "User Stats", icon: BarChart3 },
   { id: "settings", label: "Settings", icon: Settings, pinned: true },
 ];

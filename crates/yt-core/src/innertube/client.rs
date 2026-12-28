@@ -180,7 +180,11 @@ impl InnerTubeClient {
                 let Ok(_permit) = permit_sem.acquire_owned().await else {
                     return Vec::new();
                 };
-                client.fetch_recommendations(None, &seed).await.unwrap_or_default()
+                client
+                    .fetch_recommendations(None, &seed, None)
+                    .await
+                    .map(|p| p.videos)
+                    .unwrap_or_default()
             }));
         }
 

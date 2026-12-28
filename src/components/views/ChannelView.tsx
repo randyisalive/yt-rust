@@ -25,6 +25,10 @@ interface ChannelViewProps {
   onMuteTopic: (video: VideoSummary) => void;
   wantToWatchIds: Set<string>;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
+  cachedVideoIds?: Set<string>;
+  downloadingVideoIds?: Set<string>;
+  onCacheVideo?: (video: VideoSummary) => void;
+  onDeleteCachedVideo?: (videoId: string) => void;
   hoverPreviewEnabled: boolean;
 }
 
@@ -53,6 +57,10 @@ export function ChannelView({
   onMuteTopic,
   wantToWatchIds,
   onToggleWantToWatch,
+  cachedVideoIds,
+  downloadingVideoIds,
+  onCacheVideo,
+  onDeleteCachedVideo,
   hoverPreviewEnabled,
 }: ChannelViewProps) {
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
@@ -190,19 +198,36 @@ export function ChannelView({
       ) : (
         <>
           <div className="video-grid">
-            {filtered.map((video) => (
-              <VideoCard
-                key={video.id}
-                video={video}
-                onSelect={onSelectVideo}
-                onToggleWatched={onToggleWatched}
-                onReportAi={onReportAi}
-                onMuteTopic={onMuteTopic}
-                isWantToWatch={wantToWatchIds.has(video.id)}
-                onToggleWantToWatch={onToggleWantToWatch}
-                hoverPreviewEnabled={hoverPreviewEnabled}
-              />
-            ))}
+            {filtered.map((video) => {
+              const enrichedVideo = channel
+                ? {
+                    ...video,
+                    channelId: video.channelId ?? channel.id,
+                    channelAvatarUrl: video.channelAvatarUrl ?? channel.avatarUrl,
+                    channelTitle:
+                      !video.channelTitle || /\bviews?\b|\bwatching\b/i.test(video.channelTitle)
+                        ? channel.title
+                        : video.channelTitle,
+                  }
+                : video;
+              return (
+                <VideoCard
+                  key={video.id}
+                  video={enrichedVideo}
+                  onSelect={onSelectVideo}
+                  onToggleWatched={onToggleWatched}
+                  onReportAi={onReportAi}
+                  onMuteTopic={onMuteTopic}
+                  isWantToWatch={wantToWatchIds.has(video.id)}
+                  onToggleWantToWatch={onToggleWantToWatch}
+                  isCached={cachedVideoIds?.has(video.id)}
+                  isDownloading={downloadingVideoIds?.has(video.id)}
+                  onCacheVideo={onCacheVideo}
+                  onDeleteCachedVideo={onDeleteCachedVideo}
+                  hoverPreviewEnabled={hoverPreviewEnabled}
+                />
+              );
+            })}
           </div>
 
           <InfiniteScrollSentinel

@@ -33,6 +33,11 @@ const SECTION_DESCRIPTIONS: Record<NavSection, { title: string; subtitle: string
     subtitle: "Watch Later, Liked Videos, and custom playlists synced with your Google account.",
     eta: "Shipped in v0.7.0",
   },
+  downloads: {
+    title: "Smart Downloads",
+    subtitle: "AI 9router-selected offline video cache with storage limits and local Range playback.",
+    eta: "Unreleased (v0.8.16)",
+  },
   search: {
     title: "Search",
     subtitle: "Low-latency search and autocomplete powered by Rust.",

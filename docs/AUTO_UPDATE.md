@@ -44,7 +44,7 @@ Whenever you want to release a new version to both your VPS and your Mac app:
    ```
    (and rebuild/restart Docker if needed).
 4. **Wait for GitHub Actions to publish the macOS update:**
-   `.github/workflows/release.yml` automatically checks version sync, detects that `v0.8.15` has not been tagged or released yet, compiles a **Universal macOS binary** (`arm64` + `x86_64`), signs `.app.tar.gz` + `.sig`, builds `.dmg`, generates `latest.json`, and publishes the GitHub Release.
+   `.github/workflows/release.yml` automatically checks version sync, detects that `v0.8.15` has not been tagged or released yet, compiles a **Universal macOS binary** (`arm64` + `x86_64`), builds & verifies the `.dmg` installer (`--bundles app,dmg` + post-publish `gh release upload` check), signs `.app.tar.gz` + `.sig`, generates `latest.json`, and publishes the GitHub Release.
    Normal pushes to `main` that do **not** bump the version skip the macOS release build automatically.
 5. **Update the Mac app:**
    Open `/Applications/yt-rust.app` — it checks quietly ~8 seconds after launch, or click **macOS Menu Bar → `yt-rust` → Check for Updates…** (or **About yt-rust → Check for Updates**) → **Update & Restart**.

@@ -138,7 +138,84 @@ pub fn detect_ai_generated(node: &Value) -> bool {
         || raw.contains("created using ai")
 }
 
-/// Parses a `videoRenderer`, `gridVideoRenderer`, or `compactVideoRenderer` into `VideoSummary`.
+/// Returns true if `txt` looks like a YouTube relative upload/stream time string.
+pub fn is_relative_time_text(txt: &str) -> bool {
+    let lower = txt.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower.contains("ago")
+        || lower.starts_with("streamed ")
+        || lower.starts_with("premiered ")
+        || lower.starts_with("scheduled ")
+        || lower == "just now"
+        || lower == "today"
+        || lower == "yesterday"
+        || lower.starts_with("uploaded ")
+}
+
+/// Attempts to extract a relative upload time phrase (e.g. `"2 days ago"`,
+/// `"Streamed 3 hours ago"`) from a YouTube accessibility label when explicit
+/// `publishedTimeText` metadata is omitted.
+pub fn extract_published_from_accessibility(label: &str) -> Option<String> {
+    let lower = label.to_ascii_lowercase();
+    let units = [
+        "second", "seconds", "minute", "minutes", "hour", "hours", "day", "days",
+        "week", "weeks", "month", "months", "year", "years",
+    ];
+    let ago_pos = lower.find(" ago")?;
+    let before = label[..ago_pos].trim_end();
+    let tokens: Vec<&str> = before.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return None;
+    }
+    let unit = tokens[tokens.len() - 1].to_ascii_lowercase();
+    let num = tokens[tokens.len() - 2];
+    if !units.contains(&unit.as_str()) || !num.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // Preserve optional leading prefix like "Streamed" or "Premiered" right before the number.
+    let prefix = if tokens.len() >= 3 {
+        let p = tokens[tokens.len() - 3].to_ascii_lowercase();
+        if p == "streamed" || p == "premiered" {
+            Some(tokens[tokens.len() - 3])
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let phrase = match prefix {
+        Some(p) => format!("{p} {num} {} ago", tokens[tokens.len() - 1]),
+        None => format!("{num} {} ago", tokens[tokens.len() - 1]),
+    };
+    Some(phrase)
+}
+
+fn classify_meta_segment(
+    seg: &str,
+    view_count_text: &mut Option<String>,
+    published_text: &mut Option<String>,
+) {
+    let trimmed = seg.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("view") || lower.contains("watching") {
+        if view_count_text.is_none() {
+            *view_count_text = Some(trimmed.to_string());
+        }
+    } else if is_relative_time_text(trimmed) {
+        if published_text.is_none() {
+            *published_text = Some(trimmed.to_string());
+        }
+    } else if view_count_text.is_some() && published_text.is_none() {
+        *published_text = Some(trimmed.to_string());
+    }
+}
+
+/// Parses a `videoRenderer`, `gridVideoRenderer`, `compactVideoRenderer`, or `playlistVideoRenderer` into `VideoSummary`.
 pub fn parse_video_renderer(renderer: &Value) -> Option<VideoSummary> {
     let video_id = renderer.get("videoId")?.as_str()?.to_string();
     let title = extract_text(renderer.get("title"))?;
@@ -171,9 +248,31 @@ pub fn parse_video_renderer(renderer: &Value) -> Option<VideoSummary> {
     let duration_text = extract_text(renderer.get("lengthText"));
     let duration_seconds = duration_text.as_deref().and_then(parse_duration_seconds);
 
-    let view_count_text = extract_text(renderer.get("shortViewCountText"))
+    let mut view_count_text = extract_text(renderer.get("shortViewCountText"))
         .or_else(|| extract_text(renderer.get("viewCountText")));
-    let published_text = extract_text(renderer.get("publishedTimeText"));
+    let mut published_text = extract_text(renderer.get("publishedTimeText"));
+
+    // playlistVideoRenderer exposes views and uploaded time inside `videoInfo.runs`.
+    if view_count_text.is_none() || published_text.is_none() {
+        if let Some(runs) = renderer.pointer("/videoInfo/runs").and_then(|v| v.as_array()) {
+            for run in runs {
+                if let Some(txt) = run.get("text").and_then(|v| v.as_str()) {
+                    for seg in txt.split(|c| c == '•' || c == '·') {
+                        classify_meta_segment(seg, &mut view_count_text, &mut published_text);
+                    }
+                }
+            }
+        }
+    }
+
+    if published_text.is_none() {
+        if let Some(label) = renderer
+            .pointer("/title/accessibility/accessibilityData/label")
+            .and_then(|v| v.as_str())
+        {
+            published_text = extract_published_from_accessibility(label);
+        }
+    }
 
     let is_live = is_live_video(renderer);
     let is_short = renderer
@@ -324,28 +423,66 @@ pub fn parse_lockup_view_model(vm: &Value) -> Option<VideoSummary> {
                 continue;
             };
             if idx == 0 && channel_title.is_none() {
-                if let Some(first) = parts.first() {
-                    channel_title = extract_text(first.get("text"));
-                    if channel_id.is_none() {
-                        channel_id = first
-                            .pointer("/text/commandRuns/0/onTap/innertubeCommand/browseEndpoint/browseId")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
+                let first_text = parts
+                    .first()
+                    .and_then(|first| extract_text(first.get("text")));
+                let first_is_meta = first_text
+                    .as_deref()
+                    .map(|txt| {
+                        let lower = txt.trim().to_ascii_lowercase();
+                        lower.contains("view")
+                            || lower.contains("watching")
+                            || is_relative_time_text(txt)
+                    })
+                    .unwrap_or(false);
+
+                if first_is_meta {
+                    // On channel pages, row 0 contains views/uploaded time rather than channel name.
+                    for part in parts {
+                        if let Some(txt) = extract_text(part.get("text")) {
+                            for seg in txt.split(|c| c == '•' || c == '·') {
+                                classify_meta_segment(seg, &mut view_count_text, &mut published_text);
+                            }
+                        }
+                    }
+                } else {
+                    if let Some(first) = parts.first() {
+                        channel_title = first_text;
+                        if channel_id.is_none() {
+                            channel_id = first
+                                .pointer("/text/commandRuns/0/onTap/innertubeCommand/browseEndpoint/browseId")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string());
+                        }
+                    }
+                    // YouTube frequently packs views and uploaded time onto row 0 alongside the channel name.
+                    for part in parts.iter().skip(1) {
+                        if let Some(txt) = extract_text(part.get("text")) {
+                            for seg in txt.split(|c| c == '•' || c == '·') {
+                                classify_meta_segment(seg, &mut view_count_text, &mut published_text);
+                            }
+                        }
                     }
                 }
             } else {
                 for part in parts {
                     if let Some(txt) = extract_text(part.get("text")) {
-                        if txt.contains("view") || txt.contains("watching") {
-                            if view_count_text.is_none() {
-                                view_count_text = Some(txt);
-                            }
-                        } else if published_text.is_none() {
-                            published_text = Some(txt);
+                        for seg in txt.split(|c| c == '•' || c == '·') {
+                            classify_meta_segment(seg, &mut view_count_text, &mut published_text);
                         }
                     }
                 }
             }
+        }
+    }
+
+    if published_text.is_none() {
+        let a11y = meta
+            .pointer("/title/accessibility/accessibilityData/label")
+            .or_else(|| vm.pointer("/rendererContext/accessibilityContext/label"))
+            .and_then(|v| v.as_str());
+        if let Some(label) = a11y {
+            published_text = extract_published_from_accessibility(label);
         }
     }
 
@@ -407,7 +544,12 @@ fn collect_videos_and_continuation(
 
     match node {
         Value::Object(map) => {
-            for key in ["videoRenderer", "gridVideoRenderer", "compactVideoRenderer"] {
+            for key in [
+                "videoRenderer",
+                "gridVideoRenderer",
+                "compactVideoRenderer",
+                "playlistVideoRenderer",
+            ] {
                 if let Some(renderer) = map.get(key) {
                     if let Some(video) = parse_video_renderer(renderer) {
                         if seen.insert(video.id.clone()) {
@@ -652,5 +794,106 @@ mod tests {
             "keywords": ["chemosynthesis"]
         });
         assert!(!detect_ai_generated(&normal));
+    }
+
+    #[test]
+    fn parses_lockup_single_row_channel_views_and_uploaded_time() {
+        let vm = json!({
+            "contentId": "abcDEF12345",
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {
+                "lockupMetadataViewModel": {
+                    "title": { "content": "Rust 2026 Highlights" },
+                    "metadata": {
+                        "contentMetadataViewModel": {
+                            "metadataRows": [
+                                {
+                                    "metadataParts": [
+                                        { "text": { "content": "Ferris Channel" } },
+                                        { "text": { "content": "12K views" } },
+                                        { "text": { "content": "3 hours ago" } }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let v = parse_lockup_view_model(&vm).expect("parsed video");
+        assert_eq!(v.channel_title.as_deref(), Some("Ferris Channel"));
+        assert_eq!(v.view_count_text.as_deref(), Some("12K views"));
+        assert_eq!(v.published_text.as_deref(), Some("3 hours ago"));
+    }
+
+    #[test]
+    fn parses_lockup_combined_views_and_uploaded_time_bullet() {
+        let vm = json!({
+            "contentId": "xyzXYZ98765",
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {
+                "lockupMetadataViewModel": {
+                    "title": { "content": "Combined Metadata" },
+                    "metadata": {
+                        "contentMetadataViewModel": {
+                            "metadataRows": [
+                                { "metadataParts": [{ "text": { "content": "Dev Log" } }] },
+                                { "metadataParts": [{ "text": { "content": "42K views • 5 days ago" } }] }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let v = parse_lockup_view_model(&vm).expect("parsed video");
+        assert_eq!(v.view_count_text.as_deref(), Some("42K views"));
+        assert_eq!(v.published_text.as_deref(), Some("5 days ago"));
+    }
+
+    #[test]
+    fn falls_back_to_accessibility_label_for_uploaded_time() {
+        let renderer = json!({
+            "videoId": "acc12345678",
+            "title": {
+                "runs": [{ "text": "Accessibility Fallback" }],
+                "accessibility": {
+                    "accessibilityData": {
+                        "label": "Accessibility Fallback by Some Channel 2 weeks ago 14 minutes"
+                    }
+                }
+            },
+            "shortViewCountText": { "simpleText": "9K views" }
+        });
+        let v = parse_video_renderer(&renderer).expect("parsed video");
+        assert_eq!(v.published_text.as_deref(), Some("2 weeks ago"));
+    }
+
+    #[test]
+    fn parses_channel_page_lockup_without_polluting_channel_title() {
+        let vm = json!({
+            "contentId": "chn12345678",
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {
+                "lockupMetadataViewModel": {
+                    "title": { "content": "Channel Upload" },
+                    "metadata": {
+                        "contentMetadataViewModel": {
+                            "metadataRows": [
+                                {
+                                    "metadataParts": [
+                                        { "text": { "content": "103K views" } },
+                                        { "text": { "content": "2 days ago" } }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let v = parse_lockup_view_model(&vm).expect("parsed video");
+        assert_eq!(v.channel_title, None);
+        assert_eq!(v.view_count_text.as_deref(), Some("103K views"));
+        assert_eq!(v.published_text.as_deref(), Some("2 days ago"));
     }
 }

@@ -20,10 +20,11 @@ use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::EnvFilter;
 use yt_core::player::proxy::{build_embed_html_for_origin, is_allowed_media_host, is_valid_video_id};
 use yt_core::{
+    export_subscriptions_csv, export_youtube_data, import_youtube_data_content, AccessLockManager,
     Account, AppInfo, AuthClient, BandwidthCategory, BandwidthStats, BandwidthTracker, Database,
     FeedKind, GoogleSession, InnerTubeClient, MemoryCache, MultiAccountSessionStore,
-    PlaybackStreamSet, PlayerResolver, SessionStore, StreamProxy, ThumbnailCache, VideoSummary,
-    WatchProgress, WatchtimeSyncClient,
+    PlaybackStreamSet, PlayerResolver, SessionStore, SmartCacheConfig, SmartCacheManager,
+    StreamProxy, ThumbnailCache, VideoSummary, WatchProgress, WatchtimeSyncClient,
 };
 
 #[derive(Clone)]
@@ -36,6 +37,8 @@ struct ServerState {
     player_resolver: PlayerResolver,
     watchtime_sync: WatchtimeSyncClient,
     stream_proxy: StreamProxy,
+    smart_cache: SmartCacheManager,
+    access_lock: AccessLockManager,
     bandwidth: BandwidthTracker,
     account_sessions: Arc<MultiAccountSessionStore>,
     session_store: Arc<dyn SessionStore>,
@@ -361,6 +364,12 @@ async fn main() {
         Some(data_dir.join("session.json")),
     ));
     let session_store: Arc<dyn SessionStore> = account_sessions.clone();
+    let smart_cache = SmartCacheManager::new(
+        db.clone(),
+        player_resolver.clone(),
+        data_dir.join("video_cache"),
+    );
+    let access_lock = AccessLockManager::new(db.clone());
 
     let prewarm = innertube.clone();
     tokio::spawn(async move {
@@ -376,12 +385,42 @@ async fn main() {
         player_resolver,
         watchtime_sync,
         stream_proxy,
+        smart_cache,
+        access_lock,
         bandwidth,
         account_sessions,
         session_store,
         data_dir,
         log_dir,
     };
+
+    // Background Smart Cache scheduler (AI 9router auto-downloads).
+    let sc_bg = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let startup_cfg = sc_bg.smart_cache.load_config();
+        if startup_cfg.enabled && startup_cfg.auto_download_on_launch {
+            let sess = sc_bg.session_store.load().ok().flatten();
+            if let Err(err) = sc_bg.smart_cache.run_smart_download(sess, None).await {
+                warn!(error = %err, "Startup AI smart download failed");
+            }
+        }
+        loop {
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            let cfg = sc_bg.smart_cache.load_config();
+            if !cfg.enabled || cfg.auto_interval_hours == 0 {
+                continue;
+            }
+            let interval_secs = (cfg.auto_interval_hours as i64) * 3600;
+            let last = sc_bg.smart_cache.last_run_at().unwrap_or(0);
+            if chrono::Utc::now().timestamp() - last >= interval_secs {
+                let sess = sc_bg.session_store.load().ok().flatten();
+                if let Err(err) = sc_bg.smart_cache.run_smart_download(sess, None).await {
+                    warn!(error = %err, "Scheduled AI smart download failed");
+                }
+            }
+        }
+    });
 
     // Background telemetry flush every 30s + log append every 5 min.
     let bg = state.clone();
@@ -458,7 +497,26 @@ async fn main() {
         // Player & Preview
         .route("/player/{id}", get(player_handler))
         .route("/player/{id}/prefetch", post(prefetch_handler))
-        .route("/preview/{id}", get(preview_handler));
+        .route("/preview/{id}", get(preview_handler))
+        // Smart Video Cache (AI 9router)
+        .route("/smart_cache/status", get(smart_cache_status_handler))
+        .route("/smart_cache/config", post(smart_cache_config_handler))
+        .route("/smart_cache/test_router", post(smart_cache_test_router_handler))
+        .route("/smart_cache/run", post(smart_cache_run_handler))
+        .route("/smart_cache/download", post(smart_cache_download_handler))
+        .route("/smart_cache/clear", post(smart_cache_clear_handler))
+        .route("/smart_cache/stream/{id}", get(smart_cache_stream_handler))
+        .route("/smart_cache/{id}", delete(smart_cache_delete_handler))
+        // Access Lock (PIN / Password)
+        .route("/lock/status", get(lock_status_handler))
+        .route("/lock/unlock", post(lock_unlock_handler))
+        .route("/lock/lock", post(lock_logout_handler))
+        .route("/lock/configure", post(lock_configure_handler))
+        .route("/lock/disable", post(lock_disable_handler))
+        // Import / Export YouTube Data
+        .route("/data/export", post(data_export_handler))
+        .route("/data/export_subscriptions_csv", get(data_export_csv_handler))
+        .route("/data/import", post(data_import_handler));
 
     let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
     let log_dir_display = state.log_dir.display().to_string();
@@ -468,6 +526,7 @@ async fn main() {
         .route("/embed/{id}", get(embed_handler))
         .route("/stream/{token}", get(stream_passthrough_handler))
         .fallback_service(spa)
+        .layer(middleware::from_fn_with_state(state.clone(), access_lock_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), bandwidth_middleware))
         .layer(CorsLayer::permissive())
         .with_state(state);
@@ -1472,16 +1531,28 @@ async fn comments_handler(State(state): State<ServerState>, Path(id): Path<Strin
     }
 }
 
+#[derive(Deserialize, Default)]
+struct RecommendationsQuery {
+    continuation: Option<String>,
+}
+
 async fn recommendations_handler(
     State(state): State<ServerState>,
     Path(id): Path<String>,
-) -> Json<Vec<VideoSummary>> {
+    Query(q): Query<RecommendationsQuery>,
+) -> Json<FeedResponse> {
+    let start = Instant::now();
     let session = state.session_store.load().ok().flatten();
-    let mut videos = state
+    let page = state
         .innertube
-        .fetch_recommendations(session.as_ref(), &id)
+        .fetch_recommendations(session.as_ref(), &id, q.continuation.as_deref())
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(|_| yt_core::FeedPage {
+            videos: Vec::new(),
+            continuation: None,
+            fetched_at: chrono::Utc::now().timestamp(),
+        });
+    let mut videos = page.videos;
     let ids: Vec<String> = videos.iter().map(|v| v.id.clone()).collect();
     if let Ok(ai_map) = state.db.get_cached_ai_statuses(&ids) {
         for v in &mut videos {
@@ -1496,7 +1567,14 @@ async fn recommendations_handler(
             }
         }
     }
-    Json(videos)
+    Json(FeedResponse {
+        videos,
+        continuation: page.continuation,
+        source: "network".to_string(),
+        is_stale: false,
+        fetched_at: Some(page.fetched_at),
+        latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+    })
 }
 
 async fn get_wtw_handler(State(state): State<ServerState>) -> Json<Vec<VideoSummary>> {
@@ -1850,6 +1928,328 @@ async fn stream_passthrough_handler(
     builder.body(Body::from(bytes)).unwrap_or_else(|_| {
         (StatusCode::INTERNAL_SERVER_ERROR, "Response build error").into_response()
     })
+}
+
+// =========================================================================
+// Access Lock (PIN / Password) Middleware & Endpoints
+// =========================================================================
+const LOCK_COOKIE_NAME: &str = "ytrust_lock";
+
+fn extract_lock_cookie(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim() == LOCK_COOKIE_NAME && !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_https_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+}
+
+fn build_lock_cookie(token: &str, max_age_secs: i64, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!(
+        "{LOCK_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure_attr}"
+    )
+}
+
+async fn access_lock_middleware(
+    State(state): State<ServerState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    let is_protected =
+        path.starts_with("/api/") || path.starts_with("/stream/") || path.starts_with("/embed/");
+    let is_exempt = matches!(path, "/api/health" | "/api/lock/status" | "/api/lock/unlock");
+
+    if is_protected && !is_exempt && state.access_lock.is_enabled() {
+        let token = extract_lock_cookie(req.headers());
+        let valid = token
+            .as_deref()
+            .map(|t| state.access_lock.is_valid_web_token(t))
+            .unwrap_or(false);
+        if !valid {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "LOCKED", "locked": true })),
+            )
+                .into_response();
+        }
+    }
+
+    next.run(req).await
+}
+
+async fn lock_status_handler(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let token = extract_lock_cookie(&headers);
+    Json(state.access_lock.status_web(token.as_deref())).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnlockReq {
+    secret: String,
+}
+
+async fn lock_unlock_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<UnlockReq>,
+) -> Response {
+    match state.access_lock.verify_and_unlock_web(&req.secret) {
+        Ok(token) => {
+            let cookie = build_lock_cookie(&token, 7 * 24 * 60 * 60, is_https_request(&headers));
+            let mut resp = Json(state.access_lock.status_web(Some(&token))).into_response();
+            if let Ok(val) = header::HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err(err) => api_err(StatusCode::UNAUTHORIZED, err.to_string()),
+    }
+}
+
+async fn lock_logout_handler(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    if let Some(tok) = extract_lock_cookie(&headers) {
+        state.access_lock.revoke_web_token(&tok);
+    }
+    let cookie = build_lock_cookie("", 0, is_https_request(&headers));
+    let mut resp = Json(state.access_lock.status_web(None)).into_response();
+    if let Ok(val) = header::HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigureLockReq {
+    current_secret: Option<String>,
+    new_secret: String,
+    mode: String,
+    auto_lock_minutes: Option<u32>,
+}
+
+async fn lock_configure_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<ConfigureLockReq>,
+) -> Response {
+    match state.access_lock.configure(
+        req.current_secret.as_deref(),
+        &req.new_secret,
+        &req.mode,
+        req.auto_lock_minutes.unwrap_or(0),
+    ) {
+        Ok(opt_token) => {
+            let mut resp = Json(state.access_lock.status_web(opt_token.as_deref())).into_response();
+            if let Some(token) = opt_token {
+                let cookie = build_lock_cookie(&token, 7 * 24 * 60 * 60, is_https_request(&headers));
+                if let Ok(val) = header::HeaderValue::from_str(&cookie) {
+                    resp.headers_mut().insert(header::SET_COOKIE, val);
+                }
+            }
+            resp
+        }
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DisableLockReq {
+    current_secret: Option<String>,
+}
+
+async fn lock_disable_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Option<Json<DisableLockReq>>,
+) -> Response {
+    let current = body.and_then(|b| b.0.current_secret);
+    match state.access_lock.disable(current.as_deref()) {
+        Ok(()) => {
+            let cookie = build_lock_cookie("", 0, is_https_request(&headers));
+            let mut resp = Json(state.access_lock.status_web(None)).into_response();
+            if let Ok(val) = header::HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+// =========================================================================
+// Smart Video Cache (AI 9router) Endpoints
+// =========================================================================
+async fn smart_cache_status_handler(State(state): State<ServerState>) -> Response {
+    Json(state.smart_cache.status()).into_response()
+}
+
+async fn smart_cache_config_handler(
+    State(state): State<ServerState>,
+    Json(cfg): Json<SmartCacheConfig>,
+) -> Response {
+    match state.smart_cache.save_config(cfg) {
+        Ok(saved) => Json(saved).into_response(),
+        Err(err) => api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+async fn smart_cache_test_router_handler(
+    State(state): State<ServerState>,
+    body: Option<Json<SmartCacheConfig>>,
+) -> Response {
+    let cfg = body.map(|b| b.0);
+    Json(state.smart_cache.test_9router_connection(cfg.as_ref()).await).into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RunSmartDownloadReq {
+    language: Option<String>,
+}
+
+async fn smart_cache_run_handler(
+    State(state): State<ServerState>,
+    body: Option<Json<RunSmartDownloadReq>>,
+) -> Response {
+    let language = body.and_then(|b| b.0.language);
+    let session = state.session_store.load().ok().flatten();
+    match state
+        .smart_cache
+        .run_smart_download(session, language.as_deref())
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => api_err(StatusCode::BAD_GATEWAY, err.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadCacheReq {
+    video: VideoSummary,
+}
+
+async fn smart_cache_download_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<DownloadCacheReq>,
+) -> Response {
+    let session = state.session_store.load().ok().flatten();
+    match state.smart_cache.queue_download(req.video, session, false, None) {
+        Ok(entry) => Json(entry).into_response(),
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+async fn smart_cache_delete_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.smart_cache.delete_cached_video(&id) {
+        Ok(()) => Json(state.smart_cache.status()).into_response(),
+        Err(err) => api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+async fn smart_cache_clear_handler(State(state): State<ServerState>) -> Response {
+    match state.smart_cache.clear_all() {
+        Ok(()) => Json(state.smart_cache.status()).into_response(),
+        Err(err) => api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+async fn smart_cache_stream_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if !is_valid_video_id(&id) {
+        return api_err(StatusCode::BAD_REQUEST, "Invalid video ID");
+    }
+    let Some(path) = state.smart_cache.cached_file_path(&id) else {
+        return api_err(StatusCode::NOT_FOUND, "Video is not cached");
+    };
+    let _ = state.db.touch_cached_video(&id);
+    match ServeFile::new(path).try_call(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(_) => api_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to serve cached video"),
+    }
+}
+
+// =========================================================================
+// Import / Export YouTube Data Endpoints
+// =========================================================================
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ExportDataReq {
+    preferences: Option<serde_json::Value>,
+}
+
+async fn data_export_handler(
+    State(state): State<ServerState>,
+    body: Option<Json<ExportDataReq>>,
+) -> Response {
+    let prefs = body.and_then(|b| b.0.preferences);
+    match export_youtube_data(&state.db, prefs) {
+        Ok(data) => Json(data).into_response(),
+        Err(err) => api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+async fn data_export_csv_handler(State(state): State<ServerState>) -> Response {
+    match export_subscriptions_csv(&state.db) {
+        Ok(csv) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"yt-rust-subscriptions.csv\"",
+                ),
+            ],
+            csv,
+        )
+            .into_response(),
+        Err(err) => api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportDataReq {
+    content: String,
+    mode: Option<String>,
+}
+
+async fn data_import_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<ImportDataReq>,
+) -> Response {
+    match import_youtube_data_content(
+        &state.db,
+        &req.content,
+        req.mode.as_deref().unwrap_or("merge"),
+    ) {
+        Ok(summary) => {
+            state.cache.clear();
+            let _ = state.db.clear_active_feed_cache();
+            Json(summary).into_response()
+        }
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err.to_string()),
+    }
 }
 
 #[cfg(test)]

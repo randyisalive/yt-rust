@@ -1,9 +1,84 @@
-import { useEffect, useState } from "react";
-import { Activity, ArrowDownCircle, Ban, Check, Code2, RotateCcw, Settings, ShieldBan, Trash2, Sliders, PlayCircle, LogOut } from "lucide-react";
-import { flagChannelAi, listFlaggedAiChannels, logResourceStats } from "../../lib/ipc";
-import type { FlaggedAiChannel, HomeFeedMode, MutedTopic, NavSection, ResourceSnapshot, UserPreferences } from "../../types/app";
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  ArrowDownCircle,
+  Ban,
+  Check,
+  Code2,
+  Download,
+  Eye,
+  EyeOff,
+  HardDrive,
+  Lock,
+  LogOut,
+  PlayCircle,
+  RotateCcw,
+  Settings,
+  ShieldBan,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import {
+  configureAccessLock,
+  disableAccessLock,
+  exportSubscriptionsCsv,
+  exportYoutubeData,
+  flagChannelAi,
+  importYoutubeData,
+  listFlaggedAiChannels,
+  logResourceStats,
+  saveSmartCacheConfig,
+  test9RouterConnection,
+} from "../../lib/ipc";
+import type {
+  AccessLockStatus,
+  DataImportSummary,
+  FlaggedAiChannel,
+  HomeFeedMode,
+  MutedTopic,
+  NavSection,
+  ResourceSnapshot,
+  RouterTestResult,
+  SmartCacheConfig,
+  SmartCacheStatus,
+  UserPreferences,
+} from "../../types/app";
 import { DEV_NAV_ITEMS, USER_NAV_ITEMS } from "../layout/Sidebar";
+import { ScrollableBar } from "../ui/ScrollableBar";
 import { UpdaterStatusPanel } from "../ui/UpdaterStatusPanel";
+
+type SettingsTab =
+  | "feeds"
+  | "playback"
+  | "interface"
+  | "smart_cache"
+  | "security"
+  | "updates";
+
+const STORAGE_SETTINGS_TAB = "yt-rust:settings-tab";
+
+const VALID_SETTINGS_TABS: SettingsTab[] = [
+  "feeds",
+  "playback",
+  "interface",
+  "smart_cache",
+  "security",
+  "updates",
+];
+
+function readInitialSettingsTab(): SettingsTab {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_SETTINGS_TAB);
+    if (raw && VALID_SETTINGS_TABS.includes(raw as SettingsTab)) {
+      return raw as SettingsTab;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "feeds";
+}
 
 interface SettingsViewProps {
   prefs: UserPreferences;
@@ -15,6 +90,38 @@ interface SettingsViewProps {
   onClearCache: () => Promise<void>;
   isAuthenticated: boolean;
   onSignOut: () => void;
+  smartCacheStatus: SmartCacheStatus | null;
+  runningSmartDownload: boolean;
+  smartDownloadMessage: string | null;
+  onRefreshSmartCache: () => Promise<void>;
+  onRunSmartDownload: () => Promise<void>;
+  onClearSmartCache: () => Promise<void>;
+  lockStatus: AccessLockStatus;
+  onLockStatusChange: (next: AccessLockStatus) => void;
+  onLockNow: () => void;
+  onDataImported?: (summary: DataImportSummary) => Promise<void>;
+}
+
+const DEFAULT_SMART_CACHE_CONFIG: SmartCacheConfig = {
+  enabled: false,
+  routerBaseUrl: "http://localhost:20128/v1",
+  routerApiKey: "",
+  routerModel: "auto",
+  customPrompt: "",
+  maxCachedVideos: 5,
+  maxStorageMb: 2048,
+  maxQuality: "720p",
+  maxDurationMinutes: 45,
+  sourceFeed: "all",
+  autoDownloadOnLaunch: false,
+  autoIntervalHours: 6,
+  autoEvictWatched: true,
+};
+
+function formatBytesMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function SettingsView({
@@ -27,18 +134,259 @@ export function SettingsView({
   onClearCache,
   isAuthenticated,
   onSignOut,
+  smartCacheStatus,
+  runningSmartDownload,
+  smartDownloadMessage,
+  onRefreshSmartCache,
+  onRunSmartDownload,
+  onClearSmartCache,
+  lockStatus,
+  onLockStatusChange,
+  onLockNow,
+  onDataImported,
 }: SettingsViewProps) {
   const [clearing, setClearing] = useState(false);
+  const [activeTab, setActiveTab] = useState<SettingsTab>(readInitialSettingsTab);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
   const [flaggedChannels, setFlaggedChannels] = useState<FlaggedAiChannel[]>([]);
   const [newTopic, setNewTopic] = useState("");
   const [resourceSnap, setResourceSnap] = useState<ResourceSnapshot | null>(null);
   const [loggingStats, setLoggingStats] = useState(false);
 
+  // Smart Video Cache (AI 9router) draft config state
+  const [scDraft, setScDraft] = useState<SmartCacheConfig>(
+    smartCacheStatus?.config ?? DEFAULT_SMART_CACHE_CONFIG,
+  );
+  const [showRouterKey, setShowRouterKey] = useState(false);
+  const [scSaving, setScSaving] = useState(false);
+  const [scSaveMsg, setScSaveMsg] = useState<string | null>(null);
+  const [scTesting, setScTesting] = useState(false);
+  const [scTestResult, setScTestResult] = useState<RouterTestResult | null>(null);
+
+  // Access Lock (PIN / Password) form state
+  const [lockMode, setLockMode] = useState<"pin" | "password">(
+    lockStatus.mode === "password" ? "password" : "pin",
+  );
+  const [lockAutoMinutes, setLockAutoMinutes] = useState(lockStatus.autoLockMinutes);
+  const [lockCurrent, setLockCurrent] = useState("");
+  const [lockNew, setLockNew] = useState("");
+  const [lockConfirm, setLockConfirm] = useState("");
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockMsg, setLockMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  // Import / Export YouTube Data state
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferMsg, setTransferMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const triggerDownloadFile = (filename: string, content: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const todayStamp = () => new Date().toISOString().slice(0, 10);
+
+  const handleExportJson = async () => {
+    setTransferBusy(true);
+    setTransferMsg(null);
+    try {
+      const uiBundle: Record<string, unknown> = { preferences: prefs };
+      for (const [field, key] of [
+        ["homeMode", "yt-rust:home-mode"],
+        ["selectedChannelIds", "yt-rust:selected-home-channels"],
+        ["searchHistory", "yt-rust:search-history"],
+      ] as const) {
+        try {
+          const raw = window.localStorage.getItem(key);
+          if (raw) uiBundle[field] = JSON.parse(raw);
+        } catch {
+          // ignore malformed localStorage keys
+        }
+      }
+      const data = await exportYoutubeData(uiBundle);
+      triggerDownloadFile(
+        `yt-rust-backup-${todayStamp()}.json`,
+        JSON.stringify(data, null, 2),
+        "application/json",
+      );
+      setTransferMsg({
+        kind: "ok",
+        text: `Exported ${data.subscriptions.length} subscriptions, ${data.watchHistory.length} history items, ${data.wantToWatch.length} Want to Watch, and ${data.ratings.length} ratings.`,
+      });
+    } catch (err) {
+      setTransferMsg({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const handleExportCsv = async () => {
+    setTransferBusy(true);
+    setTransferMsg(null);
+    try {
+      const csv = await exportSubscriptionsCsv();
+      triggerDownloadFile(
+        `yt-rust-subscriptions-${todayStamp()}.csv`,
+        csv,
+        "text/csv;charset=utf-8",
+      );
+      setTransferMsg({ kind: "ok", text: "Exported subscriptions CSV successfully." });
+    } catch (err) {
+      setTransferMsg({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const handleImportFile = async (file: File) => {
+    setTransferBusy(true);
+    setTransferMsg(null);
+    try {
+      const content = await file.text();
+      const summary = await importYoutubeData(content, importMode);
+      if (summary.preferences && typeof summary.preferences === "object") {
+        const bundle = summary.preferences as Record<string, unknown>;
+        if (bundle.preferences && typeof bundle.preferences === "object") {
+          onUpdate(bundle.preferences as Partial<UserPreferences>);
+        }
+        for (const [field, key] of [
+          ["homeMode", "yt-rust:home-mode"],
+          ["selectedChannelIds", "yt-rust:selected-home-channels"],
+          ["searchHistory", "yt-rust:search-history"],
+        ] as const) {
+          if (bundle[field] !== undefined) {
+            try {
+              window.localStorage.setItem(key, JSON.stringify(bundle[field]));
+            } catch {
+              // ignore quota errors
+            }
+          }
+        }
+      }
+      await onDataImported?.(summary);
+      setTransferMsg({ kind: "ok", text: summary.message });
+    } catch (err) {
+      setTransferMsg({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTransferBusy(false);
+      if (importInputRef.current) importInputRef.current.value = "";
+    }
+  };
+
+  useEffect(() => {
+    if (smartCacheStatus?.config) {
+      setScDraft(smartCacheStatus.config);
+    }
+  }, [smartCacheStatus?.config]);
+
+  useEffect(() => {
+    setLockMode(lockStatus.mode === "password" ? "password" : "pin");
+    setLockAutoMinutes(lockStatus.autoLockMinutes);
+  }, [lockStatus.mode, lockStatus.autoLockMinutes]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_SETTINGS_TAB, activeTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab]);
+
   useEffect(() => {
     void listFlaggedAiChannels().then(setFlaggedChannels);
     void logResourceStats("settings_open").then(setResourceSnap);
   }, []);
+
+  const handleSaveSmartCache = async () => {
+    setScSaving(true);
+    setScSaveMsg(null);
+    try {
+      const saved = await saveSmartCacheConfig(scDraft);
+      setScDraft(saved);
+      await onRefreshSmartCache();
+      setScSaveMsg("Smart cache settings saved.");
+    } catch (err) {
+      setScSaveMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScSaving(false);
+    }
+  };
+
+  const handleTestRouter = async () => {
+    setScTesting(true);
+    setScTestResult(null);
+    try {
+      const res = await test9RouterConnection(scDraft);
+      setScTestResult(res);
+    } catch (err) {
+      setScTestResult({
+        ok: false,
+        latencyMs: 0,
+        endpoint: scDraft.routerBaseUrl,
+        modelCount: 0,
+        sampleModels: [],
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setScTesting(false);
+    }
+  };
+
+  const handleConfigureLock = async () => {
+    setLockMsg(null);
+    if (lockNew !== lockConfirm) {
+      setLockMsg({ kind: "err", text: "New PIN/Password and confirmation do not match." });
+      return;
+    }
+    setLockBusy(true);
+    try {
+      const next = await configureAccessLock({
+        currentSecret: lockStatus.enabled ? lockCurrent : null,
+        newSecret: lockNew,
+        mode: lockMode,
+        autoLockMinutes: lockAutoMinutes,
+      });
+      onLockStatusChange(next);
+      setLockCurrent("");
+      setLockNew("");
+      setLockConfirm("");
+      setLockMsg({
+        kind: "ok",
+        text: lockStatus.enabled
+          ? "Access lock updated successfully."
+          : `Access lock enabled (${lockMode === "pin" ? "PIN" : "Password"}).`,
+      });
+    } catch (err) {
+      setLockMsg({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleDisableLock = async () => {
+    setLockMsg(null);
+    setLockBusy(true);
+    try {
+      const next = await disableAccessLock(lockCurrent);
+      onLockStatusChange(next);
+      setLockCurrent("");
+      setLockNew("");
+      setLockConfirm("");
+      setLockMsg({ kind: "ok", text: "Access lock disabled." });
+    } catch (err) {
+      setLockMsg({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setLockBusy(false);
+    }
+  };
 
   const handleClear = async () => {
     setClearing(true);
@@ -51,8 +399,61 @@ export function SettingsView({
     }
   };
 
+  const mutedAndFlaggedCount = mutedTopics.length + flaggedChannels.length;
+  const settingsTabs: Array<{
+    id: SettingsTab;
+    label: string;
+    icon: typeof ShieldBan;
+    badge?: string | null;
+    badgeOn?: boolean;
+  }> = [
+    {
+      id: "feeds",
+      label: "Feeds & AI",
+      icon: ShieldBan,
+      badge: mutedAndFlaggedCount > 0 ? String(mutedAndFlaggedCount) : null,
+    },
+    { id: "playback", label: "Playback", icon: PlayCircle },
+    { id: "interface", label: "Interface & Storage", icon: Sliders },
+    {
+      id: "smart_cache",
+      label: "Smart Cache",
+      icon: HardDrive,
+      badge:
+        smartCacheStatus && smartCacheStatus.readyCount > 0
+          ? String(smartCacheStatus.readyCount)
+          : scDraft.enabled
+            ? "ON"
+            : null,
+      badgeOn: scDraft.enabled,
+    },
+    {
+      id: "security",
+      label: "Security & Lock",
+      icon: Lock,
+      badge: lockStatus.enabled ? "ON" : null,
+      badgeOn: lockStatus.enabled,
+    },
+    { id: "updates", label: "Updates", icon: ArrowDownCircle },
+  ];
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % settingsTabs.length;
+    else if (e.key === "ArrowLeft")
+      nextIdx = (idx - 1 + settingsTabs.length) % settingsTabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = settingsTabs.length - 1;
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const target = settingsTabs[nextIdx];
+      setActiveTab(target.id);
+      document.getElementById(`settings-tab-${target.id}`)?.focus();
+    }
+  };
+
   return (
-    <div className="content-container">
+    <div className="content-container settings-page">
       <div className="feed-toolbar">
         <div className="feed-toolbar-left">
           <h1>
@@ -68,7 +469,49 @@ export function SettingsView({
         </button>
       </div>
 
+      <div className="settings-tabs-shell">
+        <ScrollableBar className="settings-tabs-bar" ariaLabel="Settings sections">
+          <div className="settings-tabs-list" role="tablist" aria-label="Settings categories">
+            {settingsTabs.map((tab, idx) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`settings-tab-${tab.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-controls={`settings-panel-${tab.id}`}
+                  tabIndex={isActive ? 0 : -1}
+                  className={`settings-tab-btn ${isActive ? "settings-tab-btn-active" : ""}`}
+                  onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  <span>{tab.label}</span>
+                  {tab.badge && (
+                    <span
+                      className={`settings-tab-badge ${tab.badgeOn ? "settings-tab-badge-on" : ""}`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </ScrollableBar>
+      </div>
+
       {/* AI Video Filter & Feed */}
+      {activeTab === "feeds" && (
+      <div
+        id="settings-panel-feeds"
+        role="tabpanel"
+        aria-labelledby="settings-tab-feeds"
+        className="settings-panel"
+      >
       <section className="settings-card">
         <div className="settings-card-header">
           <ShieldBan size={16} />
@@ -242,8 +685,17 @@ export function SettingsView({
           )}
         </div>
       </section>
+      </div>
+      )}
 
       {/* Playback */}
+      {activeTab === "playback" && (
+      <div
+        id="settings-panel-playback"
+        role="tabpanel"
+        aria-labelledby="settings-tab-playback"
+        className="settings-panel"
+      >
       <section className="settings-card">
         <div className="settings-card-header">
           <PlayCircle size={16} />
@@ -302,8 +754,17 @@ export function SettingsView({
           </label>
         </div>
       </section>
+      </div>
+      )}
 
       {/* Interface & Data */}
+      {activeTab === "interface" && (
+      <div
+        id="settings-panel-interface"
+        role="tabpanel"
+        aria-labelledby="settings-tab-interface"
+        className="settings-panel"
+      >
       <section className="settings-card">
         <div className="settings-card-header">
           <Sliders size={16} />
@@ -463,6 +924,80 @@ export function SettingsView({
           )}
         </div>
 
+        <div className="settings-row settings-row-col">
+          <div className="settings-label">
+            <Download size={13} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+            Import / Export YouTube Data
+          </div>
+          <div className="settings-desc">
+            Export a full <code>yt-rust</code> backup (<code>.json</code>: subscriptions, history,
+            Want to Watch, likes, muted topics, AI flags &amp; preferences) or portable{" "}
+            <code>subscriptions.csv</code>. Import accepts a <code>yt-rust</code> backup or Google
+            Takeout (<code>subscriptions.csv</code> / <code>watch-history.json</code>).
+          </div>
+
+          <div className="settings-inline-actions">
+            <button
+              type="button"
+              className="primary-btn compact-btn"
+              disabled={transferBusy}
+              onClick={() => void handleExportJson()}
+            >
+              <Download size={13} />
+              <span>Export Backup (.json)</span>
+            </button>
+            <button
+              type="button"
+              className="chip-button"
+              disabled={transferBusy}
+              onClick={() => void handleExportCsv()}
+            >
+              <Download size={13} />
+              <span>Export Subscriptions (.csv)</span>
+            </button>
+          </div>
+
+          <div className="settings-inline-actions">
+            <select
+              className="settings-select"
+              value={importMode}
+              aria-label="Import mode"
+              onChange={(e) => setImportMode(e.target.value as "merge" | "replace")}
+            >
+              <option value="merge">Merge with existing data</option>
+              <option value="replace">Replace existing data</option>
+            </select>
+
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".json,.csv,application/json,text/csv"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleImportFile(file);
+              }}
+            />
+            <button
+              type="button"
+              className="chip-button"
+              disabled={transferBusy}
+              onClick={() => importInputRef.current?.click()}
+            >
+              <Upload size={13} />
+              <span>{transferBusy ? "Processing…" : "Import File (.json / .csv)"}</span>
+            </button>
+          </div>
+
+          {transferMsg && (
+            <div
+              className={`updater-overall ${transferMsg.kind === "ok" ? "updater-overall-ok" : "updater-overall-error"}`}
+            >
+              <span className="updater-overall-text">{transferMsg.text}</span>
+            </div>
+          )}
+        </div>
+
         {isAuthenticated && (
           <div className="settings-row">
             <div>
@@ -478,8 +1013,493 @@ export function SettingsView({
           </div>
         )}
       </section>
+      </div>
+      )}
+
+      {/* Smart Video Cache (AI 9router) */}
+      {activeTab === "smart_cache" && (
+      <div
+        id="settings-panel-smart_cache"
+        role="tabpanel"
+        aria-labelledby="settings-tab-smart_cache"
+        className="settings-panel"
+      >
+      <section className="settings-card">
+        <div className="settings-card-header">
+          <HardDrive size={16} />
+          <h2>Smart Video Cache (AI 9router)</h2>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Enable AI Smart Downloads</div>
+            <div className="settings-desc">
+              Use your OpenAI-compatible <strong>9router</strong> endpoint to automatically select
+              and cache unwatched videos locally for instant offline playback.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={scDraft.enabled}
+              onChange={(e) => setScDraft((d) => ({ ...d, enabled: e.target.checked }))}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row settings-row-col">
+          <div className="settings-form-grid">
+            <label className="settings-field">
+              <span>9router Base URL</span>
+              <input
+                type="url"
+                className="settings-input mono"
+                value={scDraft.routerBaseUrl}
+                placeholder="http://localhost:20128/v1"
+                onChange={(e) => setScDraft((d) => ({ ...d, routerBaseUrl: e.target.value }))}
+              />
+            </label>
+
+            <label className="settings-field">
+              <span>9router Model / Combo</span>
+              <input
+                type="text"
+                className="settings-input mono"
+                value={scDraft.routerModel}
+                placeholder="auto"
+                onChange={(e) => setScDraft((d) => ({ ...d, routerModel: e.target.value }))}
+              />
+            </label>
+
+            <label className="settings-field settings-field-wide">
+              <span>API Key (optional)</span>
+              <div className="settings-secret-wrap">
+                <input
+                  type={showRouterKey ? "text" : "password"}
+                  className="settings-input mono"
+                  value={scDraft.routerApiKey}
+                  placeholder="sk-..."
+                  onChange={(e) => setScDraft((d) => ({ ...d, routerApiKey: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  className="icon-button-xs"
+                  onClick={() => setShowRouterKey((v) => !v)}
+                  aria-label={showRouterKey ? "Hide API key" : "Show API key"}
+                >
+                  {showRouterKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+            </label>
+          </div>
+
+          <div className="settings-inline-actions">
+            <button
+              type="button"
+              className="chip-button"
+              disabled={scTesting}
+              onClick={() => void handleTestRouter()}
+            >
+              <Sparkles size={13} className={scTesting ? "spin" : ""} />
+              <span>{scTesting ? "Testing…" : "Test 9router"}</span>
+            </button>
+            <span className="updater-meta-badge">
+              {smartCacheStatus?.ffmpegAvailable
+                ? "ffmpeg detected (720p/1080p)"
+                : "ffmpeg missing (360p MP4 fallback)"}
+            </span>
+          </div>
+
+          {scTestResult && (
+            <div
+              className={`updater-overall ${scTestResult.ok ? "updater-overall-ok" : "updater-overall-error"}`}
+            >
+              <span className="updater-overall-text">
+                {scTestResult.message}
+                {scTestResult.latencyMs > 0 ? ` (${scTestResult.latencyMs} ms)` : ""}
+              </span>
+            </div>
+          )}
+          {scTestResult?.sampleModels && scTestResult.sampleModels.length > 0 && (
+            <div className="router-models-strip mono">
+              {scTestResult.sampleModels.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className="chip-button router-model-chip"
+                  onClick={() => setScDraft((d) => ({ ...d, routerModel: m }))}
+                  title="Use this model"
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="settings-row settings-row-col">
+          <label className="settings-field settings-field-full">
+            <span>Custom AI Selection Prompt (optional)</span>
+            <textarea
+              className="settings-textarea"
+              rows={2}
+              placeholder="e.g. Prioritize deep-dive engineering talks, Rust tutorials, and science documentaries under 30 minutes."
+              value={scDraft.customPrompt}
+              onChange={(e) => setScDraft((d) => ({ ...d, customPrompt: e.target.value }))}
+            />
+          </label>
+        </div>
+
+        <div className="settings-row settings-row-col">
+          <div className="settings-form-grid">
+            <label className="settings-field">
+              <span>Max Cached Videos</span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                className="settings-input"
+                value={scDraft.maxCachedVideos}
+                onChange={(e) =>
+                  setScDraft((d) => ({
+                    ...d,
+                    maxCachedVideos: Math.max(1, Math.min(50, Number(e.target.value) || 1)),
+                  }))
+                }
+              />
+            </label>
+
+            <label className="settings-field">
+              <span>Max Storage (MB)</span>
+              <input
+                type="number"
+                min={100}
+                max={51200}
+                step={100}
+                className="settings-input"
+                value={scDraft.maxStorageMb}
+                onChange={(e) =>
+                  setScDraft((d) => ({
+                    ...d,
+                    maxStorageMb: Math.max(100, Math.min(51200, Number(e.target.value) || 100)),
+                  }))
+                }
+              />
+            </label>
+
+            <label className="settings-field">
+              <span>Max Quality</span>
+              <select
+                className="settings-select"
+                value={scDraft.maxQuality}
+                onChange={(e) => setScDraft((d) => ({ ...d, maxQuality: e.target.value }))}
+              >
+                <option value="360p">360p (Progressive MP4)</option>
+                <option value="720p">720p (ffmpeg mux if installed)</option>
+                <option value="1080p">1080p (ffmpeg mux if installed)</option>
+              </select>
+            </label>
+
+            <label className="settings-field">
+              <span>Max Video Duration (min, 0 = any)</span>
+              <input
+                type="number"
+                min={0}
+                max={600}
+                className="settings-input"
+                value={scDraft.maxDurationMinutes}
+                onChange={(e) =>
+                  setScDraft((d) => ({
+                    ...d,
+                    maxDurationMinutes: Math.max(0, Math.min(600, Number(e.target.value) || 0)),
+                  }))
+                }
+              />
+            </label>
+
+            <label className="settings-field">
+              <span>Candidate Source Feed</span>
+              <select
+                className="settings-select"
+                value={scDraft.sourceFeed}
+                onChange={(e) => setScDraft((d) => ({ ...d, sourceFeed: e.target.value }))}
+              >
+                <option value="all">All (Want to Watch + Subs + Home)</option>
+                <option value="want_to_watch">Want to Watch</option>
+                <option value="subscriptions">Subscriptions</option>
+                <option value="home">Home Feed</option>
+              </select>
+            </label>
+
+            <label className="settings-field">
+              <span>Auto-Run Interval</span>
+              <select
+                className="settings-select"
+                value={scDraft.autoIntervalHours}
+                onChange={(e) =>
+                  setScDraft((d) => ({ ...d, autoIntervalHours: Number(e.target.value) }))
+                }
+              >
+                <option value={0}>Manual only</option>
+                <option value={1}>Every 1 hour</option>
+                <option value={3}>Every 3 hours</option>
+                <option value={6}>Every 6 hours</option>
+                <option value={12}>Every 12 hours</option>
+                <option value={24}>Daily (24 hours)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Auto-run on launch</div>
+            <div className="settings-desc">Check and cache AI-picked videos ~20s after startup.</div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={scDraft.autoDownloadOnLaunch}
+              onChange={(e) =>
+                setScDraft((d) => ({ ...d, autoDownloadOnLaunch: e.target.checked }))
+              }
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">Auto-evict watched videos</div>
+            <div className="settings-desc">
+              Remove cached files marked ≥85% watched first when reaching count or storage limits.
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={scDraft.autoEvictWatched}
+              onChange={(e) => setScDraft((d) => ({ ...d, autoEvictWatched: e.target.checked }))}
+            />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        <div className="settings-row settings-row-col">
+          <div className="smart-cache-storage-summary">
+            <span className="muted-text mono">
+              Cached: {smartCacheStatus?.readyCount ?? 0} ready ·{" "}
+              {smartCacheStatus?.downloadingCount ?? 0} active ·{" "}
+              {formatBytesMb(smartCacheStatus?.totalBytes ?? 0)} /{" "}
+              {formatBytesMb(smartCacheStatus?.maxBytes ?? scDraft.maxStorageMb * 1024 * 1024)}
+            </span>
+            <div className="smart-cache-storage-track">
+              <div
+                className="smart-cache-storage-fill"
+                style={{
+                  width: `${
+                    smartCacheStatus && smartCacheStatus.maxBytes > 0
+                      ? Math.min(
+                          100,
+                          Math.round((smartCacheStatus.totalBytes / smartCacheStatus.maxBytes) * 100),
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="settings-inline-actions">
+            <button
+              type="button"
+              className="primary-btn compact-btn"
+              disabled={scSaving}
+              onClick={() => void handleSaveSmartCache()}
+            >
+              {scSaving ? "Saving…" : "Save Smart Cache Settings"}
+            </button>
+            <button
+              type="button"
+              className="chip-button"
+              disabled={runningSmartDownload}
+              onClick={() => void onRunSmartDownload()}
+            >
+              <Sparkles size={13} className={runningSmartDownload ? "spin" : ""} />
+              <span>{runningSmartDownload ? "Running AI…" : "Run AI Smart Download Now"}</span>
+            </button>
+            <button
+              type="button"
+              className="ghost-toolbar-btn settings-danger-btn"
+              onClick={() => void onClearSmartCache()}
+            >
+              <Trash2 size={13} />
+              <span>Clear Video Cache</span>
+            </button>
+          </div>
+          {scSaveMsg && <div className="settings-desc text-green">{scSaveMsg}</div>}
+          {smartDownloadMessage && <div className="settings-desc">{smartDownloadMessage}</div>}
+        </div>
+      </section>
+      </div>
+      )}
+
+      {/* Security & Access Lock (PIN / Password) */}
+      {activeTab === "security" && (
+      <div
+        id="settings-panel-security"
+        role="tabpanel"
+        aria-labelledby="settings-tab-security"
+        className="settings-panel"
+      >
+      <section className="settings-card">
+        <div className="settings-card-header">
+          <Lock size={16} />
+          <h2>Security &amp; Access Lock (PIN / Password)</h2>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-label">
+              Status:{" "}
+              <span className={lockStatus.enabled ? "text-green" : "muted-text"}>
+                {lockStatus.enabled
+                  ? `Enabled (${lockStatus.mode === "pin" ? "PIN" : "Password"})`
+                  : "Disabled"}
+              </span>
+            </div>
+            <div className="settings-desc">
+              {lockStatus.envManaged
+                ? "Managed via YT_ACCESS_PIN / YT_ACCESS_PASSWORD environment variable on this server."
+                : "Require a PIN (4–8 digits) or Password to access yt-rust on launch or over the web."}
+            </div>
+          </div>
+          {lockStatus.enabled && (
+            <button type="button" className="chip-button" onClick={onLockNow}>
+              <Lock size={13} />
+              <span>Lock Now</span>
+            </button>
+          )}
+        </div>
+
+        {!lockStatus.envManaged && (
+          <div className="settings-row settings-row-col">
+            <div className="settings-form-grid">
+              <label className="settings-field">
+                <span>Lock Mode</span>
+                <select
+                  className="settings-select"
+                  value={lockMode}
+                  onChange={(e) => setLockMode(e.target.value as "pin" | "password")}
+                >
+                  <option value="pin">PIN (4–8 digits)</option>
+                  <option value="password">Password (4+ characters)</option>
+                </select>
+              </label>
+
+              <label className="settings-field">
+                <span>Auto-Lock After Inactivity</span>
+                <select
+                  className="settings-select"
+                  value={lockAutoMinutes}
+                  onChange={(e) => setLockAutoMinutes(Number(e.target.value))}
+                >
+                  <option value={0}>Off (manual / on launch)</option>
+                  <option value={5}>5 minutes</option>
+                  <option value={15}>15 minutes</option>
+                  <option value={30}>30 minutes</option>
+                  <option value={60}>60 minutes</option>
+                </select>
+              </label>
+
+              {lockStatus.enabled && (
+                <label className="settings-field settings-field-wide">
+                  <span>Current {lockStatus.mode === "pin" ? "PIN" : "Password"}</span>
+                  <input
+                    type="password"
+                    className="settings-input"
+                    value={lockCurrent}
+                    placeholder="Required to change or disable"
+                    onChange={(e) => setLockCurrent(e.target.value)}
+                  />
+                </label>
+              )}
+
+              <label className="settings-field">
+                <span>New {lockMode === "pin" ? "PIN" : "Password"}</span>
+                <input
+                  type="password"
+                  inputMode={lockMode === "pin" ? "numeric" : "text"}
+                  className="settings-input"
+                  value={lockNew}
+                  placeholder={lockMode === "pin" ? "4–8 digits" : "At least 4 chars"}
+                  onChange={(e) => setLockNew(e.target.value)}
+                />
+              </label>
+
+              <label className="settings-field">
+                <span>Confirm {lockMode === "pin" ? "PIN" : "Password"}</span>
+                <input
+                  type="password"
+                  inputMode={lockMode === "pin" ? "numeric" : "text"}
+                  className="settings-input"
+                  value={lockConfirm}
+                  placeholder="Re-enter to confirm"
+                  onChange={(e) => setLockConfirm(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div className="settings-inline-actions">
+              <button
+                type="button"
+                className="primary-btn compact-btn"
+                disabled={lockBusy || lockNew.trim().length < 4}
+                onClick={() => void handleConfigureLock()}
+              >
+                <Lock size={13} />
+                <span>
+                  {lockBusy
+                    ? "Saving…"
+                    : lockStatus.enabled
+                      ? "Update Access Lock"
+                      : "Enable Access Lock"}
+                </span>
+              </button>
+              {lockStatus.enabled && (
+                <button
+                  type="button"
+                  className="ghost-toolbar-btn settings-danger-btn"
+                  disabled={lockBusy || !lockCurrent.trim()}
+                  onClick={() => void handleDisableLock()}
+                >
+                  Disable Lock
+                </button>
+              )}
+            </div>
+
+            {lockMsg && (
+              <div
+                className={`updater-overall ${lockMsg.kind === "ok" ? "updater-overall-ok" : "updater-overall-error"}`}
+              >
+                <span className="updater-overall-text">{lockMsg.text}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+      </div>
+      )}
 
       {/* Auto-Updater & GitHub Status */}
+      {activeTab === "updates" && (
+      <div
+        id="settings-panel-updates"
+        role="tabpanel"
+        aria-labelledby="settings-tab-updates"
+        className="settings-panel"
+      >
       <section className="settings-card">
         <div className="settings-card-header">
           <ArrowDownCircle size={16} />
@@ -493,6 +1513,8 @@ export function SettingsView({
           <UpdaterStatusPanel />
         </div>
       </section>
+      </div>
+      )}
     </div>
   );
 }

@@ -5,9 +5,11 @@ import {
   Ban,
   Bookmark,
   Crown,
+  Download,
+  Globe,
+  HardDrive,
   Keyboard,
   Maximize2,
-  MessageSquare,
   Minimize2,
   Pause,
   PictureInPicture2,
@@ -19,7 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { ScrollableBar } from "../ui/ScrollableBar";
-import type { PlaybackStreamSet, VideoSummary } from "../../types/app";
+import type { CachedVideoEntry, PlaybackStreamSet, VideoSummary } from "../../types/app";
 import {
   clearNowPlaying,
   closeNativePip,
@@ -52,9 +54,10 @@ interface VideoPlayerViewProps {
   isWantToWatch?: boolean;
   onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
   onRate?: (rating: "LIKE" | "DISLIKE" | "INDIFFERENT") => void;
-  onToggleComments?: () => void;
-  commentsOpen?: boolean;
-  commentsSlot?: React.ReactNode;
+  cachedStreamUrl?: string | null;
+  cachedEntry?: CachedVideoEntry | null;
+  onCacheVideo?: (video: VideoSummary) => void;
+  onDeleteCachedVideo?: (videoId: string) => void;
   recommendationsSlot?: React.ReactNode;
   onFloatingChange?: (floating: boolean) => void;
 }
@@ -98,14 +101,17 @@ export function VideoPlayerView({
   isWantToWatch = false,
   onToggleWantToWatch,
   onRate,
-  onToggleComments,
-  commentsOpen,
-  commentsSlot,
+  cachedStreamUrl = null,
+  cachedEntry = null,
+  onCacheVideo,
+  onDeleteCachedVideo,
   recommendationsSlot,
   onFloatingChange,
 }: VideoPlayerViewProps) {
   const isMini = mode === "mini";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const lastLocalReportRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const iframeProgressRef = useRef<{ time: number; duration: number; reportedStart: boolean }>({
@@ -134,7 +140,9 @@ export function VideoPlayerView({
   const [descExpanded, setDescExpanded] = useState(false);
   const [nativePipActive, setNativePipActive] = useState(false);
   const [pipResumeVersion, setPipResumeVersion] = useState(0);
+  const [preferOnline, setPreferOnline] = useState(false);
   const isDesktopApp = isTauriRuntime();
+  const isUsingCached = Boolean(cachedStreamUrl) && !preferOnline;
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -161,6 +169,8 @@ export function VideoPlayerView({
     setRating("INDIFFERENT");
     setDescExpanded(false);
     setNativePipActive(false);
+    setPreferOnline(false);
+    lastLocalReportRef.current = 0;
     iframeProgressRef.current = {
       time: resumeSeconds,
       duration: streamSet?.details.lengthSeconds ?? video.durationSeconds ?? 0,
@@ -237,14 +247,25 @@ export function VideoPlayerView({
   }, []);
 
   const togglePlayPause = useCallback(() => {
+    if (isUsingCached && localVideoRef.current) {
+      const el = localVideoRef.current;
+      if (el.paused) {
+        void el.play();
+        setIsPlaying(true);
+      } else {
+        el.pause();
+        setIsPlaying(false);
+      }
+      return;
+    }
     const next = !isPlaying;
     sendIframeCommand(next ? "playVideo" : "pauseVideo");
     setIsPlaying(next);
-  }, [isPlaying, sendIframeCommand]);
+  }, [isPlaying, isUsingCached, sendIframeCommand]);
 
-  // Real-time Watch History sync via YouTube IFrame postMessage API.
+  // Real-time Watch History sync via YouTube IFrame postMessage API (when streaming online).
   useEffect(() => {
-    if (!hasReportProgress) return;
+    if (!hasReportProgress || isUsingCached) return;
 
     const sendListen = () => {
       iframeRef.current?.contentWindow?.postMessage(
@@ -332,7 +353,7 @@ export function VideoPlayerView({
         );
       }
     };
-  }, [hasReportProgress, video.id, video.durationSeconds]);
+  }, [hasReportProgress, isUsingCached, video.id, video.durationSeconds]);
 
   // Keyboard shortcuts (`I`/`P` mini-player, `T` theater, `F` fullscreen, `?` help).
   useEffect(() => {
@@ -458,11 +479,19 @@ export function VideoPlayerView({
           togglePlayPause();
           break;
         case "play":
-          sendIframeCommand("playVideo");
+          if (isUsingCached && localVideoRef.current) {
+            void localVideoRef.current.play();
+          } else {
+            sendIframeCommand("playVideo");
+          }
           setIsPlaying(true);
           break;
         case "pause":
-          sendIframeCommand("pauseVideo");
+          if (isUsingCached && localVideoRef.current) {
+            localVideoRef.current.pause();
+          } else {
+            sendIframeCommand("pauseVideo");
+          }
           setIsPlaying(false);
           break;
         case "toggle_pip":
@@ -484,7 +513,7 @@ export function VideoPlayerView({
       unlistenMedia?.();
       unlistenMenu?.();
     };
-  }, [sendIframeCommand, toggleNativePip, togglePlayPause]);
+  }, [isUsingCached, sendIframeCommand, toggleNativePip, togglePlayPause]);
 
   // Keep `<div className="player-stage">` at the exact same React child position
   // across `isMini === false` and `isMini === true` so `<iframe>` never remounts.
@@ -510,7 +539,24 @@ export function VideoPlayerView({
           </div>
 
           <div className="player-topbar-right">
-            {streamSet?.hasPremiumQuality && (
+            {isUsingCached && (
+              <span className="cached-offline-badge">
+                <HardDrive size={11} />
+                Cached Offline{cachedEntry?.qualityLabel ? ` · ${cachedEntry.qualityLabel}` : ""}
+              </span>
+            )}
+            {cachedStreamUrl && (
+              <button
+                type="button"
+                className="ghost-toolbar-btn player-source-toggle"
+                onClick={() => setPreferOnline((v) => !v)}
+                title={isUsingCached ? "Switch to online YouTube player" : "Play from local cache"}
+              >
+                {isUsingCached ? <Globe size={12} /> : <HardDrive size={12} />}
+                <span>{isUsingCached ? "Stream Online" : "Play Cached"}</span>
+              </button>
+            )}
+            {streamSet?.hasPremiumQuality && !isUsingCached && (
               <span className="premium-badge">
                 <Crown size={11} />
                 1080p Premium
@@ -553,6 +599,51 @@ export function VideoPlayerView({
                 </button>
               </div>
             </div>
+          ) : isUsingCached && cachedStreamUrl ? (
+            <video
+              key={cachedStreamUrl}
+              ref={localVideoRef}
+              className="player-local-video"
+              src={cachedStreamUrl}
+              controls
+              autoPlay
+              playsInline
+              onLoadedMetadata={(e) => {
+                const startSec =
+                  initialStartRef.current.id === video.id ? initialStartRef.current.sec : 0;
+                if (startSec > 5 && e.currentTarget.duration > startSec) {
+                  e.currentTarget.currentTime = startSec;
+                }
+              }}
+              onPlay={() => setIsPlaying(true)}
+              onPause={(e) => {
+                setIsPlaying(false);
+                onReportProgressRef.current?.(
+                  Math.floor(e.currentTarget.currentTime),
+                  Math.floor(e.currentTarget.duration || video.durationSeconds || 0),
+                  false,
+                );
+              }}
+              onEnded={(e) => {
+                setIsPlaying(false);
+                onReportProgressRef.current?.(
+                  Math.floor(e.currentTarget.duration || e.currentTarget.currentTime),
+                  Math.floor(e.currentTarget.duration || video.durationSeconds || 0),
+                  true,
+                );
+              }}
+              onTimeUpdate={(e) => {
+                const t = e.currentTarget.currentTime;
+                const d = e.currentTarget.duration || video.durationSeconds || 0;
+                iframeProgressRef.current.time = t;
+                iframeProgressRef.current.duration = d;
+                const now = Date.now();
+                if (t > 1 && now - lastLocalReportRef.current > 10_000) {
+                  lastLocalReportRef.current = now;
+                  onReportProgressRef.current?.(Math.floor(t), Math.floor(d), false);
+                }
+              }}
+            />
           ) : embedUrl ? (
             <iframe
               key={embedUrl}
@@ -693,14 +784,34 @@ export function VideoPlayerView({
                   </>
                 )}
 
-                {onToggleComments && (
+                {cachedEntry?.status === "ready" && onDeleteCachedVideo ? (
                   <button
-                    className={`chip-button ${commentsOpen ? "chip-active" : ""}`}
-                    onClick={onToggleComments}
+                    type="button"
+                    className="chip-button chip-active"
+                    onClick={() => onDeleteCachedVideo(video.id)}
+                    title="Cached locally — click to remove from cache"
                   >
-                    <MessageSquare size={14} />
-                    <span>Comments</span>
+                    <HardDrive size={14} />
+                    <span>Cached</span>
                   </button>
+                ) : cachedEntry?.status === "downloading" || cachedEntry?.status === "queued" ? (
+                  <button type="button" className="chip-button" disabled>
+                    <Download size={14} />
+                    <span>Caching {cachedEntry.progressPercent}%</span>
+                  </button>
+                ) : (
+                  onCacheVideo &&
+                  !video.isLive && (
+                    <button
+                      type="button"
+                      className="chip-button"
+                      onClick={() => onCacheVideo(video)}
+                      title="Download this video to local cache for offline playback"
+                    >
+                      <Download size={14} />
+                      <span>Cache Video</span>
+                    </button>
+                  )
                 )}
 
                 {onToggleWantToWatch && (
@@ -813,7 +924,6 @@ export function VideoPlayerView({
             </div>
           </div>
 
-          {commentsOpen && commentsSlot}
           {recommendationsSlot}
         </>
       )}

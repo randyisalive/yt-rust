@@ -25,6 +25,10 @@ interface SearchViewProps {
   onMuteTopic: (video: VideoSummary) => void;
   wantToWatchIds: Set<string>;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
+  cachedVideoIds?: Set<string>;
+  downloadingVideoIds?: Set<string>;
+  onCacheVideo?: (video: VideoSummary) => void;
+  onDeleteCachedVideo?: (videoId: string) => void;
   hoverPreviewEnabled: boolean;
 }
 
@@ -54,6 +58,10 @@ export function SearchView({
   onMuteTopic,
   wantToWatchIds,
   onToggleWantToWatch,
+  cachedVideoIds,
+  downloadingVideoIds,
+  onCacheVideo,
+  onDeleteCachedVideo,
   hoverPreviewEnabled,
 }: SearchViewProps) {
   const [activeFilterLabel, setActiveFilterLabel] = useState("All");
@@ -115,6 +123,10 @@ export function SearchView({
                 onMuteTopic={onMuteTopic}
                 isWantToWatch={wantToWatchIds.has(video.id)}
                 onToggleWantToWatch={onToggleWantToWatch}
+                isCached={cachedVideoIds?.has(video.id)}
+                isDownloading={downloadingVideoIds?.has(video.id)}
+                onCacheVideo={onCacheVideo}
+                onDeleteCachedVideo={onDeleteCachedVideo}
                 hoverPreviewEnabled={hoverPreviewEnabled}
               />
             ))}

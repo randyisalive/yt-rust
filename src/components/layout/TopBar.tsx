@@ -6,6 +6,7 @@ import {
   Clock,
   Crown,
   Info,
+  Lock,
   LogOut,
   Menu,
   Play,
@@ -58,6 +59,8 @@ interface TopBarProps {
   onRefreshAccount: () => void;
   onSearch: (query: string) => void;
   onOpenPalette: () => void;
+  lockEnabled?: boolean;
+  onLockNow?: () => void;
 }
 
 export function TopBar({
@@ -76,6 +79,8 @@ export function TopBar({
   onRefreshAccount,
   onSearch,
   onOpenPalette,
+  lockEnabled = false,
+  onLockNow,
 }: TopBarProps) {
   const [query, setQuery] = useState("");
   const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
@@ -556,6 +561,18 @@ export function TopBar({
           <button className="chip-button" onClick={onOpenSignIn}>
             <User size={14} />
             <span className="signin-btn-label">Sign in</span>
+          </button>
+        )}
+
+        {lockEnabled && onLockNow && (
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onLockNow}
+            title="Lock yt-rust"
+            aria-label="Lock yt-rust"
+          >
+            <Lock size={16} />
           </button>
         )}
 

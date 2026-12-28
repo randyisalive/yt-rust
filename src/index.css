@@ -1390,12 +1390,35 @@ a {
 
 .video-channel,
 .video-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
   color: var(--text-muted);
   margin-top: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.video-views {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+
+.video-meta-sep {
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+
+.video-uploaded-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--text-secondary, #b8b8c2);
 }
 
 .load-more-wrap {
@@ -2673,6 +2696,50 @@ a {
 .cl-sec-removed {
   background: var(--accent-soft);
   color: #ff6b81;
+}
+
+.cl-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cl-version-select {
+  min-width: 190px;
+}
+
+.cl-filter-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.cl-clear-search-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+}
+
+.cl-clear-search-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.cl-highlight {
+  background: rgba(250, 204, 21, 0.25);
+  color: #fef08a;
+  border-radius: 3px;
+  padding: 0 2px;
 }
 
 .cl-list {
@@ -5018,4 +5085,614 @@ body.pip-window-root {
   align-items: center;
   gap: 8px;
   margin-top: 4px;
+}
+
+/* =========================================================================
+   Video Cached Badge & Offline Native Player
+   ========================================================================= */
+.video-cached-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.9);
+  color: #062118;
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+
+.video-cached-badge-loading {
+  background: rgba(59, 130, 246, 0.9);
+  color: #08182e;
+}
+
+.cached-offline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #6ee7b7;
+}
+
+.player-source-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.player-local-video {
+  width: 100%;
+  height: 100%;
+  background: #000;
+  display: block;
+  object-fit: contain;
+}
+
+/* =========================================================================
+   Smart Video Cache (AI 9router) — Library & Settings
+   ========================================================================= */
+.smart-cache-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.smart-cache-summary-card {
+  background: var(--bg-surface, #161618);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.smart-cache-summary-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.smart-cache-summary-top h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.smart-cache-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.smart-cache-storage-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.smart-cache-storage-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.smart-cache-storage-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981, #38bdf8);
+  transition: width 0.25s ease;
+}
+
+.smart-cache-status-msg {
+  font-size: 12px;
+  color: var(--text-secondary, #c7c7d1);
+}
+
+.cached-video-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cached-video-row {
+  display: grid;
+  grid-template-columns: 168px 1fr auto;
+  gap: 14px;
+  align-items: center;
+  background: var(--bg-surface, #161618);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+.cached-video-thumb-wrap {
+  position: relative;
+  width: 168px;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  background: #0d0d0f;
+}
+
+.cached-video-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cached-video-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cached-video-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cached-video-title-row h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.cached-video-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.cached-status-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.cached-status-ready {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.cached-status-downloading,
+.cached-status-queued {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+
+.cached-status-failed {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.cached-ai-reason {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #c4b5fd;
+}
+
+.cached-item-progress {
+  max-width: 320px;
+}
+
+.cached-video-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cached-video-actions .ghost-toolbar-btn,
+.cached-video-actions .primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cached-video-actions .ghost-toolbar-btn svg,
+.cached-video-actions .primary-btn svg {
+  flex-shrink: 0;
+}
+
+.settings-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.settings-field-wide,
+.settings-field-full {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.settings-input,
+.settings-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+}
+
+.settings-input:focus,
+.settings-textarea:focus {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.settings-textarea {
+  resize: vertical;
+  min-height: 58px;
+}
+
+.settings-secret-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.router-models-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.router-model-chip {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+/* =========================================================================
+   Access Lock Screen (PIN / Password)
+   ========================================================================= */
+.lock-screen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at top, #1b1b22 0%, #0d0d10 65%);
+  color: var(--text);
+  padding: 20px;
+}
+
+.lock-screen-dragbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+}
+
+.lock-screen-card {
+  width: 100%;
+  max-width: 340px;
+  background: rgba(22, 22, 26, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 28px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(18px);
+}
+
+.lock-screen-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.lock-screen-icon-ring {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.lock-screen-card h1 {
+  margin: 4px 0 0;
+  font-size: 20px;
+}
+
+.lock-screen-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.lock-pin-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  margin-top: 8px;
+}
+
+.lock-pin-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 18px;
+}
+
+.lock-pin-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  background: transparent;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.lock-pin-dot-filled {
+  background: #ffffff;
+  border-color: #ffffff;
+  transform: scale(1.1);
+}
+
+.lock-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 68px);
+  gap: 10px;
+  justify-content: center;
+}
+
+.lock-key-btn {
+  width: 68px;
+  height: 52px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, transform 0.08s ease;
+}
+
+.lock-key-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.lock-key-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.lock-key-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.lock-key-secondary {
+  font-size: 14px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.lock-key-submit {
+  font-size: 14px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.lock-password-form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.lock-password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.lock-password-input {
+  padding-right: 36px;
+}
+
+.lock-eye-btn {
+  position: absolute;
+  right: 8px;
+}
+
+.lock-unlock-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.lock-error-text {
+  font-size: 12px;
+  color: #fca5a5;
+  min-height: 16px;
+}
+
+@media (max-width: 720px) {
+  .cached-video-row {
+    grid-template-columns: 1fr;
+  }
+
+  .cached-video-thumb-wrap {
+    width: 100%;
+  }
+
+  .settings-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* =========================================================================
+   Settings Page Tabbed Navigation
+   ========================================================================= */
+.settings-page {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.settings-tabs-shell {
+  padding: 6px 0 10px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-tabs-bar {
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-tabs-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.settings-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 8px 13px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.settings-tab-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.settings-tab-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 1px;
+}
+
+.settings-tab-btn-active {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.14);
+  font-weight: 600;
+}
+
+.settings-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-secondary, #d4d4d8);
+}
+
+.settings-tab-badge-on {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.settings-panel {
+  animation: settings-panel-in 0.14s ease-out;
+  min-width: 0;
+}
+
+@keyframes settings-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }

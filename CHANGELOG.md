@@ -5,6 +5,77 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.8.17] - 2026-12-28 — Smart Downloads (9router), Access Lock, Data Transfer & Tabbed Settings
+
+### Added
+- **Import / Export YouTube Data (`crates/yt-core/src/data_transfer.rs`, `src-tauri/src/commands/data.rs`, `yt-server`, `SettingsView.tsx`)**:
+  - Added full `yt-rust` JSON backup export/import (subscriptions, watch history, Want to Watch, ratings, video metadata, muted topics, AI flags/overrides, and UI preferences) plus portable Takeout-compatible `subscriptions.csv` export.
+  - Added auto-detecting importer supporting `yt-rust` `.json` backups, Google Takeout `subscriptions.csv`, and Google Takeout `watch-history.json`, with **Merge** or **Replace** mode and instant state refresh under **Settings → Interface & Storage**.
+- **Smart Video Caching & Dedicated Smart Downloads Page (`crates/yt-core/src/smart_cache.rs`, `DownloadsView.tsx`, `LibraryView.tsx`, `SettingsView.tsx`)**:
+  - Added OpenAI-compatible **AI 9router** integration (`http://localhost:20128/v1` default) with endpoint/key/model configuration, live **Test 9router** check, custom AI selection prompt, candidate feed selector, quality cap (`360p`/`720p`/`1080p`), storage/count limits, auto-run schedule, and watched/LRU eviction.
+  - Added pure-Rust downloader with automatic `ffmpeg` detection (including `/opt/homebrew/bin/ffmpeg` and `/usr/local/bin/ffmpeg`) for 720p/1080p remuxing, progressive MP4 fallback, SQLite schema v9 `cached_videos` table, and HTTP `Range` (`206 Partial Content`) offline streaming on both macOS desktop (`/cached-video/<id>`) and `yt-server` (`/api/smart_cache/stream/<id>`).
+  - Added a dedicated **Smart Downloads** navigation page (`DownloadsView.tsx`) in Sidebar, Mobile Bottom Nav, and Command Palette (`⌘K`) with storage bar, status filters (`All`, `Ready`, `AI 9router`, `Downloading`, `Failed`), search, retry, delete, **Configure 9router** shortcut, and offline playback (`<video>` with `Cached Offline` / `Stream Online` toggle).
+  - Added `Cached` / `Caching…` badges and **Download to Local Cache** / **Remove from Local Cache** actions on every video card menu and player toolbar.
+- **PIN / Password Access Lock (`crates/yt-core/src/access_lock.rs`, `LockScreen.tsx`, `TopBar.tsx`, `SettingsView.tsx`)**:
+  - Added optional **4–8 digit PIN** or **Password** lock protecting both macOS desktop startup and `yt-server` web/API access (with pure-Rust SHA-256, 100k-iteration salted KDF, constant-time comparison, 5-attempt 15s cooldown, inactivity auto-lock, and optional `YT_ACCESS_PIN` / `YT_ACCESS_PASSWORD` Docker env vars).
+  - Added full-screen Lock Screen with numeric keypad and password show/hide input, plus TopBar lock button and **Settings → Security & Lock** management.
+- **Tabbed Settings Page UX (`SettingsView.tsx`, `src/index.css`)**:
+  - Organized Settings into 6 clean, non-sticky scrollable tabs (**Feeds & AI**, **Playback**, **Interface & Storage**, **Smart Cache**, **Security & Lock**, **Updates**) with keyboard navigation, dynamic status/count badges, and persisted active tab (`yt-rust:settings-tab`).
+- **Infinite Scroll for Watch Recommendations (`discover.rs`, `App.tsx`)**:
+  - Paginated `/youtubei/v1/next` recommendations strictly from `secondaryResults` (avoiding leaking comments continuation tokens), removed the 24-video cap, and added `InfiniteScrollSentinel` below the player with stale-request guarding (`activeVideoIdRef`).
+- **Video Uploaded Time on Video Cards (`parser.rs`, `VideoCard.tsx`)**:
+  - Added clock icon + non-clipping uploaded time display on video cards and enhanced `lockupViewModel`, `playlistVideoRenderer`, and accessibility-label fallback parsing.
+- **Unreleased Changes + Filterable & Searchable Changelog Page (`ChangelogView.tsx`, `src/index.css`)**:
+  - Updated the in-app **Changelog** page to render the `[Unreleased]` section at the top with an `Upcoming` badge so every new update is immediately visible inside the app.
+  - Added category filter chips (`All`, `Added`, `Fixed`, `Changed`, `Removed`) with live counts, a version selector dropdown, item-level search filtering with a clear button, filter summary bar, and inline match highlighting (`<mark>`).
+
+### Changed
+- **Guaranteed `.dmg` Asset in Every GitHub Release (`.github/workflows/release.yml`, `docs/AUTO_UPDATE.md`)**:
+  - Passed `--bundles app,dmg` explicitly to `tauri-action` and added a post-publish verification/upload step (`gh release upload --clobber`) so every macOS release always includes the universal `.dmg` installer alongside `.app.tar.gz`, `.sig`, and `latest.json`.
+
+### Removed
+- **Show Comments Button (`VideoPlayerView.tsx`, `App.tsx`)**:
+  - Removed the Comments toggle button and drawer slot from the video player (backend comment endpoints kept intact).
+
+### Fixed
+- **`yt-dlp` Output Filename Mismatch (`crates/yt-core/src/smart_cache.rs`)**:
+  - Fixed `yt-dlp completed but output file was not found` caused by `--merge-output-format mp4` appending `.mp4` onto `.mp4.tmp`. Switched to `<id>.ytdlp.%(ext)s` with `--remux-video mp4`, `--no-continue`, `--force-overwrites`, robust output discovery, and cleanup of leftover `.ytdlp.*` / `.mp4.tmp.mp4` temp files.
+- **AI 9router Explanation Language (`smart_cache.rs`, `ipc.ts`, `main.rs`, `commands/smart_cache.rs`)**:
+  - Passed the app/browser system language (`navigator.language` with OS locale fallback via `YT_LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`, and macOS `AppleLanguages`/`AppleLocale`) into the 9router system prompt so every explanation matches your system language.
+- **Watch Online / Play Offline Button Alignment (`src/index.css`)**:
+  - Fixed missing icon spacing and vertical centering on `.cached-video-actions` buttons in **Smart Downloads** and **Library → Smart Downloads**.
+- **Smart Download HTTP 403 PO-Token Bypass (`crates/yt-core/src/player/resolver.rs`, `crates/yt-core/src/smart_cache.rs`)**:
+  - Added `ANDROID_VR` (`Oculus Quest 3`) InnerTube player profile and `PlayerResolver::resolve_all` so downloads automatically fail over across **`ANDROID_VR` → `IOS` → `ANDROID` → `WEB`** whenever YouTube returns HTTP `403` (PO-Token/GVS block) on a single client.
+  - Excluded commonly blocked `itag 160` when alternative formats exist, added automatic `yt-dlp` fallback (when installed on the host, with `--ffmpeg-location`), and surfaced clear `brew install yt-dlp` guidance when all raw clients return HTTP `403`.
+- **Crash on Manual Download / Retry (`src-tauri/src/commands/smart_cache.rs`, `crates/yt-core/src/smart_cache.rs`)**:
+  - Made `cache_video_now` `async` so Tauri executes it on the Tokio runtime instead of panicking with `there is no reactor running` inside `queue_download`, and guarded `Handle::try_current()` in `queue_download` so it returns an error cleanly instead of panicking.
+- **Smart Download "No downloadable MP4 stream found" Error (`crates/yt-core/src/smart_cache.rs`)**:
+  - Enabled adaptive video + audio downloading & `ffmpeg` muxing for **all** qualities including **`360p`** (previously gated to `>= 720p`, failing whenever YouTube omitted progressive `itag 18` MP4 streams).
+  - Added WebM/VP9/AV1/Opus adaptive fallbacks (with smart `ffmpeg` `-c copy` vs `aac`/`libx264` args), automatic **1 MiB HTTP Range chunk fallback** when Googlevideo returns HTTP `403` on unbounded GETs, `ffmpeg` HLS manifest download fallback, and detailed format counts in error messages.
+- **Channel Detail Video User Icon & Metadata (`parser.rs`, `subscriptions.rs`, `ChannelView.tsx`)**:
+  - Fixed `lockupViewModel` row-0 metadata parsing where view counts (`103K views`) were misclassified as `channel_title` on channel pages, added `pageHeaderRenderer` avatar fallback, and backfilled/enriched channel avatars & names on channel video lists including continuation pages.
+
+## [0.8.15] - 2026-12-28 — Automated Cloud Releases on main Version Bumps
+
+### Changed
+- **GitHub Actions Auto-Release on `main` (`.github/workflows/release.yml`, `scripts/bump-version.sh`, `package.json`, `docs/AUTO_UPDATE.md`)**:
+  - Added `check-release` job to verify `Cargo.toml`, `package.json`, and `src-tauri/tauri.conf.json` version sync and automatically build, sign, and publish universal macOS GitHub Releases on `main` version bumps (with concurrency & duplicate-release guards).
+  - Exposed `npm run bump` and updated `scripts/bump-version.sh` to keep `package-lock.json` in sync and strip optional leading `v`.
+
+## [0.8.14] - 2026-12-28 — Native macOS Picture-in-Picture & GitHub Auto-Updater Status Checker
+
+### Added
+- **Native Always-on-Top Picture-in-Picture Window (`src-tauri/src/commands/pip.rs`, `PipWindowApp.tsx`)**:
+  - Added native macOS floating PiP window (`⌘⇧P`) with seamless timestamp handoff back to the main player.
+- **GitHub Auto-Updater Status Checker (`UpdaterStatusPanel.tsx`, `src-tauri/src/commands/system.rs`)**:
+  - Added live diagnostics checking Tauri's signed updater plugin, `latest.json` manifest validity, and GitHub Releases assets from both **About yt-rust** and **Settings**.
+
+## [0.8.13] - 2026-12-25 — Signed macOS Auto-Update Pipeline & Stability Fixes
+
+### Added
+- **Signed macOS Auto-Update Pipeline (`tauri-plugin-updater`, `.github/workflows/release.yml`, `scripts/release.sh`)**:
+  - Added Ed25519-signed in-app auto-updates via GitHub Releases with background launch checks, live download progress banner, and **Check for Updates…** menu item.
+
 ### Fixed
 - **YouTube Error 150 ("This video is unavailable") in Embedded Player (`crates/yt-core/src/player/proxy.rs`, `src/components/player/VideoPlayerView.tsx`)**:
   - Root cause: YouTube rejects embedded iframes whose `Referer` / `origin` uses the raw loopback IP `http://127.0.0.1:<port>`, returning `onError: 150` even for videos that allow embedding (e.g. `pwttrLqfhPM`, `JJ3EbHJsXWQ`, `dQw4w9WgXcQ`).

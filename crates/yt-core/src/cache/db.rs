@@ -9,7 +9,33 @@ use crate::bandwidth::HourlyBandwidthBucket;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_SCHEMA_VERSION: u32 = 9;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedVideoEntry {
+    pub video_id: String,
+    pub title: String,
+    pub channel_id: Option<String>,
+    pub channel_title: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub duration_seconds: Option<u64>,
+    pub duration_text: Option<String>,
+    pub view_count_text: Option<String>,
+    pub published_text: Option<String>,
+    pub file_path: String,
+    pub mime_type: String,
+    pub quality_label: Option<String>,
+    pub file_size_bytes: u64,
+    pub status: String,
+    pub progress_percent: u8,
+    pub ai_selected: bool,
+    pub ai_reason: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: i64,
+    pub completed_at: Option<i64>,
+    pub last_accessed_at: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1621,6 +1647,512 @@ impl Database {
             last_7_days,
         })
     }
+
+    pub fn upsert_cached_video(&self, entry: &CachedVideoEntry) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO cached_videos (
+                video_id, title, channel_id, channel_title, thumbnail_url,
+                duration_seconds, duration_text, view_count_text, published_text,
+                file_path, mime_type, quality_label, file_size_bytes,
+                status, progress_percent, ai_selected, ai_reason, error_message,
+                created_at, completed_at, last_accessed_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12, ?13,
+                ?14, ?15, ?16, ?17, ?18,
+                ?19, ?20, ?21
+            )
+            ON CONFLICT(video_id) DO UPDATE SET
+                title = excluded.title,
+                channel_id = COALESCE(excluded.channel_id, cached_videos.channel_id),
+                channel_title = COALESCE(excluded.channel_title, cached_videos.channel_title),
+                thumbnail_url = COALESCE(excluded.thumbnail_url, cached_videos.thumbnail_url),
+                duration_seconds = COALESCE(excluded.duration_seconds, cached_videos.duration_seconds),
+                duration_text = COALESCE(excluded.duration_text, cached_videos.duration_text),
+                view_count_text = COALESCE(excluded.view_count_text, cached_videos.view_count_text),
+                published_text = COALESCE(excluded.published_text, cached_videos.published_text),
+                file_path = excluded.file_path,
+                mime_type = excluded.mime_type,
+                quality_label = excluded.quality_label,
+                file_size_bytes = excluded.file_size_bytes,
+                status = excluded.status,
+                progress_percent = excluded.progress_percent,
+                ai_selected = excluded.ai_selected,
+                ai_reason = COALESCE(excluded.ai_reason, cached_videos.ai_reason),
+                error_message = excluded.error_message,
+                completed_at = excluded.completed_at,
+                last_accessed_at = excluded.last_accessed_at;",
+            params![
+                entry.video_id,
+                entry.title,
+                entry.channel_id,
+                entry.channel_title,
+                entry.thumbnail_url,
+                entry.duration_seconds.map(|d| d as i64),
+                entry.duration_text,
+                entry.view_count_text,
+                entry.published_text,
+                entry.file_path,
+                entry.mime_type,
+                entry.quality_label,
+                entry.file_size_bytes as i64,
+                entry.status,
+                entry.progress_percent as i64,
+                entry.ai_selected as i64,
+                entry.ai_reason,
+                entry.error_message,
+                entry.created_at,
+                entry.completed_at,
+                entry.last_accessed_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_cached_video_state(
+        &self,
+        video_id: &str,
+        status: &str,
+        progress_percent: u8,
+        file_size_bytes: u64,
+        quality_label: Option<&str>,
+        error_message: Option<&str>,
+        completed_at: Option<i64>,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "UPDATE cached_videos
+             SET status = ?2,
+                 progress_percent = ?3,
+                 file_size_bytes = ?4,
+                 quality_label = COALESCE(?5, quality_label),
+                 error_message = ?6,
+                 completed_at = COALESCE(?7, completed_at),
+                 last_accessed_at = ?8
+             WHERE video_id = ?1;",
+            params![
+                video_id,
+                status,
+                progress_percent.min(100) as i64,
+                file_size_bytes as i64,
+                quality_label,
+                error_message,
+                completed_at,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_cached_video(&self, video_id: &str) -> Result<Option<CachedVideoEntry>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let row = conn
+            .query_row(
+                "SELECT
+                    video_id, title, channel_id, channel_title, thumbnail_url,
+                    duration_seconds, duration_text, view_count_text, published_text,
+                    file_path, mime_type, quality_label, file_size_bytes,
+                    status, progress_percent, ai_selected, ai_reason, error_message,
+                    created_at, completed_at, last_accessed_at
+                 FROM cached_videos
+                 WHERE video_id = ?1;",
+                params![video_id],
+                row_to_cached_video,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_cached_videos(&self) -> Result<Vec<CachedVideoEntry>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT
+                video_id, title, channel_id, channel_title, thumbnail_url,
+                duration_seconds, duration_text, view_count_text, published_text,
+                file_path, mime_type, quality_label, file_size_bytes,
+                status, progress_percent, ai_selected, ai_reason, error_message,
+                created_at, completed_at, last_accessed_at
+             FROM cached_videos
+             ORDER BY
+                CASE status
+                    WHEN 'downloading' THEN 0
+                    WHEN 'queued' THEN 1
+                    WHEN 'ready' THEN 2
+                    ELSE 3
+                END,
+                COALESCE(completed_at, created_at) DESC;",
+        )?;
+        let rows = stmt
+            .query_map([], row_to_cached_video)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_cached_video(&self, video_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let path: Option<String> = conn
+            .query_row(
+                "SELECT file_path FROM cached_videos WHERE video_id = ?1;",
+                params![video_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        conn.execute("DELETE FROM cached_videos WHERE video_id = ?1;", params![video_id])?;
+        Ok(path)
+    }
+
+    pub fn clear_cached_videos(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let paths: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT file_path FROM cached_videos;")?;
+            let list = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+            list
+        };
+        conn.execute("DELETE FROM cached_videos;", [])?;
+        Ok(paths)
+    }
+
+    pub fn touch_cached_video(&self, video_id: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "UPDATE cached_videos SET last_accessed_at = ?2 WHERE video_id = ?1;",
+            params![video_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_video_watched(&self, video_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
+        let pct_wp: Option<i64> = conn
+            .query_row(
+                "SELECT percent FROM watch_progress WHERE account_id = ?1 AND video_id = ?2;",
+                params![account_id, video_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if pct_wp.unwrap_or(0) >= 85 {
+            return Ok(true);
+        }
+        let pct_v: Option<i64> = conn
+            .query_row(
+                "SELECT percent_watched FROM videos WHERE id = ?1;",
+                params![video_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(pct_v.unwrap_or(0) >= 85)
+    }
+
+    /// Selects unwatched, non-live, non-short, non-AI candidate videos not yet cached/downloading.
+    pub fn list_smart_cache_candidates(
+        &self,
+        source_feed: &str,
+        max_duration_minutes: u32,
+        limit: usize,
+    ) -> Result<Vec<VideoSummary>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
+        let max_secs: i64 = if max_duration_minutes == 0 {
+            i64::MAX
+        } else {
+            (max_duration_minutes as i64) * 60
+        };
+        let lim = limit.max(1) as i64;
+
+        let map_video = |row: &rusqlite::Row<'_>| -> rusqlite::Result<VideoSummary> {
+            Ok(VideoSummary {
+                id: row.get(0)?,
+                channel_id: row.get(1)?,
+                channel_title: row.get(2)?,
+                channel_avatar_url: row.get(3)?,
+                title: row.get(4)?,
+                thumbnail_url: row.get(5)?,
+                duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                duration_text: row.get(7)?,
+                view_count_text: row.get(8)?,
+                published_text: row.get(9)?,
+                is_live: row.get::<_, i64>(10)? != 0,
+                is_short: row.get::<_, i64>(11)? != 0,
+                percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                is_ai_generated: row.get::<_, i64>(13)? != 0,
+                ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                ai_reasons: row.get(15)?,
+                user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                updated_at: row.get(17)?,
+            })
+        };
+
+        let sql = match source_feed {
+            "want_to_watch" => "
+                SELECT DISTINCT
+                    v.id, v.channel_id, v.channel_title, v.channel_avatar_url,
+                    v.title, v.thumbnail_url, v.duration_seconds, v.duration_text,
+                    v.view_count_text, v.published_text, v.is_live, v.is_short,
+                    COALESCE(wp.percent, v.percent_watched),
+                    v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report, v.updated_at,
+                    wtw.added_at AS sort_ts
+                FROM want_to_watch wtw
+                JOIN videos v ON v.id = wtw.video_id
+                LEFT JOIN watch_progress wp ON wp.account_id = ?1 AND wp.video_id = v.id
+                LEFT JOIN cached_videos cv ON cv.video_id = v.id AND cv.status IN ('ready', 'downloading', 'queued')
+                WHERE wtw.account_id = ?1
+                  AND cv.video_id IS NULL
+                  AND v.is_live = 0
+                  AND v.is_short = 0
+                  AND v.is_ai_generated = 0
+                  AND COALESCE(wp.percent, v.percent_watched) < 80
+                  AND (v.duration_seconds IS NULL OR v.duration_seconds <= ?2)
+                ORDER BY sort_ts DESC
+                LIMIT ?3;",
+            "subscriptions" => "
+                SELECT DISTINCT
+                    v.id, v.channel_id, v.channel_title, v.channel_avatar_url,
+                    v.title, v.thumbnail_url, v.duration_seconds, v.duration_text,
+                    v.view_count_text, v.published_text, v.is_live, v.is_short,
+                    COALESCE(wp.percent, v.percent_watched),
+                    v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report, v.updated_at,
+                    fi.fetched_at AS sort_ts
+                FROM feed_items fi
+                JOIN videos v ON v.id = fi.video_id
+                LEFT JOIN watch_progress wp ON wp.account_id = ?1 AND wp.video_id = v.id
+                LEFT JOIN cached_videos cv ON cv.video_id = v.id AND cv.status IN ('ready', 'downloading', 'queued')
+                WHERE fi.feed_kind = 'subscriptions'
+                  AND cv.video_id IS NULL
+                  AND v.is_live = 0
+                  AND v.is_short = 0
+                  AND v.is_ai_generated = 0
+                  AND COALESCE(wp.percent, v.percent_watched) < 80
+                  AND (v.duration_seconds IS NULL OR v.duration_seconds <= ?2)
+                ORDER BY fi.position ASC, sort_ts DESC
+                LIMIT ?3;",
+            "home" => "
+                SELECT DISTINCT
+                    v.id, v.channel_id, v.channel_title, v.channel_avatar_url,
+                    v.title, v.thumbnail_url, v.duration_seconds, v.duration_text,
+                    v.view_count_text, v.published_text, v.is_live, v.is_short,
+                    COALESCE(wp.percent, v.percent_watched),
+                    v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report, v.updated_at,
+                    fi.fetched_at AS sort_ts
+                FROM feed_items fi
+                JOIN videos v ON v.id = fi.video_id
+                LEFT JOIN watch_progress wp ON wp.account_id = ?1 AND wp.video_id = v.id
+                LEFT JOIN cached_videos cv ON cv.video_id = v.id AND cv.status IN ('ready', 'downloading', 'queued')
+                WHERE fi.feed_kind = 'home'
+                  AND cv.video_id IS NULL
+                  AND v.is_live = 0
+                  AND v.is_short = 0
+                  AND v.is_ai_generated = 0
+                  AND COALESCE(wp.percent, v.percent_watched) < 80
+                  AND (v.duration_seconds IS NULL OR v.duration_seconds <= ?2)
+                ORDER BY fi.position ASC, sort_ts DESC
+                LIMIT ?3;",
+            _ => "
+                SELECT
+                    v.id, v.channel_id, v.channel_title, v.channel_avatar_url,
+                    v.title, v.thumbnail_url, v.duration_seconds, v.duration_text,
+                    v.view_count_text, v.published_text, v.is_live, v.is_short,
+                    COALESCE(wp.percent, v.percent_watched),
+                    v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report, v.updated_at,
+                    CASE
+                        WHEN EXISTS (SELECT 1 FROM want_to_watch w WHERE w.account_id = ?1 AND w.video_id = v.id) THEN 0
+                        WHEN EXISTS (SELECT 1 FROM feed_items f WHERE f.feed_kind = 'subscriptions' AND f.video_id = v.id) THEN 1
+                        WHEN EXISTS (SELECT 1 FROM feed_items f WHERE f.feed_kind = 'home' AND f.video_id = v.id) THEN 2
+                        ELSE 3
+                    END AS priority
+                FROM videos v
+                LEFT JOIN watch_progress wp ON wp.account_id = ?1 AND wp.video_id = v.id
+                LEFT JOIN cached_videos cv ON cv.video_id = v.id AND cv.status IN ('ready', 'downloading', 'queued')
+                WHERE cv.video_id IS NULL
+                  AND v.is_live = 0
+                  AND v.is_short = 0
+                  AND v.is_ai_generated = 0
+                  AND COALESCE(wp.percent, v.percent_watched) < 80
+                  AND (v.duration_seconds IS NULL OR v.duration_seconds <= ?2)
+                ORDER BY priority ASC, v.updated_at DESC
+                LIMIT ?3;",
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map(params![account_id, max_secs, lim], map_video)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Exports all watch progress rows for the active account.
+    pub fn list_all_watch_progress(&self, account_id: &str) -> Result<Vec<WatchProgress>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT video_id, channel_id, watched_seconds, duration_seconds,
+                    percent, is_watched, last_watched_at, synced_to_google
+             FROM watch_progress
+             WHERE account_id = ?1
+             ORDER BY last_watched_at DESC;",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id], |row| {
+                Ok(WatchProgress {
+                    video_id: row.get(0)?,
+                    channel_id: row.get(1)?,
+                    watched_seconds: row.get::<_, i64>(2)?.max(0) as u64,
+                    duration_seconds: row.get::<_, i64>(3)?.max(0) as u64,
+                    percent: row.get::<_, i64>(4)?.clamp(0, 100) as u8,
+                    is_watched: row.get::<_, i64>(5)? != 0,
+                    last_watched_at: row.get(6)?,
+                    synced_to_google: row.get::<_, i64>(7)? != 0,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Exports all local ratings (`LIKE`, `DISLIKE`, etc.) for the active account.
+    pub fn list_all_local_ratings(&self, account_id: &str) -> Result<Vec<(String, String, i64)>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT video_id, rating, updated_at
+             FROM local_ratings
+             WHERE account_id = ?1
+             ORDER BY updated_at DESC;",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Exports videos referenced by watch history, ratings, or want-to-watch for the active account.
+    pub fn list_videos_by_ids(&self, ids: &[String]) -> Result<Vec<VideoSummary>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut out = Vec::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, channel_id, channel_title, channel_avatar_url, title,
+                    thumbnail_url, duration_seconds, duration_text, view_count_text,
+                    published_text, is_live, is_short, percent_watched,
+                    is_ai_generated, ai_score, ai_reasons, user_ai_report, updated_at
+             FROM videos
+             WHERE id = ?1;",
+        )?;
+        for id in ids {
+            if let Some(v) = stmt
+                .query_row(params![id], |row| {
+                    Ok(VideoSummary {
+                        id: row.get(0)?,
+                        channel_id: row.get(1)?,
+                        channel_title: row.get(2)?,
+                        channel_avatar_url: row.get(3)?,
+                        title: row.get(4)?,
+                        thumbnail_url: row.get(5)?,
+                        duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                        duration_text: row.get(7)?,
+                        view_count_text: row.get(8)?,
+                        published_text: row.get(9)?,
+                        is_live: row.get::<_, i64>(10)? != 0,
+                        is_short: row.get::<_, i64>(11)? != 0,
+                        percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                        is_ai_generated: row.get::<_, i64>(13)? != 0,
+                        ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                        ai_reasons: row.get(15)?,
+                        user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                        updated_at: row.get(17)?,
+                    })
+                })
+                .optional()?
+            {
+                out.push(v);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Exports all user AI override reports (`user_ai_report != 0`).
+    pub fn list_user_ai_overrides(
+        &self,
+    ) -> Result<Vec<(String, bool, u8, Option<String>, i8)>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, is_ai_generated, ai_score, ai_reasons, user_ai_report
+             FROM videos
+             WHERE user_ai_report != 0;",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, i64>(2)?.clamp(0, 100) as u8,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?.clamp(-1, 1) as i8,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Clears the active account's local subscriptions, watch progress, want-to-watch,
+    /// ratings, muted topics, and flagged AI channels (used by `replace` import mode).
+    pub fn clear_active_account_transfer_data(&self, account_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "DELETE FROM local_subscriptions WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        conn.execute(
+            "DELETE FROM watch_progress WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        conn.execute(
+            "DELETE FROM want_to_watch WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        conn.execute(
+            "DELETE FROM local_ratings WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        conn.execute("DELETE FROM muted_topics;", [])?;
+        conn.execute("DELETE FROM ai_channels;", [])?;
+        Ok(())
+    }
+}
+
+fn row_to_cached_video(row: &rusqlite::Row<'_>) -> rusqlite::Result<CachedVideoEntry> {
+    Ok(CachedVideoEntry {
+        video_id: row.get(0)?,
+        title: row.get(1)?,
+        channel_id: row.get(2)?,
+        channel_title: row.get(3)?,
+        thumbnail_url: row.get(4)?,
+        duration_seconds: row.get::<_, Option<i64>>(5)?.map(|d| d.max(0) as u64),
+        duration_text: row.get(6)?,
+        view_count_text: row.get(7)?,
+        published_text: row.get(8)?,
+        file_path: row.get(9)?,
+        mime_type: row.get(10)?,
+        quality_label: row.get(11)?,
+        file_size_bytes: row.get::<_, i64>(12)?.max(0) as u64,
+        status: row.get(13)?,
+        progress_percent: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+        ai_selected: row.get::<_, i64>(15)? != 0,
+        ai_reason: row.get(16)?,
+        error_message: row.get(17)?,
+        created_at: row.get(18)?,
+        completed_at: row.get(19)?,
+        last_accessed_at: row.get(20)?,
+    })
 }
 
 fn configure_connection(conn: &Connection) -> Result<()> {
@@ -1910,6 +2442,31 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_watch_progress_channel ON watch_progress(account_id, channel_id);
         CREATE INDEX IF NOT EXISTS idx_watch_progress_recent ON watch_progress(account_id, last_watched_at DESC);
         CREATE INDEX IF NOT EXISTS idx_want_to_watch_added ON want_to_watch(account_id, added_at DESC);
+
+        CREATE TABLE IF NOT EXISTS cached_videos (
+            video_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            channel_id TEXT,
+            channel_title TEXT,
+            thumbnail_url TEXT,
+            duration_seconds INTEGER,
+            duration_text TEXT,
+            view_count_text TEXT,
+            published_text TEXT,
+            file_path TEXT NOT NULL,
+            mime_type TEXT NOT NULL DEFAULT 'video/mp4',
+            quality_label TEXT,
+            file_size_bytes INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'queued',
+            progress_percent INTEGER NOT NULL DEFAULT 0,
+            ai_selected INTEGER NOT NULL DEFAULT 0,
+            ai_reason TEXT,
+            error_message TEXT,
+            created_at INTEGER NOT NULL,
+            completed_at INTEGER,
+            last_accessed_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cached_videos_status ON cached_videos(status, last_accessed_at ASC);
         ",
     )?;
 
@@ -2194,5 +2751,86 @@ mod tests {
         assert!(db.list_local_liked_videos(&alice.id, 10).unwrap().is_empty());
         assert_eq!(db.list_accounts().unwrap().len(), 1);
         assert_eq!(db.list_accounts().unwrap()[0].id, bob.id);
+    }
+
+    #[test]
+    fn cached_videos_crud_and_candidate_selection() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let v1 = VideoSummary {
+            id: "cand1111111".into(),
+            channel_id: Some("UC1".into()),
+            channel_title: Some("Ch 1".into()),
+            channel_avatar_url: None,
+            title: "Great Rust Video".into(),
+            thumbnail_url: None,
+            duration_seconds: Some(600),
+            duration_text: Some("10:00".into()),
+            view_count_text: Some("10K views".into()),
+            published_text: Some("1 day ago".into()),
+            is_live: false,
+            is_short: false,
+            percent_watched: 0,
+            is_ai_generated: false,
+            ai_score: 0,
+            ai_reasons: None,
+            user_ai_report: 0,
+            updated_at: 100,
+        };
+        let v_short = VideoSummary {
+            id: "short222222".into(),
+            is_short: true,
+            ..v1.clone()
+        };
+        db.save_feed_page(FeedKind::Home, "", &[v1.clone(), v_short], None, 100, false)
+            .expect("save home");
+
+        let candidates = db.list_smart_cache_candidates("home", 30, 10).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id, "cand1111111");
+
+        let entry = CachedVideoEntry {
+            video_id: "cand1111111".into(),
+            title: "Great Rust Video".into(),
+            channel_id: Some("UC1".into()),
+            channel_title: Some("Ch 1".into()),
+            thumbnail_url: None,
+            duration_seconds: Some(600),
+            duration_text: Some("10:00".into()),
+            view_count_text: Some("10K views".into()),
+            published_text: Some("1 day ago".into()),
+            file_path: "/tmp/cand1111111.mp4".into(),
+            mime_type: "video/mp4".into(),
+            quality_label: Some("720p".into()),
+            file_size_bytes: 0,
+            status: "downloading".into(),
+            progress_percent: 10,
+            ai_selected: true,
+            ai_reason: Some("Matches Rust interest".into()),
+            error_message: None,
+            created_at: 100,
+            completed_at: None,
+            last_accessed_at: 100,
+        };
+        db.upsert_cached_video(&entry).unwrap();
+        assert!(db.list_smart_cache_candidates("home", 30, 10).unwrap().is_empty());
+
+        db.update_cached_video_state(
+            "cand1111111",
+            "ready",
+            100,
+            12_345_678,
+            Some("720p"),
+            None,
+            Some(120),
+        )
+        .unwrap();
+        let fetched = db.get_cached_video("cand1111111").unwrap().unwrap();
+        assert_eq!(fetched.status, "ready");
+        assert_eq!(fetched.file_size_bytes, 12_345_678);
+        assert!(fetched.ai_selected);
+
+        let deleted = db.delete_cached_video("cand1111111").unwrap();
+        assert_eq!(deleted.as_deref(), Some("/tmp/cand1111111.mp4"));
+        assert!(db.list_cached_videos().unwrap().is_empty());
     }
 }

@@ -14,10 +14,13 @@ import { MuteTopicModal } from "./components/modals/MuteTopicModal";
 import { SwitchVideoModal } from "./components/modals/SwitchVideoModal";
 import { OnboardingView } from "./components/onboarding/OnboardingView";
 import { VideoPlayerView } from "./components/player/VideoPlayerView";
+import { InfiniteScrollSentinel } from "./components/ui/InfiniteScrollSentinel";
+import { LockScreen } from "./components/ui/LockScreen";
 import { UpdateBanner } from "./components/ui/UpdateBanner";
 import { ChangelogView } from "./components/views/ChangelogView";
 import { ChannelView } from "./components/views/ChannelView";
 import { CodeStatsView } from "./components/views/CodeStatsView";
+import { DownloadsView } from "./components/views/DownloadsView";
 import { FoundationHome } from "./components/views/FoundationHome";
 import { HistoryView } from "./components/views/HistoryView";
 import { LibraryView, type LibraryTab } from "./components/views/LibraryView";
@@ -28,20 +31,25 @@ import { UserStatsView } from "./components/views/UserStatsView";
 import {
   addGoogleAccount,
   addMutedTopic,
+  cacheVideoNow,
   checkVideosAiBatch,
   clearAppCache,
+  clearSmartVideoCache,
   createLocalAccount,
+  deleteCachedVideo,
   flagChannelAi,
+  getAccessLockStatus,
   getAppInfo,
   getAuthState,
+  getCachedVideoUrl,
   getCacheStats,
   getChannelPage,
   getDbHealth,
   getGuideChannels,
   getHomeFeed,
   getLibraryPlaylist,
+  getSmartCacheStatus,
   getSubscriptionsFeed,
-  getVideoComments,
   getVideoProgress,
   getVideoRecommendations,
   getWantToWatch,
@@ -54,6 +62,7 @@ import {
   listMutedTopics,
   loadMoreHomeFeed,
   loadMoreSubscriptionsFeed,
+  lockAccessNow,
   markVideoWatched,
   onAuthStateChanged,
   onDeepLinkOpenVideo,
@@ -70,23 +79,25 @@ import {
   reportVideoAi,
   reportWatchProgress,
   resolveVideoPlayer,
+  runSmartDownload,
   searchYouTube,
   setChannelSubscription,
   setWantToWatch,
   signOut,
   startGoogleSignIn,
   switchAccount,
+  unlockAccessLock,
 } from "./lib/ipc";
 import { filterOutAiVideos } from "./lib/aiFilter";
 import { filterOutMutedTopics } from "./lib/topicFilter";
 import {
   DEFAULT_PREFERENCES,
+  type AccessLockStatus,
   type AppInfo,
   type AuthState,
   type CacheStats,
   type Channel,
   type ChannelPageResponse,
-  type CommentItem,
   type DbHealth,
   type FeedResponse,
   type HistoryGroup,
@@ -94,6 +105,7 @@ import {
   type MutedTopic,
   type NavSection,
   type PlaybackStreamSet,
+  type SmartCacheStatus,
   type UpdateCheckResult,
   type UpdateProgress,
   type UserPreferences,
@@ -138,7 +150,10 @@ export function App() {
   const [pendingMuteTopicVideo, setPendingMuteTopicVideo] = useState<VideoSummary | null>(null);
   const [mutedTopics, setMutedTopics] = useState<MutedTopic[]>([]);
   const [recommendations, setRecommendations] = useState<VideoSummary[]>([]);
+  const [recsContinuation, setRecsContinuation] = useState<string | null>(null);
   const [recsLoading, setRecsLoading] = useState(false);
+  const [loadingMoreRecs, setLoadingMoreRecs] = useState(false);
+  const activeVideoIdRef = useRef<string | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [playerFloating, setPlayerFloating] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -195,8 +210,24 @@ export function App() {
   const [playerLoading, setPlayerLoading] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
   const [resumeSeconds, setResumeSeconds] = useState(0);
-  const [commentsOpen, setCommentsOpen] = useState(false);
-  const [comments, setComments] = useState<CommentItem[]>([]);
+  const [activeCachedStreamUrl, setActiveCachedStreamUrl] = useState<string | null>(null);
+
+  // Smart Video Cache (AI 9router)
+  const [smartCacheStatus, setSmartCacheStatus] = useState<SmartCacheStatus | null>(null);
+  const [runningSmartDownload, setRunningSmartDownload] = useState(false);
+  const [smartDownloadMessage, setSmartDownloadMessage] = useState<string | null>(null);
+
+  // Access Lock (PIN / Password)
+  const [lockReady, setLockReady] = useState(false);
+  const [lockStatus, setLockStatus] = useState<AccessLockStatus>({
+    enabled: false,
+    unlocked: true,
+    mode: "pin",
+    autoLockMinutes: 0,
+    envManaged: false,
+  });
+  const [lockError, setLockError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
 
   // Subscriptions & Channels
   const [subsFeed, setSubsFeed] = useState<FeedResponse | null>(null);
@@ -649,6 +680,103 @@ export function App() {
     }
   }, []);
 
+  const refreshSmartCache = useCallback(async () => {
+    const status = await getSmartCacheStatus();
+    if (status) setSmartCacheStatus(status);
+  }, []);
+
+  const handleRunSmartDownload = useCallback(async () => {
+    setRunningSmartDownload(true);
+    setSmartDownloadMessage(null);
+    try {
+      const res = await runSmartDownload();
+      setSmartDownloadMessage(res.message);
+      await refreshSmartCache();
+    } catch (err) {
+      setSmartDownloadMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunningSmartDownload(false);
+    }
+  }, [refreshSmartCache]);
+
+  const handleCacheVideo = useCallback(
+    async (video: VideoSummary) => {
+      try {
+        await cacheVideoNow(video);
+        await refreshSmartCache();
+      } catch (err) {
+        setSmartDownloadMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshSmartCache],
+  );
+
+  const handleDeleteCachedVideo = useCallback(
+    async (videoId: string) => {
+      try {
+        const next = await deleteCachedVideo(videoId);
+        setSmartCacheStatus(next);
+        if (activeVideo?.id === videoId) {
+          setActiveCachedStreamUrl(null);
+        }
+      } catch (err) {
+        setSmartDownloadMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeVideo?.id],
+  );
+
+  const handleClearSmartCache = useCallback(async () => {
+    try {
+      const next = await clearSmartVideoCache();
+      setSmartCacheStatus(next);
+      setActiveCachedStreamUrl(null);
+      setSmartDownloadMessage("Smart video cache cleared.");
+    } catch (err) {
+      setSmartDownloadMessage(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const cachedVideoIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of smartCacheStatus?.items ?? []) {
+      if (item.status === "ready") set.add(item.videoId);
+    }
+    return set;
+  }, [smartCacheStatus?.items]);
+
+  const downloadingVideoIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of smartCacheStatus?.items ?? []) {
+      if (item.status === "downloading" || item.status === "queued") set.add(item.videoId);
+    }
+    return set;
+  }, [smartCacheStatus?.items]);
+
+  const activeCachedEntry = useMemo(
+    () => smartCacheStatus?.items.find((i) => i.videoId === activeVideo?.id) ?? null,
+    [smartCacheStatus?.items, activeVideo?.id],
+  );
+
+  const handleUnlock = useCallback(async (secret: string) => {
+    setUnlocking(true);
+    setLockError(null);
+    try {
+      const next = await unlockAccessLock(secret);
+      setLockStatus(next);
+    } catch (err) {
+      setLockError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUnlocking(false);
+    }
+  }, []);
+
+  const handleLockNow = useCallback(async () => {
+    const next = await lockAccessNow();
+    setLockError(null);
+    setLockStatus(next);
+  }, []);
+
   const fetchLibrary = useCallback(async (tab: LibraryTab) => {
     setActivePlaylist(tab);
     setLibraryLoading(true);
@@ -657,6 +785,8 @@ export function App() {
         const list = await getWantToWatch();
         setWantToWatchVideos(list);
         setWantToWatchIds(new Set(list.map((v) => v.id)));
+      } else if (tab === "CACHE") {
+        await refreshSmartCache();
       } else {
         const feed = await getLibraryPlaylist(tab);
         setLibraryFeed(feed);
@@ -664,7 +794,7 @@ export function App() {
     } finally {
       setLibraryLoading(false);
     }
-  }, []);
+  }, [refreshSmartCache]);
 
   const handleToggleWantToWatch = useCallback(async (video: VideoSummary, want: boolean) => {
     // Optimistic instant UI feedback.
@@ -719,22 +849,36 @@ export function App() {
       }
 
       setActiveVideo(video);
+      activeVideoIdRef.current = video.id;
       setStreamSet(null);
+      setActiveCachedStreamUrl(null);
       setPlayerError(null);
-      setCommentsOpen(false);
-      setComments([]);
       setRecommendations([]);
+      setRecsContinuation(null);
       setRecsLoading(true);
+      setLoadingMoreRecs(false);
       setPlayerLoading(true);
       void recordVideoOpen();
 
+      // Check local offline video cache immediately for instant offline playback.
+      if (cachedVideoIds.has(video.id)) {
+        void getCachedVideoUrl(video.id).then((url) => {
+          if (url) setActiveCachedStreamUrl(url);
+        });
+      }
+
       // Load real YouTube recommendations in parallel so Up Next appears quickly below the player.
-      void getVideoRecommendations(video.id)
-        .then((recs) => {
-          setRecommendations(recs);
-          scanVideosForAi(recs);
+      const requestedId = video.id;
+      void getVideoRecommendations(requestedId)
+        .then((res) => {
+          if (activeVideoIdRef.current !== requestedId) return;
+          setRecommendations(res.videos);
+          setRecsContinuation(res.continuation);
+          scanVideosForAi(res.videos);
         })
-        .finally(() => setRecsLoading(false));
+        .finally(() => {
+          if (activeVideoIdRef.current === requestedId) setRecsLoading(false);
+        });
 
       try {
         const [resolved, progress] = await Promise.all([
@@ -749,7 +893,7 @@ export function App() {
         setPlayerLoading(false);
       }
     },
-    [activeSection, activeVideo?.id, streamSet, prefs.autoResume],
+    [activeSection, activeVideo?.id, streamSet, prefs.autoResume, cachedVideoIds],
   );
 
   // Guard against accidental clicks while watching another video!
@@ -765,13 +909,35 @@ export function App() {
   );
 
   const closePlayer = useCallback(() => {
+    activeVideoIdRef.current = null;
     setActiveVideo(null);
     setStreamSet(null);
-    setCommentsOpen(false);
+    setActiveCachedStreamUrl(null);
+    setRecommendations([]);
+    setRecsContinuation(null);
+    setLoadingMoreRecs(false);
     if (activeSection === "player") {
       setActiveSection(prevSection === "player" ? "home" : prevSection);
     }
   }, [activeSection, prevSection]);
+
+  const handleLoadMoreRecommendations = useCallback(async () => {
+    const currentId = activeVideo?.id;
+    if (!currentId || !recsContinuation || loadingMoreRecs) return;
+    setLoadingMoreRecs(true);
+    try {
+      const next = await getVideoRecommendations(currentId, recsContinuation);
+      if (activeVideoIdRef.current !== currentId) return;
+      scanVideosForAi(next.videos);
+      setRecommendations((prev) => {
+        const seen = new Set(prev.map((v) => v.id));
+        return [...prev, ...next.videos.filter((v) => !seen.has(v.id))];
+      });
+      setRecsContinuation(next.continuation);
+    } finally {
+      if (activeVideoIdRef.current === currentId) setLoadingMoreRecs(false);
+    }
+  }, [activeVideo?.id, recsContinuation, loadingMoreRecs, scanVideosForAi]);
 
   const minimizePlayer = useCallback(() => {
     if (activeSection === "player") {
@@ -933,13 +1099,75 @@ export function App() {
     };
   }, []);
 
+  // Check Access Lock status first on startup & listen for web 401 locked events.
   useEffect(() => {
+    void getAccessLockStatus()
+      .then((st) => setLockStatus(st))
+      .finally(() => setLockReady(true));
+
+    const onLockedEvent = () => {
+      setLockStatus((prev) => ({ ...prev, enabled: true, unlocked: false }));
+    };
+    window.addEventListener("yt-rust:locked", onLockedEvent);
+    return () => window.removeEventListener("yt-rust:locked", onLockedEvent);
+  }, []);
+
+  // Poll Smart Cache progress every 3s while downloads are active.
+  useEffect(() => {
+    if (!smartCacheStatus || smartCacheStatus.downloadingCount === 0) return;
+    const timer = window.setInterval(() => {
+      void refreshSmartCache();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [smartCacheStatus?.downloadingCount, refreshSmartCache]);
+
+  // Resolve cached stream URL if the active video finishes downloading while open.
+  useEffect(() => {
+    if (!activeVideo) return;
+    if (cachedVideoIds.has(activeVideo.id) && !activeCachedStreamUrl) {
+      void getCachedVideoUrl(activeVideo.id).then((url) => {
+        if (url) setActiveCachedStreamUrl(url);
+      });
+    }
+  }, [activeVideo, cachedVideoIds, activeCachedStreamUrl]);
+
+  // Inactivity auto-lock timer (paused while a video is open in full player).
+  useEffect(() => {
+    if (!lockStatus.enabled || !lockStatus.unlocked || lockStatus.autoLockMinutes <= 0) return;
+    let timer: number | null = null;
+    const ms = lockStatus.autoLockMinutes * 60_000;
+    const reset = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      if (activeVideo && activeSection === "player") return;
+      timer = window.setTimeout(() => {
+        void handleLockNow();
+      }, ms);
+    };
+    reset();
+    const events = ["pointerdown", "keydown", "scroll", "mousemove"];
+    for (const ev of events) window.addEventListener(ev, reset, { passive: true });
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      for (const ev of events) window.removeEventListener(ev, reset);
+    };
+  }, [
+    lockStatus.enabled,
+    lockStatus.unlocked,
+    lockStatus.autoLockMinutes,
+    activeVideo,
+    activeSection,
+    handleLockNow,
+  ]);
+
+  useEffect(() => {
+    if (!lockReady || (lockStatus.enabled && !lockStatus.unlocked)) return;
     void refreshDiagnostics();
     void fetchHome(false);
     void getGuideChannels(false).then(setGuideChannels).catch(() => {});
     void getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids)));
     void getWantToWatch().then(setWantToWatchVideos);
     void listMutedTopics().then(setMutedTopics);
+    void refreshSmartCache();
 
     let unlistenAuth: (() => void) | undefined;
     let unlistenFeed: (() => void) | undefined;
@@ -971,7 +1199,7 @@ export function App() {
       unlistenAuth?.();
       unlistenFeed?.();
     };
-  }, [refreshDiagnostics, fetchHome, fetchSubscriptions]);
+  }, [lockReady, lockStatus.enabled, lockStatus.unlocked, refreshDiagnostics, fetchHome, fetchSubscriptions, refreshSmartCache]);
 
   const handleSelectSection = useCallback(
     (section: NavSection) => {
@@ -979,6 +1207,7 @@ export function App() {
       if (section === "subscriptions" && !subsFeed) void fetchSubscriptions(false);
       if (section === "history") void fetchHistory(false);
       if (section === "library") void fetchLibrary(activePlaylist);
+      if (section === "downloads") void refreshSmartCache();
     },
     [
       navigate,
@@ -1371,6 +1600,21 @@ export function App() {
     }
   }, [activeSection]);
 
+  if (!lockReady) {
+    return null;
+  }
+
+  if (lockStatus.enabled && !lockStatus.unlocked) {
+    return (
+      <LockScreen
+        mode={lockStatus.mode}
+        error={lockError}
+        unlocking={unlocking}
+        onUnlock={(secret) => void handleUnlock(secret)}
+      />
+    );
+  }
+
   if (authReady && !authState.isAuthenticated && !skipOnboarding) {
     return (
       <>
@@ -1454,6 +1698,8 @@ export function App() {
           onRefreshAccount={() => void handleRefreshAccount()}
           onSearch={(q) => void runSearch(q)}
           onOpenPalette={() => setPaletteOpen(true)}
+          lockEnabled={lockStatus.enabled}
+          onLockNow={() => void handleLockNow()}
         />
 
         {!isOnline && (
@@ -1504,41 +1750,10 @@ export function App() {
               isWantToWatch={wantToWatchIds.has(activeVideo.id)}
               onToggleWantToWatch={handleToggleWantToWatchStable}
               onRate={(rating) => void rateVideo(activeVideo.id, rating)}
-              commentsOpen={commentsOpen}
-              onToggleComments={() => {
-                const next = !commentsOpen;
-                setCommentsOpen(next);
-                if (next && comments.length === 0) {
-                  void getVideoComments(activeVideo.id).then(setComments);
-                }
-              }}
-              commentsSlot={
-                <div className="comments-drawer">
-                  <h3>Comments ({comments.length})</h3>
-                  {comments.length === 0 ? (
-                    <p className="muted-text">Loading comments...</p>
-                  ) : (
-                    comments.map((c) => (
-                      <div key={c.id} className="comment-item">
-                        {c.authorAvatarUrl ? (
-                          <img src={c.authorAvatarUrl} alt={c.author} className="comment-avatar" />
-                        ) : (
-                          <span className="comment-avatar video-avatar-fallback">
-                            {c.author.slice(0, 1).toUpperCase()}
-                          </span>
-                        )}
-                        <div>
-                          <div className="comment-meta">
-                            <strong>{c.author}</strong>{" "}
-                            <span className="muted-text">{c.publishedText}</span>
-                          </div>
-                          <p className="comment-text">{c.text}</p>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              }
+              cachedStreamUrl={activeCachedStreamUrl}
+              cachedEntry={activeCachedEntry}
+              onCacheVideo={(v) => void handleCacheVideo(v)}
+              onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
               recommendationsSlot={
                 <section className="player-recommendations">
                   <div className="player-recs-header">
@@ -1564,11 +1779,21 @@ export function App() {
                           onMuteTopic={handleRequestMuteTopic}
                           isWantToWatch={wantToWatchIds.has(rec.id)}
                           onToggleWantToWatch={handleToggleWantToWatchStable}
+                          isCached={cachedVideoIds.has(rec.id)}
+                          isDownloading={downloadingVideoIds.has(rec.id)}
+                          onCacheVideo={(v) => void handleCacheVideo(v)}
+                          onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
                           hoverPreviewEnabled={prefs.hoverVideoPreview}
                         />
                       ))}
                     </div>
                   )}
+                  <InfiniteScrollSentinel
+                    hasMore={Boolean(recsContinuation)}
+                    loading={loadingMoreRecs}
+                    onLoadMore={() => void handleLoadMoreRecommendations()}
+                    label="Load more recommendations"
+                  />
                 </section>
               }
             />
@@ -1625,6 +1850,10 @@ export function App() {
               onReportAi={requestReportVideoAi}
               wantToWatchIds={wantToWatchIds}
               onToggleWantToWatch={handleToggleWantToWatchStable}
+              cachedVideoIds={cachedVideoIds}
+              downloadingVideoIds={downloadingVideoIds}
+              onCacheVideo={(v) => void handleCacheVideo(v)}
+              onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
             />
           )}
 
@@ -1646,6 +1875,10 @@ export function App() {
               onMuteTopic={handleRequestMuteTopic}
               wantToWatchIds={wantToWatchIds}
               onToggleWantToWatch={handleToggleWantToWatchStable}
+              cachedVideoIds={cachedVideoIds}
+              downloadingVideoIds={downloadingVideoIds}
+              onCacheVideo={(v) => void handleCacheVideo(v)}
+              onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1681,6 +1914,10 @@ export function App() {
               onMuteTopic={handleRequestMuteTopic}
               wantToWatchIds={wantToWatchIds}
               onToggleWantToWatch={handleToggleWantToWatchStable}
+              cachedVideoIds={cachedVideoIds}
+              downloadingVideoIds={downloadingVideoIds}
+              onCacheVideo={(v) => void handleCacheVideo(v)}
+              onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1703,6 +1940,10 @@ export function App() {
               }}
               onReportAi={requestReportVideoAi}
               onMuteTopic={handleRequestMuteTopic}
+              cachedVideoIds={cachedVideoIds}
+              downloadingVideoIds={downloadingVideoIds}
+              onCacheVideo={(v) => void handleCacheVideo(v)}
+              onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1714,6 +1955,15 @@ export function App() {
               feed={libraryFeed}
               wantToWatchVideos={wantToWatchVideos}
               wantToWatchIds={wantToWatchIds}
+              smartCacheStatus={smartCacheStatus}
+              runningSmartDownload={runningSmartDownload}
+              smartDownloadMessage={smartDownloadMessage}
+              onRunSmartDownload={() => void handleRunSmartDownload()}
+              onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
+              onClearCachedVideos={() => void handleClearSmartCache()}
+              cachedVideoIds={cachedVideoIds}
+              downloadingVideoIds={downloadingVideoIds}
+              onCacheVideo={(v) => void handleCacheVideo(v)}
               loading={libraryLoading}
               onRefresh={() => void fetchLibrary(activePlaylist)}
               onSelectVideo={handleSelectVideoStable}
@@ -1722,6 +1972,29 @@ export function App() {
               onReportAi={requestReportVideoAi}
               onMuteTopic={handleRequestMuteTopic}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
+            />
+          )}
+
+          {activeSection === "downloads" && (
+            <DownloadsView
+              smartCacheStatus={smartCacheStatus}
+              runningSmartDownload={runningSmartDownload}
+              smartDownloadMessage={smartDownloadMessage}
+              onRefresh={() => void refreshSmartCache()}
+              onRunSmartDownload={() => void handleRunSmartDownload()}
+              onRetryVideo={(v) => void handleCacheVideo(v)}
+              onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
+              onClearCachedVideos={() => void handleClearSmartCache()}
+              onSelectVideo={handleSelectVideoStable}
+              onOpenChannel={handleOpenChannelStable}
+              onOpenSettings={() => {
+                try {
+                  window.localStorage.setItem("yt-rust:settings-tab", "smart_cache");
+                } catch {
+                  // ignore storage errors
+                }
+                navigate("settings");
+              }}
             />
           )}
 
@@ -1744,6 +2017,10 @@ export function App() {
               onMuteTopic={handleRequestMuteTopic}
               wantToWatchIds={wantToWatchIds}
               onToggleWantToWatch={handleToggleWantToWatchStable}
+              cachedVideoIds={cachedVideoIds}
+              downloadingVideoIds={downloadingVideoIds}
+              onCacheVideo={(v) => void handleCacheVideo(v)}
+              onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
               hoverPreviewEnabled={prefs.hoverVideoPreview}
             />
           )}
@@ -1774,6 +2051,26 @@ export function App() {
               }}
               isAuthenticated={authState.isAuthenticated}
               onSignOut={() => void handleSignOut()}
+              smartCacheStatus={smartCacheStatus}
+              runningSmartDownload={runningSmartDownload}
+              smartDownloadMessage={smartDownloadMessage}
+              onRefreshSmartCache={refreshSmartCache}
+              onRunSmartDownload={handleRunSmartDownload}
+              onClearSmartCache={handleClearSmartCache}
+              lockStatus={lockStatus}
+              onLockStatusChange={setLockStatus}
+              onLockNow={() => void handleLockNow()}
+              onDataImported={async () => {
+                await Promise.allSettled([
+                  getGuideChannels(true).then(setGuideChannels),
+                  getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids))),
+                  getWantToWatch().then(setWantToWatchVideos),
+                  listMutedTopics().then(setMutedTopics),
+                  fetchHistory(true),
+                  fetchHome(true),
+                  refreshDiagnostics(),
+                ]);
+              }}
             />
           )}
 
