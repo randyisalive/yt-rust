@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
   workflow_dispatch:
@@ -12,6 +13,75 @@ permissions:
   contents: write
 
 jobs:
+  check-release:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check version sync and whether release is needed
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          TAURI_VER="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+
+          if [ "$TAURI_VER" != "$PKG_VER" ] || [ "$TAURI_VER" != "$CARGO_VER" ]; then
+            echo "::error::Version mismatch detected (src-tauri/tauri.conf.json=${TAURI_VER}, package.json=${PKG_VER}, Cargo.toml=${CARGO_VER}). Run 'npm run bump -- <version>' to sync all files."
+            exit 1
+          fi
+
+          TAG="v${TAURI_VER}"
+          echo "version=${TAURI_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "Manual workflow_dispatch triggered for ${TAG}."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GIT_REF" == refs/tags/v* ]]; then
+            if [ "$REF_NAME" != "$TAG" ]; then
+              echo "::error::Git tag '${REF_NAME}' does not match app version '${TAG}'. Run 'npm run bump -- ${REF_NAME#v}' before tagging."
+              exit 1
+            fi
+            echo "Tag push ${TAG} matches app version; releasing."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$GIT_REF" = "refs/heads/main" ]; then
+            TAG_EXISTS=false
+            if [ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+              TAG_EXISTS=true
+            fi
+
+            RELEASE_EXISTS=false
+            if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+              RELEASE_EXISTS=true
+            fi
+
+            if [ "$TAG_EXISTS" = false ] && [ "$RELEASE_EXISTS" = false ]; then
+              echo "New unreleased version ${TAG} detected on main; releasing."
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping release for ${TAG} (tag_exists=${TAG_EXISTS}, release_exists=${RELEASE_EXISTS})."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Not a release event (${EVENT_NAME} on ${GIT_REF}); skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
     runs-on: macos-latest
     steps:
@@ -30,8 +100,11 @@ jobs:
       - run: cargo check --workspace
 
   release-macos:
-    needs: verify
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [check-release, verify]
+    if: needs.check-release.outputs.should_release == 'true'
+    concurrency:
+      group: release-macos-${{ needs.check-release.outputs.tag }}
+      cancel-in-progress: false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,18 +130,25 @@ jobs:
           cache: npm
       - run: npm ci
 
-      - name: Determine release tag
-        id: meta
+      - name: Guard against duplicate release publication
+        id: guard
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ needs.check-release.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; skipping duplicate publication."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
           else
-            VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
-            echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build, sign updater artifacts & publish GitHub Release
+        if: steps.guard.outputs.skip != 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -82,8 +162,8 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
-          tagName: ${{ steps.meta.outputs.tag }}
-          releaseName: "yt-rust ${{ steps.meta.outputs.tag }}"
+          tagName: ${{ needs.check-release.outputs.tag }}
+          releaseName: "yt-rust ${{ needs.check-release.outputs.tag }}"
           releaseBody: |
             See CHANGELOG.md for full release notes.
             Installed macOS apps will update automatically via **yt-rust → Check for Updates…** or the in-app update banner.

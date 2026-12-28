@@ -10,7 +10,7 @@ if [[ $# -lt 1 ]]; then
   exit 1
 fi
 
-NEW_VERSION="$1"
+NEW_VERSION="${1#v}"
 CREATE_TAG="${2:-}"
 
 if [[ ! "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -25,22 +25,35 @@ echo "Bumping yt-rust version to $NEW_VERSION..."
 # 1. Update workspace Cargo.toml
 perl -i -pe "s/^(version\s*=\s*\")[^\"]+(\")/\${1}${NEW_VERSION}\${2}/" "$ROOT_DIR/Cargo.toml"
 
-# 2. Update src-tauri/tauri.conf.json and package.json using Node for safe JSON editing
-node -e '
+# 2. Update src-tauri/tauri.conf.json, package.json, and package-lock.json using Node for safe JSON editing
+LOCK_UPDATED="$(node -e '
 const fs = require("fs");
-const [version, tauriPath, pkgPath] = process.argv.slice(1);
+const [version, tauriPath, pkgPath, lockPath] = process.argv.slice(1);
 for (const filePath of [tauriPath, pkgPath]) {
   const raw = fs.readFileSync(filePath, "utf8");
   const data = JSON.parse(raw);
   data.version = version;
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
 }
-' "$NEW_VERSION" "$ROOT_DIR/src-tauri/tauri.conf.json" "$ROOT_DIR/package.json"
+if (fs.existsSync(lockPath)) {
+  const raw = fs.readFileSync(lockPath, "utf8");
+  const lock = JSON.parse(raw);
+  lock.version = version;
+  if (lock.packages && lock.packages[""]) {
+    lock.packages[""].version = version;
+  }
+  fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n", "utf8");
+  console.log("yes");
+}
+' "$NEW_VERSION" "$ROOT_DIR/src-tauri/tauri.conf.json" "$ROOT_DIR/package.json" "$ROOT_DIR/package-lock.json")"
 
 echo "Updated:"
 echo "  - Cargo.toml"
 echo "  - src-tauri/tauri.conf.json"
 echo "  - package.json"
+if [[ "$LOCK_UPDATED" == "yes" ]]; then
+  echo "  - package-lock.json"
+fi
 
 if [[ "$CREATE_TAG" == "--tag" ]]; then
   git -C "$ROOT_DIR" tag -a "v$NEW_VERSION" -m "Release v$NEW_VERSION"
