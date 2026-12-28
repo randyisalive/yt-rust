@@ -20,7 +20,8 @@ use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::EnvFilter;
 use yt_core::player::proxy::{build_embed_html_for_origin, is_allowed_media_host, is_valid_video_id};
 use yt_core::{
-    export_subscriptions_csv, export_youtube_data, import_youtube_data_content, AccessLockManager,
+    export_subscriptions_csv, export_youtube_data, import_youtube_data_content,
+    reset_local_account_data, AccessLockManager,
     Account, AppInfo, AuthClient, BandwidthCategory, BandwidthStats, BandwidthTracker, Database,
     FeedKind, GoogleSession, InnerTubeClient, MemoryCache, MultiAccountSessionStore,
     PlaybackStreamSet, PlayerResolver, SessionStore, SmartCacheConfig, SmartCacheManager,
@@ -467,6 +468,11 @@ async fn main() {
         .route("/guide", get(guide_handler))
         .route("/channel/{id}", get(channel_handler))
         .route("/channel/{id}/subscribe", post(channel_subscribe_handler))
+        .route("/channel/{id}/ai_playlist", post(channel_ai_playlist_handler))
+        .route(
+            "/channel/{id}/ai_playlist/{playlist_id}",
+            delete(channel_delete_ai_playlist_handler),
+        )
         // History
         .route("/history", get(history_handler))
         .route("/history/progress", post(history_progress_handler))
@@ -516,7 +522,8 @@ async fn main() {
         // Import / Export YouTube Data
         .route("/data/export", post(data_export_handler))
         .route("/data/export_subscriptions_csv", get(data_export_csv_handler))
-        .route("/data/import", post(data_import_handler));
+        .route("/data/import", post(data_import_handler))
+        .route("/data/reset", post(data_reset_handler));
 
     let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
     let log_dir_display = state.log_dir.display().to_string();
@@ -1152,11 +1159,18 @@ async fn channel_handler(
                     v.percent_watched = wp.percent.max(v.percent_watched);
                 }
             }
-            let total = page.videos.len();
+            let total = if tab == "playlists" {
+                page.playlists.len()
+            } else {
+                page.videos.len()
+            };
             let watched = page.videos.iter().filter(|v| v.percent_watched >= 85).count();
+            let ai_playlists = state.db.list_ai_channel_playlists(&id).unwrap_or_default();
             Json(serde_json::json!({
                 "channel": page.channel,
                 "videos": page.videos,
+                "playlists": page.playlists,
+                "aiPlaylists": ai_playlists,
                 "continuation": page.continuation,
                 "tab": tab,
                 "watchedCount": watched,
@@ -1165,6 +1179,78 @@ async fn channel_handler(
             .into_response()
         }
         Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GenerateAiPlaylistReq {
+    channel_title: Option<String>,
+    prompt: Option<String>,
+    language: Option<String>,
+}
+
+async fn channel_ai_playlist_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    Json(req): Json<GenerateAiPlaylistReq>,
+) -> Response {
+    let session = state.session_store.load().ok().flatten();
+    let mut candidates = state
+        .db
+        .list_channel_cached_videos(&id, 50)
+        .unwrap_or_default();
+    let mut title = req
+        .channel_title
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Channel".to_string());
+
+    if candidates.len() < 5 {
+        if let Ok(vid_page) = state
+            .innertube
+            .fetch_channel(session.as_ref(), &id, "videos", None)
+            .await
+        {
+            if title == "Channel" && !vid_page.channel.title.is_empty() {
+                title = vid_page.channel.title;
+            }
+            let mut seen: std::collections::HashSet<String> =
+                candidates.iter().map(|v| v.id.clone()).collect();
+            for v in vid_page.videos {
+                if !v.is_live && !v.is_short && seen.insert(v.id.clone()) {
+                    let _ = state.db.upsert_video_metadata(&v);
+                    candidates.push(v);
+                }
+            }
+        }
+    }
+
+    match state
+        .smart_cache
+        .generate_ai_channel_playlist(
+            &id,
+            &title,
+            &candidates,
+            req.prompt.as_deref(),
+            req.language.as_deref(),
+        )
+        .await
+    {
+        Ok(pl) => Json(pl).into_response(),
+        Err(err) => api_err(StatusCode::BAD_GATEWAY, err.to_string()),
+    }
+}
+
+async fn channel_delete_ai_playlist_handler(
+    State(state): State<ServerState>,
+    Path((channel_id, playlist_id)): Path<(String, String)>,
+) -> Response {
+    match state
+        .db
+        .delete_ai_channel_playlist(&channel_id, &playlist_id)
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(err) => api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
 }
 
@@ -2249,6 +2335,16 @@ async fn data_import_handler(
             Json(summary).into_response()
         }
         Err(err) => api_err(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+async fn data_reset_handler(State(state): State<ServerState>) -> Response {
+    match reset_local_account_data(&state.db) {
+        Ok(summary) => {
+            state.cache.clear();
+            Json(summary).into_response()
+        }
+        Err(err) => api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
 }
 

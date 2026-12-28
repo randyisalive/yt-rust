@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use yt_core::{Channel, FeedKind, VideoSummary};
+use yt_core::{AiChannelPlaylist, Channel, FeedKind, PlaylistSummary, VideoSummary};
 
 use crate::commands::feed::FeedResponse;
 use crate::AppState;
@@ -12,6 +12,8 @@ use crate::AppState;
 pub struct ChannelPageResponse {
     pub channel: Channel,
     pub videos: Vec<VideoSummary>,
+    pub playlists: Vec<PlaylistSummary>,
+    pub ai_playlists: Vec<AiChannelPlaylist>,
     pub continuation: Option<String>,
     pub tab: String,
     pub watched_count: usize,
@@ -209,34 +211,103 @@ pub async fn get_channel_page(
     let _ = state.db.save_subscribed_channels(&[page.channel.clone()]);
 
     let mut videos = page.videos;
-    // Merge instant local watch_progress ledger so watched badges update immediately.
-    for v in &mut videos {
-        if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
-            v.percent_watched = wp.percent.max(v.percent_watched);
+    let playlists = page.playlists;
+    if tab != "playlists" {
+        // Merge instant local watch_progress ledger so watched badges update immediately.
+        for v in &mut videos {
+            if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
+                v.percent_watched = wp.percent.max(v.percent_watched);
+            }
         }
+
+        let scope = format!("{channel_id}:{tab}");
+        let _ = state.db.save_feed_page(
+            FeedKind::ChannelVideos,
+            &scope,
+            &videos,
+            page.continuation.as_deref(),
+            page.fetched_at,
+            continuation.is_some(),
+        );
     }
 
-    let scope = format!("{channel_id}:{tab}");
-    let _ = state.db.save_feed_page(
-        FeedKind::ChannelVideos,
-        &scope,
-        &videos,
-        page.continuation.as_deref(),
-        page.fetched_at,
-        continuation.is_some(),
-    );
-
+    let ai_playlists = state
+        .db
+        .list_ai_channel_playlists(&channel_id)
+        .unwrap_or_default();
     let watched_count = videos.iter().filter(|v| v.percent_watched >= 85).count();
-    let total_count = videos.len();
+    let total_count = if tab == "playlists" {
+        playlists.len()
+    } else {
+        videos.len()
+    };
 
     Ok(ChannelPageResponse {
         channel: page.channel,
         videos,
+        playlists,
+        ai_playlists,
         continuation: page.continuation,
         tab: page.tab,
         watched_count,
         total_count,
     })
+}
+
+#[tauri::command]
+pub async fn generate_ai_channel_playlist(
+    state: State<'_, AppState>,
+    channel_id: String,
+    channel_title: String,
+    prompt: Option<String>,
+    language: Option<String>,
+) -> Result<AiChannelPlaylist, String> {
+    let session = state.session_store.load().ok().flatten();
+    let mut candidates = state
+        .db
+        .list_channel_cached_videos(&channel_id, 50)
+        .unwrap_or_default();
+
+    if candidates.len() < 5 {
+        if let Ok(vid_page) = state
+            .innertube
+            .fetch_channel(session.as_ref(), &channel_id, "videos", None)
+            .await
+        {
+            let mut seen: std::collections::HashSet<String> =
+                candidates.iter().map(|v| v.id.clone()).collect();
+            for v in vid_page.videos {
+                if !v.is_live && !v.is_short && seen.insert(v.id.clone()) {
+                    let _ = state.db.upsert_video_metadata(&v);
+                    candidates.push(v);
+                }
+            }
+        }
+    }
+
+    state
+        .smart_cache
+        .generate_ai_channel_playlist(
+            &channel_id,
+            &channel_title,
+            &candidates,
+            prompt.as_deref(),
+            language.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_ai_channel_playlist(
+    state: State<'_, AppState>,
+    channel_id: String,
+    playlist_id: String,
+) -> Result<Vec<AiChannelPlaylist>, String> {
+    state
+        .db
+        .delete_ai_channel_playlist(&channel_id, &playlist_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

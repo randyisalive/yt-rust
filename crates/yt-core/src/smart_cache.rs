@@ -15,7 +15,7 @@ use tracing::{info, warn};
 use crate::auth::session::GoogleSession;
 use crate::cache::{CachedVideoEntry, Database};
 use crate::error::{CoreError, Result};
-use crate::models::VideoSummary;
+use crate::models::{AiChannelPlaylist, AiPlaylistItem, VideoSummary};
 use crate::player::proxy::is_valid_video_id;
 use crate::player::{PlaybackStreamSet, PlayerResolver, StreamFormat};
 
@@ -564,6 +564,114 @@ Do not respond in any other language unless the user preferences explicitly requ
             ));
         }
         Ok(selections)
+    }
+
+    /// Generates and persists an AI-curated playlist for a specific YouTube channel using 9router.
+    pub async fn generate_ai_channel_playlist(
+        &self,
+        channel_id: &str,
+        channel_title: &str,
+        candidates: &[VideoSummary],
+        custom_prompt: Option<&str>,
+        language_hint: Option<&str>,
+    ) -> Result<AiChannelPlaylist> {
+        if candidates.is_empty() {
+            return Err(CoreError::Internal(
+                "No videos available for this channel to build an AI playlist.".to_string(),
+            ));
+        }
+
+        let cfg = self.load_config();
+        let lang_tag = resolve_language_tag(language_hint);
+        let lang_name = format_language_name(&lang_tag);
+        let pick_count = candidates.len().clamp(3, 10);
+
+        let lines: Vec<String> = candidates
+            .iter()
+            .take(50)
+            .map(|v| {
+                format!(
+                    "- id={} | title=\"{}\" | duration={} | views={} | uploaded={}",
+                    v.id,
+                    v.title.replace('"', "'"),
+                    v.duration_text.as_deref().unwrap_or("?"),
+                    v.view_count_text.as_deref().unwrap_or("?"),
+                    v.published_text.as_deref().unwrap_or("?")
+                )
+            })
+            .collect();
+
+        let prompt_clean = custom_prompt.map(|s| s.trim()).filter(|s| !s.is_empty());
+        let mut system_prompt = format!(
+            "You are a YouTube playlist curator for yt-rust. \
+Create a cohesive playlist of up to {pick_count} videos from the channel \"{channel_title}\" using ONLY IDs that appear verbatim in the candidate list. \
+Respond ONLY with strict JSON in the exact schema: \
+{{\"title\":\"<playlist title>\",\"description\":\"<1-sentence description>\",\"items\":[{{\"videoId\":\"<id>\",\"reason\":\"<short 1-sentence reason>\"}}]}}. \
+Always write \"title\", \"description\", and every \"reason\" strictly in {lang_name} ({lang_tag})."
+        );
+        if let Some(p) = prompt_clean {
+            system_prompt.push_str("\nUser playlist goal: ");
+            system_prompt.push_str(p);
+        }
+
+        let url = format!("{}/chat/completions", cfg.router_base_url.trim_end_matches('/'));
+        let mut req = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(60))
+            .header("Content-Type", "application/json")
+            .json(&json!({
+                "model": cfg.router_model,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": format!("Channel: {channel_title}\nVideos:\n{}", lines.join("\n")) }
+                ],
+                "temperature": 0.4,
+                "stream": false
+            }));
+        if !cfg.router_api_key.trim().is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", cfg.router_api_key.trim()));
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| CoreError::Internal(format!("9router request failed: {e}")))?;
+        if !resp.status().is_success() {
+            let code = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Internal(format!(
+                "9router returned HTTP {code}: {}",
+                text.chars().take(240).collect::<String>()
+            )));
+        }
+
+        let payload: Value = resp
+            .json()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Invalid 9router JSON response: {e}")))?;
+        let content = payload
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                CoreError::Internal("9router response missing choices[0].message.content".to_string())
+            })?;
+
+        let playlist = parse_9router_playlist(
+            content,
+            channel_id,
+            channel_title,
+            candidates,
+            prompt_clean,
+        )
+        .ok_or_else(|| {
+            CoreError::Internal(
+                "9router did not return any valid videos for the AI playlist.".to_string(),
+            )
+        })?;
+
+        self.db.save_ai_channel_playlist(&playlist)?;
+        Ok(playlist)
     }
 
     pub fn queue_download(
@@ -1699,6 +1807,95 @@ pub fn parse_9router_selections(
     out
 }
 
+fn parse_9router_playlist(
+    raw: &str,
+    channel_id: &str,
+    channel_title: &str,
+    candidates: &[VideoSummary],
+    prompt: Option<&str>,
+) -> Option<AiChannelPlaylist> {
+    let stripped = strip_markdown_fences(raw);
+    let parsed: Value = serde_json::from_str(&stripped)
+        .or_else(|_| {
+            if let (Some(s), Some(e)) = (stripped.find('{'), stripped.rfind('}')) {
+                if e > s {
+                    return serde_json::from_str::<Value>(&stripped[s..=e]);
+                }
+            }
+            serde_json::from_str::<Value>("{}")
+        })
+        .ok()?;
+
+    let arr = parsed
+        .get("items")
+        .or_else(|| parsed.get("selections"))
+        .or_else(|| parsed.get("videos"))
+        .and_then(|v| v.as_array())?;
+
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    for entry in arr {
+        let vid = entry
+            .get("videoId")
+            .or_else(|| entry.get("video_id"))
+            .or_else(|| entry.get("id"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim());
+        let Some(vid) = vid else {
+            continue;
+        };
+        if !seen.insert(vid.to_string()) {
+            continue;
+        }
+        let Some(video) = candidates.iter().find(|v| v.id == vid) else {
+            continue;
+        };
+        let reason = entry
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Curated by AI 9router.".to_string());
+        items.push(AiPlaylistItem {
+            video: video.clone(),
+            reason,
+        });
+    }
+
+    if items.is_empty() {
+        return None;
+    }
+
+    let title = parsed
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("AI Picks: {channel_title}"));
+    let description = parsed
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("AI-curated playlist for {channel_title}."));
+    let now = Utc::now().timestamp();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+
+    Some(AiChannelPlaylist {
+        id: format!("aipl-{now}-{nanos}"),
+        channel_id: channel_id.to_string(),
+        channel_title: channel_title.to_string(),
+        title,
+        description,
+        prompt: prompt.map(|s| s.to_string()),
+        created_at: now,
+        items,
+    })
+}
+
 fn strip_markdown_fences(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("```") {
@@ -1883,5 +2080,50 @@ mod tests {
         remove_temp_files(&dir, "abc12345678");
         assert!(find_ytdlp_output(&dir, "abc12345678", &dir.join("abc12345678.ytdlp.mp4")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_9router_ai_playlist_response() {
+        let mk_video = |id: &str, title: &str| VideoSummary {
+            id: id.into(),
+            channel_id: Some("UCfizhy".into()),
+            channel_title: Some("Fizhy".into()),
+            channel_avatar_url: None,
+            title: title.into(),
+            thumbnail_url: None,
+            duration_seconds: Some(600),
+            duration_text: Some("10:00".into()),
+            view_count_text: None,
+            published_text: None,
+            is_live: false,
+            is_short: false,
+            percent_watched: 0,
+            is_ai_generated: false,
+            ai_score: 0,
+            ai_reasons: None,
+            user_ai_report: 0,
+            updated_at: 0,
+        };
+        let candidates = vec![
+            mk_video("vidAAAA1111", "Mystery 1"),
+            mk_video("vidBBBB2222", "Mystery 2"),
+        ];
+        let raw = r#"```json
+{
+  "title": "Deep Mysteries",
+  "description": "Best starting videos from Fizhy.",
+  "items": [
+    { "videoId": "vidAAAA1111", "reason": "Strong intro" },
+    { "videoId": "invalidID", "reason": "Dropped" },
+    { "videoId": "vidBBBB2222", "reason": "Great follow-up" }
+  ]
+}
+```"#;
+        let pl = parse_9router_playlist(raw, "UCfizhy", "Fizhy", &candidates, Some("Best intros"))
+            .expect("parsed playlist");
+        assert_eq!(pl.title, "Deep Mysteries");
+        assert_eq!(pl.items.len(), 2);
+        assert_eq!(pl.items[0].video.id, "vidAAAA1111");
+        assert_eq!(pl.prompt.as_deref(), Some("Best intros"));
     }
 }

@@ -117,6 +117,38 @@ pub struct FeedItem {
     pub fetched_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistSummary {
+    pub id: String,
+    pub title: String,
+    pub thumbnail_url: Option<String>,
+    pub video_count_text: Option<String>,
+    pub channel_id: Option<String>,
+    pub channel_title: Option<String>,
+    pub updated_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPlaylistItem {
+    pub video: VideoSummary,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChannelPlaylist {
+    pub id: String,
+    pub channel_id: String,
+    pub channel_title: String,
+    pub title: String,
+    pub description: String,
+    pub prompt: Option<String>,
+    pub created_at: i64,
+    pub items: Vec<AiPlaylistItem>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WatchedFilter {

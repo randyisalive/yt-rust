@@ -1,7 +1,7 @@
 use chrono::Utc;
 use serde_json::Value;
 
-use crate::models::VideoSummary;
+use crate::models::{PlaylistSummary, VideoSummary};
 
 /// Extracts a human-readable string from InnerTube's `simpleText`, `content`, or `runs` text objects.
 pub fn extract_text(val: Option<&Value>) -> Option<String> {
@@ -526,6 +526,234 @@ pub fn parse_browse_feed(payload: &Value) -> (Vec<VideoSummary>, Option<String>)
     (videos, continuation)
 }
 
+/// Recursively walks an InnerTube Channel `Playlists` payload to collect creator playlists
+/// from `gridPlaylistRenderer`, `playlistRenderer`, and modern `lockupViewModel` (`LOCKUP_CONTENT_TYPE_PLAYLIST`).
+pub fn parse_browse_playlists(payload: &Value) -> (Vec<PlaylistSummary>, Option<String>) {
+    let mut playlists = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut continuation = None;
+
+    collect_playlists_and_continuation(payload, &mut playlists, &mut seen, &mut continuation, 0);
+
+    (playlists, continuation)
+}
+
+pub fn parse_playlist_renderer(renderer: &Value) -> Option<PlaylistSummary> {
+    let raw_id = renderer.get("playlistId")?.as_str()?.trim();
+    if raw_id.is_empty() {
+        return None;
+    }
+    let id = raw_id.strip_prefix("VL").unwrap_or(raw_id).to_string();
+    let title = extract_text(renderer.get("title"))?;
+
+    let thumbnail_url = pick_thumbnail(renderer.get("thumbnail"))
+        .or_else(|| pick_thumbnail(renderer.pointer("/thumbnails/0")))
+        .or_else(|| {
+            renderer
+                .pointer("/thumbnailRenderer/playlistVideoThumbnailRenderer/thumbnail")
+                .and_then(|t| pick_thumbnail(Some(t)))
+        });
+
+    let video_count_text = extract_text(renderer.get("videoCountShortText"))
+        .or_else(|| extract_text(renderer.get("videoCountText")))
+        .or_else(|| {
+            renderer
+                .get("videoCount")
+                .and_then(|v| v.as_str())
+                .map(|c| format!("{c} videos"))
+        });
+
+    let owner_run = renderer
+        .pointer("/shortBylineText/runs/0")
+        .or_else(|| renderer.pointer("/longBylineText/runs/0"));
+    let channel_title = owner_run
+        .and_then(|r| r.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()));
+    let channel_id = owner_run
+        .and_then(|r| {
+            r.pointer("/navigationEndpoint/browseEndpoint/browseId")
+                .and_then(|v| v.as_str())
+        })
+        .map(|s| s.to_string());
+
+    let updated_text = extract_text(renderer.get("publishedTimeText"))
+        .or_else(|| extract_text(renderer.pointer("/sidebarThumbnails/0")));
+
+    Some(PlaylistSummary {
+        id,
+        title,
+        thumbnail_url,
+        video_count_text,
+        channel_id,
+        channel_title,
+        updated_text,
+    })
+}
+
+pub fn parse_playlist_lockup(vm: &Value) -> Option<PlaylistSummary> {
+    let content_type = vm
+        .get("contentType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !content_type.contains("PLAYLIST") {
+        return None;
+    }
+
+    let raw_id = vm
+        .get("contentId")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            vm.pointer("/rendererContext/commandContext/onTap/innertubeCommand/browseEndpoint/browseId")
+                .and_then(|v| v.as_str())
+        })?
+        .trim();
+    if raw_id.is_empty() {
+        return None;
+    }
+    let id = raw_id.strip_prefix("VL").unwrap_or(raw_id).to_string();
+
+    let meta = vm
+        .pointer("/metadata/lockupMetadataViewModel")
+        .unwrap_or(&Value::Null);
+    let title = extract_text(meta.get("title"))?;
+
+    let thumb_vm = vm
+        .pointer("/contentImage/collectionThumbnailViewModel/primaryThumbnail/thumbnailViewModel")
+        .or_else(|| vm.pointer("/contentImage/thumbnailViewModel"));
+    let thumbnail_url = thumb_vm.and_then(|tv| pick_thumbnail(tv.get("image")));
+
+    let mut video_count_text: Option<String> = None;
+    if let Some(overlays) = thumb_vm
+        .and_then(|tv| tv.get("overlays"))
+        .and_then(|v| v.as_array())
+    {
+        for ov in overlays {
+            if let Some(badges) = ov
+                .pointer("/thumbnailOverlayBadgeViewModel/thumbnailBadges")
+                .and_then(|v| v.as_array())
+            {
+                for b in badges {
+                    if let Some(txt) = b
+                        .pointer("/thumbnailBadgeViewModel/text")
+                        .and_then(|v| v.as_str())
+                    {
+                        if !txt.trim().is_empty() && video_count_text.is_none() {
+                            video_count_text = Some(txt.trim().to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut channel_id: Option<String> = None;
+    let mut channel_title: Option<String> = None;
+    let mut updated_text: Option<String> = None;
+    if let Some(rows) = meta
+        .pointer("/metadata/contentMetadataViewModel/metadataRows")
+        .and_then(|v| v.as_array())
+    {
+        for row in rows {
+            let Some(parts) = row.get("metadataParts").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for part in parts {
+                let Some(txt) = extract_text(part.get("text")) else {
+                    continue;
+                };
+                let trimmed = txt.trim();
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.contains("view full playlist") {
+                    continue;
+                }
+                if let Some(bid) = part
+                    .pointer("/text/commandRuns/0/onTap/innertubeCommand/browseEndpoint/browseId")
+                    .and_then(|v| v.as_str())
+                {
+                    if bid.starts_with("UC") && channel_id.is_none() {
+                        channel_id = Some(bid.to_string());
+                        channel_title = Some(trimmed.to_string());
+                        continue;
+                    }
+                }
+                if lower.contains("video") && video_count_text.is_none() {
+                    video_count_text = Some(trimmed.to_string());
+                } else if (is_relative_time_text(trimmed) || lower.contains("updated"))
+                    && updated_text.is_none()
+                {
+                    updated_text = Some(trimmed.to_string());
+                } else if channel_title.is_none() && !lower.contains("playlist") {
+                    channel_title = Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    Some(PlaylistSummary {
+        id,
+        title,
+        thumbnail_url,
+        video_count_text,
+        channel_id,
+        channel_title,
+        updated_text,
+    })
+}
+
+fn collect_playlists_and_continuation(
+    node: &Value,
+    playlists: &mut Vec<PlaylistSummary>,
+    seen: &mut std::collections::HashSet<String>,
+    continuation: &mut Option<String>,
+    depth: usize,
+) {
+    if depth > 32 {
+        return;
+    }
+
+    match node {
+        Value::Object(map) => {
+            for key in ["gridPlaylistRenderer", "playlistRenderer"] {
+                if let Some(renderer) = map.get(key) {
+                    if let Some(pl) = parse_playlist_renderer(renderer) {
+                        if seen.insert(pl.id.clone()) {
+                            playlists.push(pl);
+                        }
+                    }
+                    return;
+                }
+            }
+
+            if let Some(lockup) = map.get("lockupViewModel") {
+                if let Some(pl) = parse_playlist_lockup(lockup) {
+                    if seen.insert(pl.id.clone()) {
+                        playlists.push(pl);
+                    }
+                    return;
+                }
+            }
+
+            if continuation.is_none() {
+                if let Some(token) = map.get("continuationItemRenderer").and_then(|ci| {
+                    ci.pointer("/continuationEndpoint/continuationCommand/token")
+                        .and_then(|v| v.as_str())
+                }) {
+                    *continuation = Some(token.to_string());
+                }
+            }
+
+            for val in map.values() {
+                collect_playlists_and_continuation(val, playlists, seen, continuation, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_playlists_and_continuation(item, playlists, seen, continuation, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn extract_continuation(payload: &Value) -> Option<String> {
     let (_, token) = parse_browse_feed(payload);
     token
@@ -895,5 +1123,78 @@ mod tests {
         assert_eq!(v.channel_title, None);
         assert_eq!(v.view_count_text.as_deref(), Some("103K views"));
         assert_eq!(v.published_text.as_deref(), Some("2 days ago"));
+    }
+
+    #[test]
+    fn parses_channel_creator_playlists_grid_and_lockup() {
+        let payload = json!({
+            "contents": [
+                {
+                    "gridPlaylistRenderer": {
+                        "playlistId": "PLgrid12345",
+                        "title": { "runs": [{ "text": "Dark Souls Lore" }] },
+                        "videoCountShortText": { "simpleText": "14 videos" },
+                        "thumbnail": {
+                            "thumbnails": [{ "url": "https://i.ytimg.com/vi/abc/hqdefault.jpg", "width": 480 }]
+                        }
+                    }
+                },
+                {
+                    "lockupViewModel": {
+                        "contentId": "VLPLlockup67890",
+                        "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                        "contentImage": {
+                            "collectionThumbnailViewModel": {
+                                "primaryThumbnail": {
+                                    "thumbnailViewModel": {
+                                        "image": {
+                                            "sources": [{ "url": "https://i.ytimg.com/vi/xyz/hq720.jpg", "width": 720 }]
+                                        },
+                                        "overlays": [{
+                                            "thumbnailOverlayBadgeViewModel": {
+                                                "thumbnailBadges": [{
+                                                    "thumbnailBadgeViewModel": { "text": "8 videos" }
+                                                }]
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        },
+                        "metadata": {
+                            "lockupMetadataViewModel": {
+                                "title": { "content": "Best of Fizhy" },
+                                "metadata": {
+                                    "contentMetadataViewModel": {
+                                        "metadataRows": [
+                                            { "metadataParts": [{ "text": { "content": "Updated 3 days ago" } }] },
+                                            { "metadataParts": [{ "text": { "content": "View full playlist" } }] }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "continuationItemRenderer": {
+                        "continuationEndpoint": {
+                            "continuationCommand": { "token": "PL_CONT_1" }
+                        }
+                    }
+                }
+            ]
+        });
+
+        let (playlists, cont) = parse_browse_playlists(&payload);
+        assert_eq!(playlists.len(), 2);
+        assert_eq!(playlists[0].id, "PLgrid12345");
+        assert_eq!(playlists[0].title, "Dark Souls Lore");
+        assert_eq!(playlists[0].video_count_text.as_deref(), Some("14 videos"));
+        assert_eq!(playlists[1].id, "PLlockup67890");
+        assert_eq!(playlists[1].title, "Best of Fizhy");
+        assert_eq!(playlists[1].video_count_text.as_deref(), Some("8 videos"));
+        assert_eq!(playlists[1].updated_text.as_deref(), Some("Updated 3 days ago"));
+        assert_eq!(cont.as_deref(), Some("PL_CONT_1"));
     }
 }

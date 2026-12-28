@@ -2127,6 +2127,152 @@ impl Database {
         conn.execute("DELETE FROM ai_channels;", [])?;
         Ok(())
     }
+
+    /// Resets the active account's local data (subscriptions, watch history, want-to-watch,
+    /// ratings, muted topics, flagged AI channels, user AI overrides, AI channel playlists,
+    /// and cached feed lists) while preserving the account record, sessions, access lock,
+    /// smart-cache config/files, and bandwidth telemetry.
+    pub fn reset_local_account_data_rows(
+        &self,
+        account_id: &str,
+    ) -> Result<(usize, usize, usize, usize, usize, usize, usize, usize)> {
+        let mut conn = self.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction()?;
+
+        let subs = tx.execute(
+            "DELETE FROM local_subscriptions WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        let history = tx.execute(
+            "DELETE FROM watch_progress WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        let want = tx.execute(
+            "DELETE FROM want_to_watch WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        let ratings = tx.execute(
+            "DELETE FROM local_ratings WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        let muted = tx.execute("DELETE FROM muted_topics;", [])?;
+        let ai_channels = tx.execute("DELETE FROM ai_channels;", [])?;
+        let ai_overrides = tx.execute(
+            "UPDATE videos
+             SET user_ai_report = 0, is_ai_generated = 0, ai_score = 0, ai_reasons = NULL, ai_checked = 0
+             WHERE user_ai_report != 0;",
+            [],
+        )?;
+        let ai_playlists =
+            tx.execute("DELETE FROM meta WHERE key LIKE 'ai_playlists:%';", [])?;
+
+        tx.execute("DELETE FROM feed_items;", [])?;
+        tx.execute("DELETE FROM channels;", [])?;
+        tx.execute("UPDATE videos SET percent_watched = 0;", [])?;
+        tx.execute(
+            "DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';",
+            [],
+        )?;
+
+        tx.commit()?;
+        Ok((
+            subs,
+            history,
+            want,
+            ratings,
+            muted,
+            ai_channels,
+            ai_overrides,
+            ai_playlists,
+        ))
+    }
+
+    /// Loads saved AI-curated playlists for a specific channel from `meta`.
+    pub fn list_ai_channel_playlists(
+        &self,
+        channel_id: &str,
+    ) -> Result<Vec<crate::models::AiChannelPlaylist>> {
+        let key = format!("ai_playlists:{channel_id}");
+        let raw = self.get_meta(&key)?.unwrap_or_default();
+        if raw.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    /// Saves or updates an AI-curated playlist for a channel (most recent first, max 20 per channel).
+    pub fn save_ai_channel_playlist(
+        &self,
+        playlist: &crate::models::AiChannelPlaylist,
+    ) -> Result<Vec<crate::models::AiChannelPlaylist>> {
+        let mut list = self.list_ai_channel_playlists(&playlist.channel_id)?;
+        list.retain(|p| p.id != playlist.id);
+        list.insert(0, playlist.clone());
+        list.truncate(20);
+        let key = format!("ai_playlists:{}", playlist.channel_id);
+        let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+        self.set_meta(&key, &json)?;
+        Ok(list)
+    }
+
+    /// Deletes an AI-curated playlist by ID for a channel.
+    pub fn delete_ai_channel_playlist(
+        &self,
+        channel_id: &str,
+        playlist_id: &str,
+    ) -> Result<Vec<crate::models::AiChannelPlaylist>> {
+        let mut list = self.list_ai_channel_playlists(channel_id)?;
+        list.retain(|p| p.id != playlist_id);
+        let key = format!("ai_playlists:{channel_id}");
+        let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+        self.set_meta(&key, &json)?;
+        Ok(list)
+    }
+
+    /// Lists cached videos belonging to a specific channel (non-short, non-live).
+    pub fn list_channel_cached_videos(
+        &self,
+        channel_id: &str,
+        limit: usize,
+    ) -> Result<Vec<VideoSummary>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let lim = limit.max(1) as i64;
+        let mut stmt = conn.prepare(
+            "SELECT id, channel_id, channel_title, channel_avatar_url, title,
+                    thumbnail_url, duration_seconds, duration_text, view_count_text,
+                    published_text, is_live, is_short, percent_watched,
+                    is_ai_generated, ai_score, ai_reasons, user_ai_report, updated_at
+             FROM videos
+             WHERE channel_id = ?1 AND is_live = 0 AND is_short = 0
+             ORDER BY updated_at DESC
+             LIMIT ?2;",
+        )?;
+        let rows = stmt
+            .query_map(params![channel_id, lim], |row| {
+                Ok(VideoSummary {
+                    id: row.get(0)?,
+                    channel_id: row.get(1)?,
+                    channel_title: row.get(2)?,
+                    channel_avatar_url: row.get(3)?,
+                    title: row.get(4)?,
+                    thumbnail_url: row.get(5)?,
+                    duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                    duration_text: row.get(7)?,
+                    view_count_text: row.get(8)?,
+                    published_text: row.get(9)?,
+                    is_live: row.get::<_, i64>(10)? != 0,
+                    is_short: row.get::<_, i64>(11)? != 0,
+                    percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                    is_ai_generated: row.get::<_, i64>(13)? != 0,
+                    ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                    ai_reasons: row.get(15)?,
+                    user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                    updated_at: row.get(17)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
 }
 
 fn row_to_cached_video(row: &rusqlite::Row<'_>) -> rusqlite::Result<CachedVideoEntry> {

@@ -277,6 +277,8 @@ pub fn run() {
             commands::subscriptions::load_more_subscriptions_feed,
             commands::subscriptions::get_guide_channels,
             commands::subscriptions::get_channel_page,
+            commands::subscriptions::generate_ai_channel_playlist,
+            commands::subscriptions::delete_ai_channel_playlist,
             commands::subscriptions::set_channel_subscription,
             commands::history::get_watch_history,
             commands::history::report_watch_progress,
@@ -332,6 +334,7 @@ pub fn run() {
             commands::data::export_youtube_data,
             commands::data::export_subscriptions_csv,
             commands::data::import_youtube_data,
+            commands::data::reset_local_account_data,
         ]);
 
     let app = builder

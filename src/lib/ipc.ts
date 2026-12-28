@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import changelogRaw from "../../CHANGELOG.md?raw";
 import type {
   AccessLockStatus,
+  AiChannelPlaylist,
   AiCheckResult,
   AppInfo,
   AuthState,
@@ -14,6 +15,7 @@ import type {
   CodeStats,
   CommentItem,
   DataImportSummary,
+  DataResetSummary,
   DbHealth,
   FeedResponse,
   FlaggedAiChannel,
@@ -588,6 +590,44 @@ export async function setChannelSubscription(
   if (isTauriRuntime()) return invoke<boolean>("set_channel_subscription", { channelId, subscribe });
   return apiPost<boolean>(`/api/channel/${encodeURIComponent(channelId)}/subscribe`, { subscribe });
 }
+export async function generateAiChannelPlaylist(params: {
+  channelId: string;
+  channelTitle: string;
+  prompt?: string | null;
+}): Promise<AiChannelPlaylist> {
+  const language =
+    typeof navigator !== "undefined" && navigator.language ? navigator.language : null;
+  if (isTauriRuntime()) {
+    return invoke<AiChannelPlaylist>("generate_ai_channel_playlist", {
+      channelId: params.channelId,
+      channelTitle: params.channelTitle,
+      prompt: params.prompt ?? null,
+      language,
+    });
+  }
+  return apiPost<AiChannelPlaylist>(
+    `/api/channel/${encodeURIComponent(params.channelId)}/ai_playlist`,
+    {
+      channelTitle: params.channelTitle,
+      prompt: params.prompt ?? null,
+      language,
+    },
+  );
+}
+export async function deleteAiChannelPlaylist(
+  channelId: string,
+  playlistId: string,
+): Promise<AiChannelPlaylist[]> {
+  if (isTauriRuntime()) {
+    return invoke<AiChannelPlaylist[]>("delete_ai_channel_playlist", {
+      channelId,
+      playlistId,
+    });
+  }
+  return apiDelete<AiChannelPlaylist[]>(
+    `/api/channel/${encodeURIComponent(channelId)}/ai_playlist/${encodeURIComponent(playlistId)}`,
+  );
+}
 
 // History & Two-Way Watchtime Sync
 export async function getWatchHistory(forceRefresh = false): Promise<HistoryGroup[]> {
@@ -879,6 +919,13 @@ export async function importYoutubeData(
   return apiPost<DataImportSummary>("/api/data/import", { content, mode });
 }
 
+export async function resetLocalAccountData(): Promise<DataResetSummary> {
+  if (isTauriRuntime()) {
+    return invoke<DataResetSummary>("reset_local_account_data");
+  }
+  return apiPost<DataResetSummary>("/api/data/reset");
+}
+
 export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.1.0", title: "Foundation & Versioning", focus: "Tauri v2 + Rust workspace + React TS + L1 moka / L2 SQLite WAL + live version badge", status: "done" },
   { version: "v0.2.0", title: "1-Click Google Onboarding", focus: "Isolated Google Sign-In, OS Keychain / local session, Premium entitlement detection", status: "done" },
@@ -903,7 +950,9 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.8.13", title: "Signed macOS Auto-Update Pipeline", focus: "Ed25519-signed GitHub Releases updater, Error 150 localhost fix, Docker build/log hardening & mobile player UX", status: "done" },
   { version: "v0.8.14", title: "Native macOS PiP & Updater Checker", focus: "Always-on-top Picture-in-Picture window (⌘⇧P) & live GitHub auto-updater status diagnostics", status: "done" },
   { version: "v0.8.15", title: "Automated Cloud Releases on main", focus: "GitHub Actions check-release guard, npm run bump & auto-publish on main version bumps", status: "done" },
-  { version: "v0.8.16", title: "Smart Downloads (9router), Lock & Settings UX", focus: "AI 9router video caching, dedicated Smart Downloads page, PIN/Password lock, tabbed Settings, uploaded time & infinite recs scroll", status: "in_progress" },
+  { version: "v0.8.16", title: "Smart Downloads (9router), Lock & Settings UX", focus: "AI 9router video caching, dedicated Smart Downloads page, PIN/Password lock, tabbed Settings, uploaded time & infinite recs scroll", status: "done" },
+  { version: "v0.8.17", title: "Data Transfer, Download Fixes & Release DMG", focus: "YouTube JSON/CSV import & export, ANDROID_VR/yt-dlp fallback, system-language 9router prompts & guaranteed .dmg release assets", status: "done" },
+  { version: "v0.8.18", title: "Channel Creator Playlists & AI Channel Playlists", focus: "Channel creator playlist parsing & drill-down plus 9router AI-curated channel playlists persisted in SQLite", status: "done" },
   { version: "v0.9.0", title: "Updater & Beta Hardening", focus: "Auto-updater polish, release QA & InnerTube resilience", status: "planned" },
   { version: "v1.0.0", title: "Stable Production Release", focus: "Signed cross-platform builds & final v1.0.0 release", status: "planned" },
 ];

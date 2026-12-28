@@ -2,7 +2,8 @@ use serde_json::Value;
 use tauri::State;
 use yt_core::{
     export_subscriptions_csv as core_export_subs_csv, export_youtube_data as core_export_data,
-    import_youtube_data_content, DataImportSummary, YoutubeDataExport,
+    import_youtube_data_content, reset_local_account_data as core_reset_local_account_data,
+    DataImportSummary, DataResetSummary, YoutubeDataExport,
 };
 
 use crate::AppState;
@@ -31,5 +32,12 @@ pub fn import_youtube_data(
             .map_err(|e| e.to_string())?;
     state.cache.clear();
     let _ = state.db.clear_active_feed_cache();
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn reset_local_account_data(state: State<'_, AppState>) -> Result<DataResetSummary, String> {
+    let summary = core_reset_local_account_data(&state.db).map_err(|e| e.to_string())?;
+    state.cache.clear();
     Ok(summary)
 }

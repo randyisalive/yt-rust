@@ -7,14 +7,17 @@ use crate::auth::session::GoogleSession;
 use crate::auth::signer::{build_auth_headers, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT_VERSION};
 use crate::error::{CoreError, Result};
 use crate::innertube::client::{FeedPage, InnerTubeClient};
-use crate::innertube::parser::{extract_text, parse_browse_feed, pick_thumbnail};
-use crate::models::{Channel, VideoSummary};
+use crate::innertube::parser::{
+    extract_text, parse_browse_feed, parse_browse_playlists, pick_thumbnail,
+};
+use crate::models::{Channel, PlaylistSummary, VideoSummary};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelPage {
     pub channel: Channel,
     pub videos: Vec<VideoSummary>,
+    pub playlists: Vec<PlaylistSummary>,
     pub continuation: Option<String>,
     pub tab: String,
     pub fetched_at: i64,
@@ -101,10 +104,30 @@ impl InnerTubeClient {
         let payload = self
             .browse_with_params(session, channel_id, params, continuation)
             .await?;
-        let (mut videos, next_continuation) = parse_browse_feed(&payload);
         let channel = parse_channel_metadata(&payload, channel_id);
         let fetched_at = Utc::now().timestamp();
 
+        if tab == "playlists" {
+            let (mut playlists, next_continuation) = parse_browse_playlists(&payload);
+            for pl in &mut playlists {
+                if pl.channel_id.is_none() {
+                    pl.channel_id = Some(channel.id.clone());
+                }
+                if pl.channel_title.is_none() && channel.title != "Channel" {
+                    pl.channel_title = Some(channel.title.clone());
+                }
+            }
+            return Ok(ChannelPage {
+                channel,
+                videos: Vec::new(),
+                playlists,
+                continuation: next_continuation,
+                tab: tab.to_string(),
+                fetched_at,
+            });
+        }
+
+        let (mut videos, next_continuation) = parse_browse_feed(&payload);
         for v in &mut videos {
             if v.channel_id.is_none() {
                 v.channel_id = Some(channel.id.clone());
@@ -120,6 +143,7 @@ impl InnerTubeClient {
         Ok(ChannelPage {
             channel,
             videos,
+            playlists: Vec::new(),
             continuation: next_continuation,
             tab: tab.to_string(),
             fetched_at,

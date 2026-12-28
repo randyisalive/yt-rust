@@ -29,8 +29,9 @@ pub use cache::{
 };
 pub use config::{is_newer_semver, ClientConfig, UpdateCheckResult};
 pub use data_transfer::{
-    export_subscriptions_csv, export_youtube_data, import_youtube_data_content, DataImportSummary,
-    ExportedAiOverride, ExportedRating, YoutubeDataExport,
+    export_subscriptions_csv, export_youtube_data, import_youtube_data_content,
+    reset_local_account_data, DataImportSummary, DataResetSummary, ExportedAiOverride,
+    ExportedRating, YoutubeDataExport,
 };
 pub use error::{CoreError, Result};
 pub use innertube::{
@@ -38,7 +39,8 @@ pub use innertube::{
     InnerTubeClient,
 };
 pub use models::{
-    Account, AppInfo, Channel, FeedItem, FeedKind, VideoSummary, WatchProgress, WatchedFilter,
+    Account, AiChannelPlaylist, AiPlaylistItem, AppInfo, Channel, FeedItem, FeedKind,
+    PlaylistSummary, VideoSummary, WatchProgress, WatchedFilter,
 };
 pub use player::{
     PlaybackStreamSet, PlayerResolver, ProxyStats, StreamFormat, StreamProxy, VideoDetails,

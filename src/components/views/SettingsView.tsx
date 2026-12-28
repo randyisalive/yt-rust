@@ -29,12 +29,14 @@ import {
   importYoutubeData,
   listFlaggedAiChannels,
   logResourceStats,
+  resetLocalAccountData,
   saveSmartCacheConfig,
   test9RouterConnection,
 } from "../../lib/ipc";
 import type {
   AccessLockStatus,
   DataImportSummary,
+  DataResetSummary,
   FlaggedAiChannel,
   HomeFeedMode,
   MutedTopic,
@@ -100,6 +102,7 @@ interface SettingsViewProps {
   onLockStatusChange: (next: AccessLockStatus) => void;
   onLockNow: () => void;
   onDataImported?: (summary: DataImportSummary) => Promise<void>;
+  onAccountDataReset?: (summary: DataResetSummary) => Promise<void>;
 }
 
 const DEFAULT_SMART_CACHE_CONFIG: SmartCacheConfig = {
@@ -144,6 +147,7 @@ export function SettingsView({
   onLockStatusChange,
   onLockNow,
   onDataImported,
+  onAccountDataReset,
 }: SettingsViewProps) {
   const [clearing, setClearing] = useState(false);
   const [activeTab, setActiveTab] = useState<SettingsTab>(readInitialSettingsTab);
@@ -179,6 +183,38 @@ export function SettingsView({
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const [transferBusy, setTransferBusy] = useState(false);
   const [transferMsg, setTransferMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  // Reset local account data state
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetMsg, setResetMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const handleResetLocalAccountData = async () => {
+    setResetBusy(true);
+    setResetMsg(null);
+    try {
+      const summary = await resetLocalAccountData();
+      for (const key of [
+        "yt-rust:home-mode",
+        "yt-rust:selected-home-channels",
+        "yt-rust:search-history",
+      ] as const) {
+        try {
+          window.localStorage.removeItem(key);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      setFlaggedChannels([]);
+      setResetConfirmOpen(false);
+      await onAccountDataReset?.(summary);
+      setResetMsg({ kind: "ok", text: summary.message });
+    } catch (err) {
+      setResetMsg({ kind: "err", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   const triggerDownloadFile = (filename: string, content: string, mimeType: string) => {
     const blob = new Blob([content], { type: mimeType });
@@ -994,6 +1030,64 @@ export function SettingsView({
               className={`updater-overall ${transferMsg.kind === "ok" ? "updater-overall-ok" : "updater-overall-error"}`}
             >
               <span className="updater-overall-text">{transferMsg.text}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="settings-row settings-row-col">
+          <div className="settings-label">
+            <RotateCcw size={13} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+            Reset local account data
+          </div>
+          <div className="settings-desc">
+            Wipes the active account&apos;s local subscriptions, watch history, Want to Watch,
+            ratings, muted topics, AI flags &amp; overrides, AI channel playlists, cached feeds,
+            and local home/search filters. Keeps your login, PIN/password lock, 9router config,
+            and downloaded videos intact.
+          </div>
+
+          {!resetConfirmOpen ? (
+            <div className="settings-inline-actions">
+              <button
+                type="button"
+                className="ghost-toolbar-btn settings-danger-btn"
+                disabled={resetBusy}
+                onClick={() => {
+                  setResetMsg(null);
+                  setResetConfirmOpen(true);
+                }}
+              >
+                <Trash2 size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
+                Reset Local Data
+              </button>
+            </div>
+          ) : (
+            <div className="settings-inline-actions">
+              <button
+                type="button"
+                className="ghost-toolbar-btn settings-danger-btn"
+                disabled={resetBusy}
+                onClick={() => void handleResetLocalAccountData()}
+              >
+                <Trash2 size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
+                {resetBusy ? "Resetting…" : "Confirm Reset"}
+              </button>
+              <button
+                type="button"
+                className="chip-button"
+                disabled={resetBusy}
+                onClick={() => setResetConfirmOpen(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {resetMsg && (
+            <div
+              className={`updater-overall ${resetMsg.kind === "ok" ? "updater-overall-ok" : "updater-overall-error"}`}
+            >
+              <span className="updater-overall-text">{resetMsg.text}</span>
             </div>
           )}
         </div>

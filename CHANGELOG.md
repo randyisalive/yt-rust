@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.8.18] - 2026-12-28 — Channel Creator Playlists, AI Channel Playlists & Reset Local Data
+
+### Added
+- **Reset Local Account Data (`crates/yt-core/src/cache/db.rs`, `data_transfer.rs`, `src-tauri/src/commands/data.rs`, `crates/yt-server/src/main.rs`, `SettingsView.tsx`)**:
+  - Added a **Reset Local Data** action under **Settings → Interface & Storage** with an inline **Confirm Reset / Cancel** step.
+  - Transactionally clears the active account's local subscriptions, watch history, Want to Watch, ratings, muted topics, flagged AI channels, user AI overrides, AI channel playlists (`ai_playlists:*`), cached feed lists, and local UI personalization (`yt-rust:home-mode`, `yt-rust:selected-home-channels`, `yt-rust:search-history`), while keeping your account record, sessions, PIN/password lock, 9router config, smart-downloaded files, and other accounts intact.
+  - Wired Tauri command `reset_local_account_data` and `yt-server` route `POST /api/data/reset`.
+- **Channel Creator Playlists (`crates/yt-core/src/innertube/parser.rs`, `subscriptions.rs`, `ChannelView.tsx`, `App.tsx`)**:
+  - Parsed YouTube creator playlists from `gridPlaylistRenderer`, `playlistRenderer`, and `lockupViewModel` (`LOCKUP_CONTENT_TYPE_PLAYLIST`) on channel **Playlists** tabs, with continuation pagination and deduplication.
+  - Added playlist card grid (thumbnail, video count overlay, search filter, infinite scroll) and in-channel drill-down view powered by `getLibraryPlaylist` with **Back to Playlists** and **Play First** actions.
+- **AI Channel Playlists via 9router (`crates/yt-core/src/smart_cache.rs`, `cache/db.rs`, `src-tauri/src/commands/subscriptions.rs`, `crates/yt-server/src/main.rs`, `ChannelView.tsx`)**:
+  - Added **Generate AI Playlist** with an optional custom goal prompt, using the configured 9router endpoint and the app/system language (`navigator.language` with OS locale fallback) to curate playlists from a channel's videos (auto-fetching channel videos if fewer than 5 are cached in SQLite).
+  - Persisted AI-generated playlists per channel in SQLite `meta` (`ai_playlists:{channel_id}`, up to 20 most recent), with `AI` badges, delete controls, and numbered drill-down playback displaying each video's 9router selection reason.
+  - Wired Tauri commands (`generate_ai_channel_playlist`, `delete_ai_channel_playlist`) and `yt-server` routes (`POST /api/channel/{id}/ai_playlist`, `DELETE /api/channel/{id}/ai_playlist/{playlist_id}`).
+
+### Fixed
+- **Channel Playlists Tab Feed Pollution (`src-tauri/src/commands/subscriptions.rs`)**:
+  - Skipped caching channel **Playlists** tab responses into `FeedKind::ChannelVideos` so viewing a channel's playlists no longer overwrites its cached video list.
+
 ## [0.8.17] - 2026-12-28 — Smart Downloads (9router), Access Lock, Data Transfer & Tabbed Settings
 
 ### Added

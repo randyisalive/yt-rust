@@ -1044,6 +1044,18 @@ export function App() {
       scanVideosForAi(next.videos);
       setChannelPage((prev) => {
         if (!prev) return next;
+        if (prev.tab === "playlists") {
+          const existingPls = new Set((prev.playlists ?? []).map((p) => p.id));
+          return {
+            ...next,
+            channel: prev.channel,
+            aiPlaylists: prev.aiPlaylists ?? next.aiPlaylists,
+            playlists: [
+              ...(prev.playlists ?? []),
+              ...(next.playlists ?? []).filter((p) => !existingPls.has(p.id)),
+            ],
+          };
+        }
         const existing = new Set(prev.videos.map((v) => v.id));
         return {
           ...next,
@@ -1907,6 +1919,11 @@ export function App() {
                   void getGuideChannels(true).then(setGuideChannels).catch(() => {});
                 });
               }}
+              onAiPlaylistsUpdated={(cid, nextList) => {
+                setChannelPage((prev) =>
+                  prev && prev.channel.id === cid ? { ...prev, aiPlaylists: nextList } : prev,
+                );
+              }}
               onSelectVideo={handleSelectVideoStable}
               onToggleWatched={handleToggleWatchedStable}
               onReportAi={requestReportVideoAi}
@@ -2061,6 +2078,27 @@ export function App() {
               onLockStatusChange={setLockStatus}
               onLockNow={() => void handleLockNow()}
               onDataImported={async () => {
+                await Promise.allSettled([
+                  getGuideChannels(true).then(setGuideChannels),
+                  getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids))),
+                  getWantToWatch().then(setWantToWatchVideos),
+                  listMutedTopics().then(setMutedTopics),
+                  fetchHistory(true),
+                  fetchHome(true),
+                  refreshDiagnostics(),
+                ]);
+              }}
+              onAccountDataReset={async () => {
+                setHomeFeed(null);
+                setSubsFeed(null);
+                setSelectedChannelCache({});
+                setGuideChannels([]);
+                setHistoryGroups([]);
+                setWantToWatchIds(new Set());
+                setWantToWatchVideos([]);
+                setMutedTopics([]);
+                setHomeMode("for_you");
+                setSelectedChannelIds([]);
                 await Promise.allSettled([
                   getGuideChannels(true).then(setGuideChannels),
                   getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids))),

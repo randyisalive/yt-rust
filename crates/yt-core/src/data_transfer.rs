@@ -64,6 +64,56 @@ pub struct DataImportSummary {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataResetSummary {
+    pub account_id: String,
+    pub subscriptions_deleted: usize,
+    pub watch_history_deleted: usize,
+    pub want_to_watch_deleted: usize,
+    pub ratings_deleted: usize,
+    pub muted_topics_deleted: usize,
+    pub flagged_ai_channels_deleted: usize,
+    pub ai_overrides_cleared: usize,
+    pub ai_playlists_deleted: usize,
+    pub message: String,
+}
+
+/// Resets the active account's local data (subscriptions, watch history, Want to Watch,
+/// ratings, muted topics, flagged AI channels, user AI overrides, AI channel playlists,
+/// and cached feed lists) while preserving the account itself, sessions, access lock,
+/// smart-cache config/files, and bandwidth telemetry.
+pub fn reset_local_account_data(db: &Database) -> Result<DataResetSummary> {
+    let account_id = db.active_account_scope();
+    let (
+        subscriptions_deleted,
+        watch_history_deleted,
+        want_to_watch_deleted,
+        ratings_deleted,
+        muted_topics_deleted,
+        flagged_ai_channels_deleted,
+        ai_overrides_cleared,
+        ai_playlists_deleted,
+    ) = db.reset_local_account_data_rows(&account_id)?;
+
+    let message = format!(
+        "Reset local account data: removed {subscriptions_deleted} subscriptions, {watch_history_deleted} history items, {want_to_watch_deleted} Want to Watch, {ratings_deleted} ratings, {muted_topics_deleted} muted topics, {flagged_ai_channels_deleted} flagged AI channels, {ai_overrides_cleared} AI overrides, and {ai_playlists_deleted} AI playlists."
+    );
+
+    Ok(DataResetSummary {
+        account_id,
+        subscriptions_deleted,
+        watch_history_deleted,
+        want_to_watch_deleted,
+        ratings_deleted,
+        muted_topics_deleted,
+        flagged_ai_channels_deleted,
+        ai_overrides_cleared,
+        ai_playlists_deleted,
+        message,
+    })
+}
+
 /// Exports the active account's YouTube data (subscriptions, watch history, Want to Watch,
 /// ratings, video metadata, muted topics, AI flags, and optional UI preferences) into a portable JSON struct.
 pub fn export_youtube_data(db: &Database, preferences: Option<Value>) -> Result<YoutubeDataExport> {
@@ -648,5 +698,100 @@ mod tests {
         assert_eq!(hist.len(), 1);
         assert_eq!(hist[0].title, "Building a Database in Rust");
         assert_eq!(hist[0].channel_id.as_deref(), Some("UCsys123"));
+    }
+
+    #[test]
+    fn resets_local_account_data_while_preserving_account_and_other_accounts() {
+        let db = Database::open_in_memory().unwrap();
+        let alice = db.create_local_account("Alice", None, None).unwrap();
+        let bob = db.create_local_account("Bob", None, None).unwrap();
+
+        let ch = Channel {
+            id: "UCreset1".into(),
+            title: "Reset Test Channel".into(),
+            handle: Some("@reset".into()),
+            avatar_url: None,
+            banner_url: None,
+            subscriber_count_text: None,
+            is_subscribed: true,
+            is_live: false,
+            has_new_content: false,
+            updated_at: 100,
+        };
+        let video = VideoSummary {
+            id: "vid_reset11".into(),
+            title: "Reset Video".into(),
+            channel_id: Some("UCreset1".into()),
+            channel_title: Some("Reset Test Channel".into()),
+            channel_avatar_url: None,
+            thumbnail_url: None,
+            duration_seconds: Some(120),
+            duration_text: Some("2:00".into()),
+            view_count_text: None,
+            published_text: None,
+            is_live: false,
+            is_short: false,
+            percent_watched: 50,
+            is_ai_generated: true,
+            ai_score: 90,
+            ai_reasons: Some("user report".into()),
+            user_ai_report: 1,
+            updated_at: 100,
+        };
+
+        // Populate Bob's data (should be preserved when resetting Alice).
+        db.save_local_subscription(&bob.id, &ch).unwrap();
+        db.set_local_rating(&bob.id, &video.id, "LIKE").unwrap();
+
+        // Switch to Alice and populate her local data + globals + AI playlist.
+        db.set_active_account_id(Some(&alice.id)).unwrap();
+        db.save_local_subscription(&alice.id, &ch).unwrap();
+        db.upsert_video_metadata(&video).unwrap();
+        db.set_video_ai_eval(&video.id, true, 90, Some("user report"), 1)
+            .unwrap();
+        db.set_want_to_watch(&video, true).unwrap();
+        db.set_local_rating(&alice.id, &video.id, "LIKE").unwrap();
+        db.upsert_watch_progress(&WatchProgress {
+            video_id: video.id.clone(),
+            channel_id: Some("UCreset1".into()),
+            watched_seconds: 30,
+            duration_seconds: 120,
+            percent: 25,
+            is_watched: false,
+            last_watched_at: 200,
+            synced_to_google: false,
+        })
+        .unwrap();
+        db.add_muted_topic("clickbait", None).unwrap();
+        db.flag_channel_ai("UCreset1", "Reset Test Channel", true)
+            .unwrap();
+        db.set_meta("ai_playlists:UCreset1", "[]").unwrap();
+
+        let summary = reset_local_account_data(&db).unwrap();
+        assert_eq!(summary.account_id, alice.id);
+        assert_eq!(summary.subscriptions_deleted, 1);
+        assert_eq!(summary.watch_history_deleted, 1);
+        assert_eq!(summary.want_to_watch_deleted, 1);
+        assert_eq!(summary.ratings_deleted, 1);
+        assert_eq!(summary.muted_topics_deleted, 1);
+        assert_eq!(summary.flagged_ai_channels_deleted, 1);
+        assert_eq!(summary.ai_overrides_cleared, 1);
+        assert_eq!(summary.ai_playlists_deleted, 1);
+
+        // Alice's account remains active; her local data is wiped.
+        assert_eq!(db.active_account_scope(), alice.id);
+        assert!(db.get_active_account().unwrap().is_some());
+        assert!(db.load_local_subscriptions(&alice.id).unwrap().is_empty());
+        assert!(db.list_all_watch_progress(&alice.id).unwrap().is_empty());
+        assert!(db.list_want_to_watch(10).unwrap().is_empty());
+        assert!(db.list_all_local_ratings(&alice.id).unwrap().is_empty());
+        assert!(db.list_muted_topics().unwrap().is_empty());
+        assert!(db.list_flagged_ai_channels().unwrap().is_empty());
+        assert!(db.list_user_ai_overrides().unwrap().is_empty());
+        assert!(db.get_meta("ai_playlists:UCreset1").unwrap().is_none());
+
+        // Bob's scoped data stays untouched.
+        assert_eq!(db.load_local_subscriptions(&bob.id).unwrap().len(), 1);
+        assert_eq!(db.list_all_local_ratings(&bob.id).unwrap().len(), 1);
     }
 }

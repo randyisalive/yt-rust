@@ -154,9 +154,37 @@ export interface Channel {
   updatedAt: number;
 }
 
+export interface PlaylistSummary {
+  id: string;
+  title: string;
+  thumbnailUrl: string | null;
+  videoCountText: string | null;
+  channelId: string | null;
+  channelTitle: string | null;
+  updatedText: string | null;
+}
+
+export interface AiPlaylistItem {
+  video: VideoSummary;
+  reason: string;
+}
+
+export interface AiChannelPlaylist {
+  id: string;
+  channelId: string;
+  channelTitle: string;
+  title: string;
+  description: string;
+  prompt: string | null;
+  createdAt: number;
+  items: AiPlaylistItem[];
+}
+
 export interface ChannelPageResponse {
   channel: Channel;
   videos: VideoSummary[];
+  playlists?: PlaylistSummary[];
+  aiPlaylists?: AiChannelPlaylist[];
   continuation: string | null;
   tab: string;
   watchedCount: number;
@@ -466,6 +494,19 @@ export interface DataImportSummary {
   flaggedAiChannelsImported: number;
   aiOverridesImported: number;
   preferences?: Record<string, unknown> | null;
+  message: string;
+}
+
+export interface DataResetSummary {
+  accountId: string;
+  subscriptionsDeleted: number;
+  watchHistoryDeleted: number;
+  wantToWatchDeleted: number;
+  ratingsDeleted: number;
+  mutedTopicsDeleted: number;
+  flaggedAiChannelsDeleted: number;
+  aiOverridesCleared: number;
+  aiPlaylistsDeleted: number;
   message: string;
 }
 
