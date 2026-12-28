@@ -4,6 +4,7 @@ pub mod discover;
 pub mod feed;
 pub mod history;
 pub mod media;
+pub mod pip;
 pub mod player;
 pub mod subscriptions;
 pub mod system;

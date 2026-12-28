@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Minimize2,
   Pause,
+  PictureInPicture2,
   Play,
   ShieldAlert,
   ShieldCheck,
@@ -21,11 +22,14 @@ import { ScrollableBar } from "../ui/ScrollableBar";
 import type { PlaybackStreamSet, VideoSummary } from "../../types/app";
 import {
   clearNowPlaying,
+  closeNativePip,
   getProxyBaseUrl,
   getVideoRating,
   isTauriRuntime,
   onMediaControl,
   onMenuAction,
+  onPipClosed,
+  openNativePip,
   updateNowPlaying,
 } from "../../lib/ipc";
 
@@ -128,6 +132,9 @@ export function VideoPlayerView({
   const [proxyBaseUrl, setProxyBaseUrl] = useState<string | null>(null);
   const [desktopScrolledPast, setDesktopScrolledPast] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
+  const [nativePipActive, setNativePipActive] = useState(false);
+  const [pipResumeVersion, setPipResumeVersion] = useState(0);
+  const isDesktopApp = isTauriRuntime();
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -147,12 +154,13 @@ export function VideoPlayerView({
     }
     const startParam = startSec > 5 ? `&start=${Math.floor(startSec)}` : "";
     return `https://www.youtube.com/embed/${encodeURIComponent(video.id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1${startParam}`;
-  }, [video.id, proxyBaseUrl]);
+  }, [video.id, proxyBaseUrl, pipResumeVersion]);
 
   useEffect(() => {
     setIsPlaying(true);
     setRating("INDIFFERENT");
     setDescExpanded(false);
+    setNativePipActive(false);
     iframeProgressRef.current = {
       time: resumeSeconds,
       duration: streamSet?.details.lengthSeconds ?? video.durationSeconds ?? 0,
@@ -356,8 +364,54 @@ export function VideoPlayerView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isMini, onExpand, onMinimize]);
 
+  // Listen for native macOS PiP window closure and seamlessly resume at exact timestamp.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void onPipClosed((payload) => {
+      if (payload.videoId === video.id && payload.currentTime > 0) {
+        initialStartRef.current = { id: video.id, sec: payload.currentTime };
+        iframeProgressRef.current.time = payload.currentTime;
+        setPipResumeVersion((v) => v + 1);
+      }
+      setNativePipActive(false);
+      if (payload.expandMain) {
+        onExpand();
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [video.id, onExpand]);
+
   const title = streamSet?.details.title ?? video.title;
   const author = streamSet?.details.author ?? video.channelTitle ?? "Unknown Channel";
+
+  const toggleNativePip = useCallback(async () => {
+    if (!isDesktopApp) {
+      if (isMini) onExpand();
+      else onMinimize();
+      return;
+    }
+    if (nativePipActive) {
+      await closeNativePip(true, null);
+      return;
+    }
+    const startSeconds = Math.max(0, Math.floor(iframeProgressRef.current.time || resumeSeconds || 0));
+    setNativePipActive(true);
+    try {
+      await openNativePip({
+        videoId: video.id,
+        title,
+        author,
+        startSeconds,
+      });
+    } catch {
+      setNativePipActive(false);
+    }
+  }, [isDesktopApp, isMini, nativePipActive, onExpand, onMinimize, resumeSeconds, video.id, title, author]);
+
   const channelId = streamSet?.details.channelId ?? video.channelId;
   const rawViewCount = streamSet?.details.viewCountText ?? video.viewCountText;
   const formattedViewCount = formatViewCountText(rawViewCount);
@@ -412,8 +466,7 @@ export function VideoPlayerView({
           setIsPlaying(false);
           break;
         case "toggle_pip":
-          if (isMini) onExpand();
-          else onMinimize();
+          void toggleNativePip();
           break;
         default:
           break;
@@ -431,7 +484,7 @@ export function VideoPlayerView({
       unlistenMedia?.();
       unlistenMenu?.();
     };
-  }, [isMini, onExpand, onMinimize, sendIframeCommand, togglePlayPause]);
+  }, [sendIframeCommand, toggleNativePip, togglePlayPause]);
 
   // Keep `<div className="player-stage">` at the exact same React child position
   // across `isMini === false` and `isMini === true` so `<iframe>` never remounts.
@@ -478,7 +531,29 @@ export function VideoPlayerView({
         }
       >
         <div className="player-stage" ref={containerRef}>
-          {embedUrl ? (
+          {nativePipActive ? (
+            <div className="pip-active-placeholder">
+              <PictureInPicture2 size={26} />
+              <strong>Playing in Picture-in-Picture</strong>
+              <p>Floating above other macOS windows and Spaces.</p>
+              <div className="pip-active-actions">
+                <button
+                  type="button"
+                  className="primary-btn compact-btn"
+                  onClick={() => void closeNativePip(true, null)}
+                >
+                  Bring back
+                </button>
+                <button
+                  type="button"
+                  className="ghost-toolbar-btn"
+                  onClick={() => void closeNativePip(false, null)}
+                >
+                  Stop PiP
+                </button>
+              </div>
+            </div>
+          ) : embedUrl ? (
             <iframe
               key={embedUrl}
               ref={iframeRef}
@@ -533,6 +608,17 @@ export function VideoPlayerView({
               >
                 {isPlaying ? <Pause size={16} /> : <Play size={16} />}
               </button>
+              {isDesktopApp && (
+                <button
+                  type="button"
+                  className="icon-button-xs mini-player-action-btn"
+                  onClick={() => void toggleNativePip()}
+                  title={nativePipActive ? "Return from Picture-in-Picture (⌘⇧P)" : "Pop out Picture-in-Picture (⌘⇧P)"}
+                  aria-label="Picture-in-Picture"
+                >
+                  <PictureInPicture2 size={15} />
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-button-xs mini-player-action-btn"
@@ -664,6 +750,18 @@ export function VideoPlayerView({
                   </button>
                 )}
 
+                {isDesktopApp && (
+                  <button
+                    type="button"
+                    className={`chip-button hide-on-mobile ${nativePipActive ? "chip-active" : ""}`}
+                    onClick={() => void toggleNativePip()}
+                    title="Native macOS Picture-in-Picture (⌘⇧P)"
+                  >
+                    <PictureInPicture2 size={14} />
+                    <span>{nativePipActive ? "In PiP" : "PiP"}</span>
+                  </button>
+                )}
+
                 <button
                   className="chip-button hide-on-mobile"
                   onClick={() => setTheaterMode((v) => !v)}
@@ -686,6 +784,7 @@ export function VideoPlayerView({
             {showShortcuts && (
               <div className="shortcuts-strip mono">
                 <span><kbd>I</kbd>/<kbd>P</kbd> Mini-Player</span>
+                <span><kbd>⌘⇧P</kbd> Native PiP</span>
                 <span><kbd>T</kbd> Theater</span>
                 <span><kbd>F</kbd> Fullscreen</span>
                 <span><kbd>⌘K</kbd> Command Palette</span>

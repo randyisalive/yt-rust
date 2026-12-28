@@ -16,6 +16,8 @@ import type {
   FlaggedAiChannel,
   HistoryGroup,
   MutedTopic,
+  PipClosedPayload,
+  PipPayload,
   PlaybackStreamSet,
   ProxyStats,
   ResourceSnapshot,
@@ -254,6 +256,45 @@ export async function onMediaControl(handler: (control: string) => void): Promis
 export async function onDeepLinkOpenVideo(handler: (videoId: string) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<string>("app:open-video", (event) => handler(event.payload));
+}
+export async function getPipState(): Promise<PipPayload | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<PipPayload | null>("get_pip_state").catch(() => null);
+}
+export async function updatePipTime(currentTime: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("update_pip_time", { currentTime }).catch(() => {});
+}
+export async function openNativePip(params: {
+  videoId: string;
+  title: string;
+  author: string;
+  startSeconds: number;
+}): Promise<PipPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error("Native Picture-in-Picture is only available in the desktop app.");
+  }
+  return invoke<PipPayload>("open_native_pip", params);
+}
+export async function closeNativePip(
+  expandMain: boolean,
+  currentTime?: number | null,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("close_native_pip", {
+    expandMain,
+    currentTime: typeof currentTime === "number" && Number.isFinite(currentTime) ? currentTime : null,
+  });
+}
+export async function onPipLoad(handler: (payload: PipPayload) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<PipPayload>("pip:load", (event) => handler(event.payload));
+}
+export async function onPipClosed(
+  handler: (payload: PipClosedPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<PipClosedPayload>("pip:closed", (event) => handler(event.payload));
 }
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {

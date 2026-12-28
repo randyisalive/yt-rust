@@ -143,6 +143,7 @@ pub fn run() {
             let media_state = commands::media::MediaState::default();
             commands::media::init_media_controls(app.handle(), &media_state);
             app.manage(media_state);
+            app.manage(commands::pip::PipState::default());
 
             // Write baseline + periodic low-overhead resource & bandwidth logs (`resources.log`, `bandwidth.log`).
             let log_handle = app.handle().clone();
@@ -188,6 +189,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == commands::pip::PIP_WINDOW_LABEL {
+                if matches!(event, WindowEvent::Destroyed) {
+                    commands::pip::handle_pip_window_destroyed(window.app_handle());
+                }
+                return;
+            }
             // Standard macOS behavior: Cmd+W hides the main window to the Dock while keeping playback alive.
             #[cfg(target_os = "macos")]
             if window.label() == "main" {
@@ -246,6 +253,10 @@ pub fn run() {
             commands::discover::list_muted_topics,
             commands::media::update_now_playing,
             commands::media::clear_now_playing,
+            commands::pip::get_pip_state,
+            commands::pip::update_pip_time,
+            commands::pip::open_native_pip,
+            commands::pip::close_native_pip,
             commands::system::get_thumbnail_cache_stats,
             commands::system::get_user_stats,
             commands::system::record_video_open,

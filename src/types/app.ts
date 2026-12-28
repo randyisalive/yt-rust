@@ -207,6 +207,20 @@ export interface UpdateProgress {
   percent: number | null;
 }
 
+export interface PipPayload {
+  videoId: string;
+  title: string;
+  author: string;
+  startSeconds: number;
+  embedUrl: string;
+}
+
+export interface PipClosedPayload {
+  videoId: string | null;
+  currentTime: number;
+  expandMain: boolean;
+}
+
 export interface LanguageStat {
   name: string;
   color: string;
