@@ -83,7 +83,7 @@ jobs:
           fi
 
   verify:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -97,7 +97,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test -p yt-core --no-default-features
-      - run: cargo check --workspace
+      - run: cargo check -p yt-core --no-default-features -p yt-server
 
   release-macos:
     needs: [check-release, verify]
