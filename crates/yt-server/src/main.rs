@@ -1098,13 +1098,29 @@ async fn guide_handler(
 ) -> Response {
     if state.db.is_active_account_local() {
         let active_id = state.db.active_account_scope();
-        return Json(
-            state
-                .db
-                .load_local_subscriptions(&active_id)
-                .unwrap_or_default(),
-        )
-        .into_response();
+        let mut channels = state
+            .db
+            .load_local_subscriptions(&active_id)
+            .unwrap_or_default();
+        for ch in &mut channels {
+            if yt_core::is_placeholder_channel_title(&ch.title, &ch.id) {
+                if let Ok(page) = state
+                    .innertube
+                    .fetch_channel(None, &ch.id, "videos", None)
+                    .await
+                {
+                    if !yt_core::is_placeholder_channel_title(&page.channel.title, &ch.id) {
+                        ch.title = page.channel.title.clone();
+                        ch.handle = page.channel.handle.clone().or(ch.handle.clone());
+                        ch.avatar_url = page.channel.avatar_url.clone().or(ch.avatar_url.clone());
+                        ch.banner_url = page.channel.banner_url.clone().or(ch.banner_url.clone());
+                        ch.is_subscribed = true;
+                        let _ = state.db.save_local_subscription(&active_id, ch);
+                    }
+                }
+            }
+        }
+        return Json(channels).into_response();
     }
     let force = q.force_refresh.unwrap_or(false);
     if !force {
@@ -1145,6 +1161,22 @@ async fn channel_handler(
         .await
     {
         Ok(mut page) => {
+            if yt_core::is_placeholder_channel_title(&page.channel.title, &id) {
+                if let Ok(Some(cached)) = state.db.get_cached_channel(&id) {
+                    if !yt_core::is_placeholder_channel_title(&cached.title, &id) {
+                        page.channel.title = cached.title;
+                    }
+                    if page.channel.avatar_url.is_none() {
+                        page.channel.avatar_url = cached.avatar_url;
+                    }
+                    if page.channel.handle.is_none() {
+                        page.channel.handle = cached.handle;
+                    }
+                    if page.channel.banner_url.is_none() {
+                        page.channel.banner_url = cached.banner_url;
+                    }
+                }
+            }
             if state.db.is_active_account_local() {
                 let active_id = state.db.active_account_scope();
                 let is_sub = state.db.is_local_subscribed(&active_id, &id).unwrap_or(false);

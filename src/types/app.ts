@@ -164,6 +164,15 @@ export interface PlaylistSummary {
   updatedText: string | null;
 }
 
+export interface ActivePlaylistQueue {
+  id: string;
+  title: string;
+  source: "creator" | "ai" | "library";
+  items: VideoSummary[];
+  index: number;
+  reasons?: Record<string, string>;
+}
+
 export interface AiPlaylistItem {
   video: VideoSummary;
   reason: string;

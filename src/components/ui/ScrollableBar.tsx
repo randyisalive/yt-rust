@@ -20,12 +20,17 @@ export function ScrollableBar({ children, className = "", ariaLabel }: Scrollabl
   }, []);
 
   useEffect(() => {
-    updateArrows();
     const el = scrollerRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => updateArrows());
+    const schedule = () => window.requestAnimationFrame(updateArrows);
+    schedule();
+    const ro = new ResizeObserver(schedule);
     ro.observe(el);
-    return () => ro.disconnect();
+    el.addEventListener("transitionend", schedule);
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("transitionend", schedule);
+    };
   }, [updateArrows, children]);
 
   const scrollByAmount = (dir: -1 | 1) => {

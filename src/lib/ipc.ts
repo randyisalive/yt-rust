@@ -952,7 +952,7 @@ export const ROADMAP_MILESTONES: RoadmapMilestone[] = [
   { version: "v0.8.15", title: "Automated Cloud Releases on main", focus: "GitHub Actions check-release guard, npm run bump & auto-publish on main version bumps", status: "done" },
   { version: "v0.8.16", title: "Smart Downloads (9router), Lock & Settings UX", focus: "AI 9router video caching, dedicated Smart Downloads page, PIN/Password lock, tabbed Settings, uploaded time & infinite recs scroll", status: "done" },
   { version: "v0.8.17", title: "Data Transfer, Download Fixes & Release DMG", focus: "YouTube JSON/CSV import & export, ANDROID_VR/yt-dlp fallback, system-language 9router prompts & guaranteed .dmg release assets", status: "done" },
-  { version: "v0.8.18", title: "Channel Creator Playlists & AI Channel Playlists", focus: "Channel creator playlist parsing & drill-down plus 9router AI-curated channel playlists persisted in SQLite", status: "done" },
-  { version: "v0.9.0", title: "Updater & Beta Hardening", focus: "Auto-updater polish, release QA & InnerTube resilience", status: "planned" },
+  { version: "v0.8.18", title: "Channel Creator Playlists & AI Channel Playlists", focus: "Channel creator playlist parsing, 9router AI-curated playlists & Reset Local Account Data", status: "done" },
+  { version: "v0.9.0", title: "Playlist Playback, Player UX & Channel Fix", focus: "Continuous playlist queue with auto-next/shuffle, Prev/Next/Share buttons, animated Collection pill, no Theater/sidebar version & Channel name fix", status: "done" },
   { version: "v1.0.0", title: "Stable Production Release", focus: "Signed cross-platform builds & final v1.0.0 release", status: "planned" },
 ];

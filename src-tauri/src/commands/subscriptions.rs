@@ -2,7 +2,10 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use yt_core::{AiChannelPlaylist, Channel, FeedKind, PlaylistSummary, VideoSummary};
+use yt_core::{
+    is_placeholder_channel_title, AiChannelPlaylist, Channel, FeedKind, PlaylistSummary,
+    VideoSummary,
+};
 
 use crate::commands::feed::FeedResponse;
 use crate::AppState;
@@ -155,10 +158,29 @@ pub async fn get_guide_channels(
 ) -> Result<Vec<Channel>, String> {
     if state.db.is_active_account_local() {
         let active_id = state.db.active_account_scope();
-        return state
+        let mut channels = state
             .db
             .load_local_subscriptions(&active_id)
-            .map_err(|e| e.to_string());
+            .map_err(|e| e.to_string())?;
+        for ch in &mut channels {
+            if is_placeholder_channel_title(&ch.title, &ch.id) {
+                if let Ok(page) = state
+                    .innertube
+                    .fetch_channel(None, &ch.id, "videos", None)
+                    .await
+                {
+                    if !is_placeholder_channel_title(&page.channel.title, &ch.id) {
+                        ch.title = page.channel.title.clone();
+                        ch.handle = page.channel.handle.clone().or(ch.handle.clone());
+                        ch.avatar_url = page.channel.avatar_url.clone().or(ch.avatar_url.clone());
+                        ch.banner_url = page.channel.banner_url.clone().or(ch.banner_url.clone());
+                        ch.is_subscribed = true;
+                        let _ = state.db.save_local_subscription(&active_id, ch);
+                    }
+                }
+            }
+        }
+        return Ok(channels);
     }
 
     if !force_refresh {
@@ -196,6 +218,23 @@ pub async fn get_channel_page(
         .fetch_channel(session.as_ref(), &channel_id, &tab, continuation.as_deref())
         .await
         .map_err(|e| e.to_string())?;
+
+    if is_placeholder_channel_title(&page.channel.title, &channel_id) {
+        if let Ok(Some(cached)) = state.db.get_cached_channel(&channel_id) {
+            if !is_placeholder_channel_title(&cached.title, &channel_id) {
+                page.channel.title = cached.title;
+            }
+            if page.channel.avatar_url.is_none() {
+                page.channel.avatar_url = cached.avatar_url;
+            }
+            if page.channel.handle.is_none() {
+                page.channel.handle = cached.handle;
+            }
+            if page.channel.banner_url.is_none() {
+                page.channel.banner_url = cached.banner_url;
+            }
+        }
+    }
 
     if state.db.is_active_account_local() {
         let active_id = state.db.active_account_scope();

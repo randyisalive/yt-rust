@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp } from "lucide-react";
+import {
+  ArrowUp,
+  ListVideo,
+  Play,
+  Shuffle,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { VideoCard } from "./components/feed/VideoCard";
 import { HomeFeedView } from "./components/feed/HomeFeedView";
 import { MobileBottomNav } from "./components/layout/MobileBottomNav";
@@ -93,6 +100,7 @@ import { filterOutMutedTopics } from "./lib/topicFilter";
 import {
   DEFAULT_PREFERENCES,
   type AccessLockStatus,
+  type ActivePlaylistQueue,
   type AppInfo,
   type AuthState,
   type CacheStats,
@@ -211,6 +219,8 @@ export function App() {
   const [playerError, setPlayerError] = useState<string | null>(null);
   const [resumeSeconds, setResumeSeconds] = useState(0);
   const [activeCachedStreamUrl, setActiveCachedStreamUrl] = useState<string | null>(null);
+  const [activePlaylistQueue, setActivePlaylistQueue] = useState<ActivePlaylistQueue | null>(null);
+  const [watchBackStack, setWatchBackStack] = useState<VideoSummary[]>([]);
 
   // Smart Video Cache (AI 9router)
   const [smartCacheStatus, setSmartCacheStatus] = useState<SmartCacheStatus | null>(null);
@@ -252,6 +262,7 @@ export function App() {
   const [searchFilterParams, setSearchFilterParams] = useState<string | null>(null);
   const [searchFeed, setSearchFeed] = useState<FeedResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
 
   useEffect(() => {
@@ -836,7 +847,10 @@ export function App() {
   );
 
   const openVideoNow = useCallback(
-    async (video: VideoSummary) => {
+    async (
+      video: VideoSummary,
+      opts?: { keepPlaylist?: boolean; pushBack?: boolean },
+    ) => {
       if (activeSection !== "player") {
         setPrevSection(activeSection);
       }
@@ -846,6 +860,13 @@ export function App() {
       // If clicking the exact video already playing in Mini-Player, just expand without reloading!
       if (activeVideo?.id === video.id && streamSet) {
         return;
+      }
+
+      if (opts?.pushBack !== false && activeVideo && activeVideo.id !== video.id) {
+        setWatchBackStack((prev) => [...prev.slice(-19), activeVideo]);
+      }
+      if (!opts?.keepPlaylist) {
+        setActivePlaylistQueue(null);
       }
 
       setActiveVideo(video);
@@ -913,6 +934,8 @@ export function App() {
     setActiveVideo(null);
     setStreamSet(null);
     setActiveCachedStreamUrl(null);
+    setActivePlaylistQueue(null);
+    setWatchBackStack([]);
     setRecommendations([]);
     setRecsContinuation(null);
     setLoadingMoreRecs(false);
@@ -956,6 +979,8 @@ export function App() {
   const runSearch = useCallback(async (query: string, filterParams: string | null = null) => {
     setSearchQuery(query);
     setSearchFilterParams(filterParams);
+    setSearchFeed(null);
+    setSearchError(null);
     setSearchLoading(true);
     setActiveSection("search");
     mainScrollRef.current?.scrollTo({ top: 0 });
@@ -963,6 +988,8 @@ export function App() {
       const res = await searchYouTube(query, filterParams, null);
       setSearchFeed(res);
       scanVideosForAi(res.videos);
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : String(err));
     } finally {
       setSearchLoading(false);
     }
@@ -1679,10 +1706,8 @@ export function App() {
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        appInfo={appInfo}
         channels={guideChannels}
         onOpenChannel={(id) => void openChannel(id)}
-        onOpenAbout={() => setAboutOpen(true)}
         developerMode={prefs.developerMode}
         hiddenNavItems={prefs.hiddenNavItems}
       />
@@ -1766,6 +1791,162 @@ export function App() {
               cachedEntry={activeCachedEntry}
               onCacheVideo={(v) => void handleCacheVideo(v)}
               onDeleteCachedVideo={(id) => void handleDeleteCachedVideo(id)}
+              canPlayPrev={
+                activePlaylistQueue
+                  ? activePlaylistQueue.index > 0
+                  : watchBackStack.length > 0
+              }
+              canPlayNext={
+                activePlaylistQueue
+                  ? activePlaylistQueue.index < activePlaylistQueue.items.length - 1
+                  : filteredRecommendations.length > 0
+              }
+              onPlayPrev={() => {
+                if (activePlaylistQueue && activePlaylistQueue.index > 0) {
+                  const prevIdx = activePlaylistQueue.index - 1;
+                  const target = activePlaylistQueue.items[prevIdx];
+                  if (target) {
+                    setActivePlaylistQueue({ ...activePlaylistQueue, index: prevIdx });
+                    void openVideoNow(target, { keepPlaylist: true, pushBack: false });
+                  }
+                  return;
+                }
+                const prevVideo = watchBackStack[watchBackStack.length - 1];
+                if (prevVideo) {
+                  setWatchBackStack((stack) => stack.slice(0, -1));
+                  void openVideoNow(prevVideo, { keepPlaylist: false, pushBack: false });
+                }
+              }}
+              onPlayNext={() => {
+                if (
+                  activePlaylistQueue &&
+                  activePlaylistQueue.index < activePlaylistQueue.items.length - 1
+                ) {
+                  const nextIdx = activePlaylistQueue.index + 1;
+                  const target = activePlaylistQueue.items[nextIdx];
+                  if (target) {
+                    setActivePlaylistQueue({ ...activePlaylistQueue, index: nextIdx });
+                    void openVideoNow(target, { keepPlaylist: true, pushBack: true });
+                  }
+                  return;
+                }
+                const nextRec = filteredRecommendations[0];
+                if (nextRec) {
+                  void openVideoNow(nextRec, { keepPlaylist: false, pushBack: true });
+                }
+              }}
+              onVideoEnded={() => {
+                if (
+                  activePlaylistQueue &&
+                  activePlaylistQueue.index < activePlaylistQueue.items.length - 1
+                ) {
+                  const nextIdx = activePlaylistQueue.index + 1;
+                  const target = activePlaylistQueue.items[nextIdx];
+                  if (target) {
+                    setActivePlaylistQueue({ ...activePlaylistQueue, index: nextIdx });
+                    void openVideoNow(target, { keepPlaylist: true, pushBack: true });
+                  }
+                }
+              }}
+              playlistSlot={
+                activePlaylistQueue ? (
+                  <section className="player-playlist-panel">
+                    <div className="player-playlist-header">
+                      <div className="player-playlist-title-wrap">
+                        {activePlaylistQueue.source === "ai" ? (
+                          <Sparkles size={15} className="player-playlist-icon-ai" />
+                        ) : (
+                          <ListVideo size={15} />
+                        )}
+                        <div className="player-playlist-heading">
+                          <h2>{activePlaylistQueue.title}</h2>
+                          <span className="muted-text player-playlist-count">
+                            {activePlaylistQueue.index + 1}/{activePlaylistQueue.items.length}
+                            {activePlaylistQueue.source === "ai" ? " · AI" : ""}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="player-playlist-actions">
+                        <button
+                          type="button"
+                          className="ghost-toolbar-btn player-playlist-shuffle-btn"
+                          title="Shuffle remaining tracks"
+                          onClick={() => {
+                            const current = activePlaylistQueue.items[activePlaylistQueue.index];
+                            const rest = activePlaylistQueue.items.filter(
+                              (_, i) => i !== activePlaylistQueue.index,
+                            );
+                            for (let i = rest.length - 1; i > 0; i--) {
+                              const j = Math.floor(Math.random() * (i + 1));
+                              [rest[i], rest[j]] = [rest[j], rest[i]];
+                            }
+                            setActivePlaylistQueue({
+                              ...activePlaylistQueue,
+                              items: current ? [current, ...rest] : rest,
+                              index: 0,
+                            });
+                          }}
+                        >
+                          <Shuffle size={13} />
+                          <span>Shuffle</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button-xs"
+                          title="Clear playlist queue"
+                          aria-label="Clear playlist queue"
+                          onClick={() => setActivePlaylistQueue(null)}
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="player-playlist-list">
+                      {activePlaylistQueue.items.map((item, idx) => {
+                        const isActive = idx === activePlaylistQueue.index;
+                        const reason = activePlaylistQueue.reasons?.[item.id];
+                        return (
+                          <button
+                            key={`${item.id}-${idx}`}
+                            type="button"
+                            className={`player-playlist-item ${isActive ? "player-playlist-item-active" : ""}`}
+                            onClick={() => {
+                              setActivePlaylistQueue({ ...activePlaylistQueue, index: idx });
+                              void openVideoNow(item, { keepPlaylist: true, pushBack: true });
+                            }}
+                          >
+                            <span className="player-playlist-idx">
+                              {isActive ? <Play size={12} fill="currentColor" /> : idx + 1}
+                            </span>
+                            {item.thumbnailUrl ? (
+                              <img
+                                src={item.thumbnailUrl}
+                                alt=""
+                                className="player-playlist-thumb"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <span className="player-playlist-thumb video-thumb-placeholder" />
+                            )}
+                            <span className="player-playlist-meta">
+                              <span className="player-playlist-item-title">{item.title}</span>
+                              <span className="player-playlist-item-sub">
+                                {[item.channelTitle, item.durationText].filter(Boolean).join(" · ")}
+                              </span>
+                              {reason && (
+                                <span className="player-playlist-reason">
+                                  <Sparkles size={10} /> {reason}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : null
+              }
               recommendationsSlot={
                 <section className="player-recommendations">
                   <div className="player-recs-header">
@@ -1925,6 +2106,19 @@ export function App() {
                 );
               }}
               onSelectVideo={handleSelectVideoStable}
+              onPlayPlaylist={(pl, startIndex) => {
+                const target = pl.items[startIndex];
+                if (!target) return;
+                setActivePlaylistQueue({
+                  id: pl.id,
+                  title: pl.title,
+                  source: pl.source,
+                  items: pl.items,
+                  index: startIndex,
+                  reasons: pl.reasons,
+                });
+                void openVideoNow(target, { keepPlaylist: true, pushBack: true });
+              }}
               onToggleWatched={handleToggleWatchedStable}
               onReportAi={requestReportVideoAi}
               mutedTopics={mutedTopicStrings}
@@ -1984,6 +2178,19 @@ export function App() {
               loading={libraryLoading}
               onRefresh={() => void fetchLibrary(activePlaylist)}
               onSelectVideo={handleSelectVideoStable}
+              onPlayPlaylist={(pl, startIndex) => {
+                const target = pl.items[startIndex];
+                if (!target) return;
+                setActivePlaylistQueue({
+                  id: pl.id,
+                  title: pl.title,
+                  source: pl.source,
+                  items: pl.items,
+                  index: startIndex,
+                  reasons: pl.reasons,
+                });
+                void openVideoNow(target, { keepPlaylist: true, pushBack: true });
+              }}
               onOpenChannel={handleOpenChannelStable}
               onToggleWantToWatch={handleToggleWantToWatchStable}
               onReportAi={requestReportVideoAi}
@@ -2021,6 +2228,8 @@ export function App() {
               feed={searchFeed}
               loading={searchLoading}
               loadingMore={loadingMoreSearch}
+              error={searchError}
+              onRetry={() => void runSearch(searchQuery, searchFilterParams)}
               hideAiVideos={prefs.hideAiVideos}
               strictAiKeywords={prefs.strictAiKeywords}
               statsForNerds={prefs.statsForNerds}

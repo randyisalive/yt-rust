@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { handleWindowDragDoubleClick, handleWindowDragMouseDown } from "../../lib/windowDrag";
-import type { AppInfo, Channel, NavSection } from "../../types/app";
+import type { Channel, NavSection } from "../../types/app";
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -28,10 +28,8 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
-  appInfo: AppInfo | null;
   channels: Channel[];
   onOpenChannel: (channelId: string) => void;
-  onOpenAbout: () => void;
   developerMode: boolean;
   hiddenNavItems: NavSection[];
 }
@@ -68,10 +66,8 @@ export function Sidebar({
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
-  appInfo,
   channels,
   onOpenChannel,
-  onOpenAbout,
   developerMode,
   hiddenNavItems,
 }: SidebarProps) {
@@ -343,28 +339,6 @@ export function Sidebar({
               </div>
             </div>
           )}
-        </div>
-
-        <div className="sidebar-footer">
-          <button
-            className="version-pill"
-            onClick={() => {
-              onOpenAbout();
-              onCloseMobile();
-            }}
-            title="View version & build metadata"
-          >
-            <span className="status-dot" />
-            {showLabels ? (
-              <span className="version-text">
-                {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.8.12"}
-              </span>
-            ) : (
-              <span className="version-text-short">
-                {appInfo ? `v${appInfo.version.split(".").slice(0, 2).join(".")}` : "v0.8"}
-              </span>
-            )}
-          </button>
         </div>
       </aside>
     </>

@@ -5,6 +5,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29 — Playlist Playback, Player UX Overhaul & Channel Name Fix
+
+### Added
+- **Playlist Playback & Queue (`src/App.tsx`, `ChannelView.tsx`, `LibraryView.tsx`, `VideoPlayerView.tsx`, `src/types/app.ts`)**:
+  - Added full continuous playlist playback with an interactive **Playlist Queue Panel** above Recommended Videos showing track index, thumbnails, durations, AI 9router curation reasons, **Shuffle**, **Clear Queue**, and click-to-jump.
+  - Wired **Play All** and track click playback from Channel Creator Playlists, AI Channel Playlists, and Library tabs (**Want to Watch**, **Smart Downloads**, **Watch Later**, **Liked Videos**), with automatic advance when a video ends (both cached `<video>` and YouTube iframe).
+- **Player Prev & Next Buttons (`VideoPlayerView.tsx`, `App.tsx`)**:
+  - Added **Prev** / **Next** buttons in both the main player action bar and Mini-Player bar (with `Shift+P` / `Shift+N` shortcuts and macOS media key support). Navigates the active playlist queue when playing a playlist, or watch-back stack / top recommendation otherwise.
+- **Player Share Button (`VideoPlayerView.tsx`)**:
+  - Added a **Share** button in the player toolbar that copies the YouTube watch URL (`https://www.youtube.com/watch?v=<id>`) with clipboard/Web Share fallback and `"Copied!"` feedback.
+- **Animated Collapsible Collection Button Group (`VideoPlayerView.tsx`, `src/index.css`)**:
+  - Grouped **Cache Video**, **Want to Watch**, **Report AI**, **Don't Recommend**, and **Flag Channel AI** under a single **Collection** pill button (with active indicator dot) that smoothly expands and collapses on click.
+
+### Removed
+- **Theater Mode (`VideoPlayerView.tsx`, `src/index.css`)**:
+  - Removed the Theater mode button, `T` keyboard shortcut, shortcut hint, and `.player-theater` layout rule.
+- **Sidebar Version Status Pill (`Sidebar.tsx`, `App.tsx`)**:
+  - Removed the bottom `v0.x.x (sha)` version status pill from the sidebar (version remains accessible from the top bar and **About yt-rust**).
+
+### Fixed
+- **Search Error Handling & Headers (`crates/yt-core/src/innertube/discover.rs`, `SearchView.tsx`, `App.tsx`)**:
+  - Sent standard `WEB` headers (`Origin`, `Referer`, `User-Agent`, `X-YouTube-Client-Name`, `X-YouTube-Client-Version`) on unauthenticated searches, checked HTTP status, detected HTML rate-limit/verification responses instead of throwing raw JSON errors, and added diagnostic warnings when 0 videos parse.
+  - Caught search failures in `App.tsx` (instead of silently falling through to `"No results found"`), cleared stale results on new searches, and rendered an error state with a **Retry** button in `SearchView.tsx`.
+- **Missing Channel Names Showing as "Channel" (`crates/yt-core/src/innertube/subscriptions.rs`, `cache/db.rs`, `src-tauri/src/commands/subscriptions.rs`, `crates/yt-server/src/main.rs`)**:
+  - Expanded `parse_channel_metadata` to read titles and handles from `pageHeaderViewModel` (`dynamicTextViewModel.text`), `c4TabbedHeaderRenderer` text objects, and `microformatDataRenderer`, with `is_placeholder_channel_title` detection and unit tests.
+  - Hardened `save_local_subscription` and `save_subscribed_channels` SQL upserts so placeholder titles (`"Channel"`, empty, or raw channel IDs from continuation responses) never overwrite real channel names.
+  - Added automatic self-healing in `get_guide_channels` / `guide_handler` and cached backfill in `get_channel_page` / `channel_handler` to repair existing `"Channel"` rows automatically.
+
 ## [0.8.18] - 2026-12-28 — Channel Creator Playlists, AI Channel Playlists & Reset Local Data
 
 ### Added

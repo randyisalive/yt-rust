@@ -23,6 +23,16 @@ interface LibraryViewProps {
   loading: boolean;
   onRefresh: () => void;
   onSelectVideo: (video: VideoSummary) => void;
+  onPlayPlaylist?: (
+    playlist: {
+      id: string;
+      title: string;
+      source: "library";
+      items: VideoSummary[];
+      reasons?: Record<string, string>;
+    },
+    startIndex: number,
+  ) => void;
   onOpenChannel: (channelId: string) => void;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
@@ -73,6 +83,7 @@ export function LibraryView({
   loading,
   onRefresh,
   onSelectVideo,
+  onPlayPlaylist,
   onOpenChannel,
   onToggleWantToWatch,
   onReportAi,
@@ -85,6 +96,41 @@ export function LibraryView({
   const maxBytes = smartCacheStatus?.maxBytes ?? 2048 * 1024 * 1024;
   const usagePct = maxBytes > 0 ? Math.min(100, Math.round((usedBytes / maxBytes) * 100)) : 0;
 
+  const playlistLabel =
+    activePlaylist === "WTW"
+      ? "Want to Watch"
+      : activePlaylist === "CACHE"
+        ? "Smart Downloads"
+        : activePlaylist === "WL"
+          ? "Watch Later"
+          : "Liked Videos";
+
+  const playLibraryAt = (index: number) => {
+    const items =
+      activePlaylist === "CACHE" ? cacheItems.map(cachedEntryToVideoSummary) : videos;
+    if (items.length === 0) return;
+    if (onPlayPlaylist) {
+      const reasons: Record<string, string> = {};
+      if (activePlaylist === "CACHE") {
+        for (const item of cacheItems) {
+          if (item.aiSelected && item.aiReason) reasons[item.videoId] = item.aiReason;
+        }
+      }
+      onPlayPlaylist(
+        {
+          id: `library:${activePlaylist}`,
+          title: playlistLabel,
+          source: "library",
+          items,
+          reasons: Object.keys(reasons).length > 0 ? reasons : undefined,
+        },
+        index,
+      );
+    } else {
+      onSelectVideo(items[index]);
+    }
+  };
+
   return (
     <div className="feed-container">
       <div className="feed-toolbar">
@@ -92,10 +138,22 @@ export function LibraryView({
           <h1>Library</h1>
         </div>
 
-        <button className="primary-btn compact-btn" onClick={onRefresh} disabled={loading}>
-          <RefreshCw size={14} className={loading ? "spin" : ""} />
-          <span>Refresh</span>
-        </button>
+        <div className="feed-toolbar-actions">
+          {(activePlaylist === "CACHE" ? cacheItems.length > 0 : videos.length > 0) && (
+            <button
+              type="button"
+              className="ghost-toolbar-btn player-back-btn"
+              onClick={() => playLibraryAt(0)}
+            >
+              <Play size={14} />
+              <span>Play All</span>
+            </button>
+          )}
+          <button className="primary-btn compact-btn" onClick={onRefresh} disabled={loading}>
+            <RefreshCw size={14} className={loading ? "spin" : ""} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       <ScrollableBar ariaLabel="Library playlists">
@@ -194,7 +252,7 @@ export function LibraryView({
             </div>
           ) : (
             <div className="cached-video-list">
-              {cacheItems.map((item) => {
+              {cacheItems.map((item, idx) => {
                 const isReady = item.status === "ready";
                 const isDownloading = item.status === "downloading" || item.status === "queued";
                 return (
@@ -203,10 +261,10 @@ export function LibraryView({
                       className="cached-video-thumb-wrap"
                       role="button"
                       tabIndex={0}
-                      onClick={() => onSelectVideo(cachedEntryToVideoSummary(item))}
+                      onClick={() => playLibraryAt(idx)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
-                          onSelectVideo(cachedEntryToVideoSummary(item));
+                          playLibraryAt(idx);
                         }
                       }}
                     >
@@ -280,7 +338,7 @@ export function LibraryView({
                       <button
                         type="button"
                         className={isReady ? "primary-btn compact-btn" : "ghost-toolbar-btn"}
-                        onClick={() => onSelectVideo(cachedEntryToVideoSummary(item))}
+                        onClick={() => playLibraryAt(idx)}
                       >
                         <Play size={13} />
                         <span>{isReady ? "Play Offline" : "Watch Online"}</span>
@@ -318,7 +376,7 @@ export function LibraryView({
         </div>
       ) : (
         <div className="video-grid">
-          {videos.map((video) => (
+          {videos.map((video, idx) => (
             <VideoCard
               key={video.id}
               video={video}
@@ -328,7 +386,7 @@ export function LibraryView({
               isDownloading={downloadingVideoIds.has(video.id)}
               onCacheVideo={onCacheVideo}
               onDeleteCachedVideo={onDeleteCachedVideo}
-              onSelect={onSelectVideo}
+              onSelect={() => playLibraryAt(idx)}
               onOpenChannel={onOpenChannel}
               onReportAi={onReportAi}
               onMuteTopic={onMuteTopic}

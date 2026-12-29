@@ -12,6 +12,8 @@ interface SearchViewProps {
   feed: FeedResponse | null;
   loading: boolean;
   loadingMore: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   hideAiVideos: boolean;
   strictAiKeywords: boolean;
   statsForNerds: boolean;
@@ -45,6 +47,8 @@ export function SearchView({
   feed,
   loading,
   loadingMore,
+  error = null,
+  onRetry,
   hideAiVideos,
   strictAiKeywords,
   statsForNerds,
@@ -108,6 +112,16 @@ export function SearchView({
 
       {loading && videos.length === 0 ? (
         <div className="empty-state-card">Searching YouTube...</div>
+      ) : error && videos.length === 0 ? (
+        <div className="empty-state-card">
+          <h2>Search failed</h2>
+          <p className="muted-text">{error}</p>
+          {onRetry && (
+            <button type="button" className="primary-btn compact-btn" onClick={onRetry}>
+              Retry
+            </button>
+          )}
+        </div>
       ) : videos.length === 0 ? (
         <div className="empty-state-card">No results found for &ldquo;{query}&rdquo;.</div>
       ) : (

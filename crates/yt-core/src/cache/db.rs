@@ -850,7 +850,20 @@ impl Database {
                     is_subscribed, has_new_content, is_live, updated_at
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET
-                    title = excluded.title,
+                    title = CASE
+                        WHEN TRIM(excluded.title) = ''
+                          OR LOWER(TRIM(excluded.title)) = 'channel'
+                          OR LOWER(TRIM(excluded.title)) = 'unknown channel'
+                          OR excluded.title = excluded.id
+                        THEN CASE
+                            WHEN TRIM(channels.title) != ''
+                              AND LOWER(TRIM(channels.title)) != 'channel'
+                              AND channels.title != channels.id
+                            THEN channels.title
+                            ELSE excluded.title
+                        END
+                        ELSE excluded.title
+                    END,
                     handle = COALESCE(excluded.handle, channels.handle),
                     avatar_url = COALESCE(excluded.avatar_url, channels.avatar_url),
                     banner_url = COALESCE(excluded.banner_url, channels.banner_url),
@@ -917,7 +930,20 @@ impl Database {
                 subscriber_count_text, has_new_content, is_live, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(account_id, channel_id) DO UPDATE SET
-                title = excluded.title,
+                title = CASE
+                    WHEN TRIM(excluded.title) = ''
+                      OR LOWER(TRIM(excluded.title)) = 'channel'
+                      OR LOWER(TRIM(excluded.title)) = 'unknown channel'
+                      OR excluded.title = excluded.channel_id
+                    THEN CASE
+                        WHEN TRIM(local_subscriptions.title) != ''
+                          AND LOWER(TRIM(local_subscriptions.title)) != 'channel'
+                          AND local_subscriptions.title != local_subscriptions.channel_id
+                        THEN local_subscriptions.title
+                        ELSE excluded.title
+                    END
+                    ELSE excluded.title
+                END,
                 handle = COALESCE(excluded.handle, local_subscriptions.handle),
                 avatar_url = COALESCE(excluded.avatar_url, local_subscriptions.avatar_url),
                 banner_url = COALESCE(excluded.banner_url, local_subscriptions.banner_url),

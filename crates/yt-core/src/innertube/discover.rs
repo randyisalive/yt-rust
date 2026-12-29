@@ -3,7 +3,9 @@ use serde_json::{json, Value};
 use tracing::info;
 
 use crate::auth::session::GoogleSession;
-use crate::auth::signer::{build_auth_headers, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT_VERSION};
+use crate::auth::signer::{
+    build_auth_headers, DEFAULT_USER_AGENT, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT_VERSION,
+};
 use crate::error::{CoreError, Result};
 use crate::innertube::client::{FeedPage, InnerTubeClient};
 use crate::innertube::parser::{extract_text, parse_browse_feed, pick_thumbnail};
@@ -48,7 +50,15 @@ impl InnerTubeClient {
             }
         }
 
-        let mut req = self.http_client().post(&url).json(&body);
+        let mut req = self
+            .http_client()
+            .post(&url)
+            .header("Origin", YOUTUBE_ORIGIN)
+            .header("Referer", format!("{YOUTUBE_ORIGIN}/"))
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", YOUTUBE_WEB_CLIENT_VERSION)
+            .json(&body);
         if let Some(sess) = session {
             req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
         }
@@ -58,11 +68,35 @@ impl InnerTubeClient {
             .await
             .map_err(|e| CoreError::Internal(format!("Search failed: {e}")))?;
 
-        let payload: Value = resp
-            .json()
+        let status = resp.status();
+        let raw_text = resp
+            .text()
             .await
+            .map_err(|e| CoreError::Internal(format!("Search response read failed: {e}")))?;
+
+        if !status.is_success() {
+            tracing::warn!(query = %query, %status, "YouTube search returned non-2xx HTTP status");
+            return Err(CoreError::Internal(format!(
+                "YouTube search failed (HTTP {status}). Please try again shortly or sign in with Google."
+            )));
+        }
+
+        let trimmed = raw_text.trim_start();
+        if trimmed.starts_with('<') {
+            tracing::warn!(query = %query, "YouTube search returned HTML instead of JSON (rate limit / verification)");
+            return Err(CoreError::Internal(
+                "YouTube returned a verification or rate-limit page instead of search results. Try again later or sign in with Google.".to_string(),
+            ));
+        }
+
+        let payload: Value = serde_json::from_str(&raw_text)
             .map_err(|e| CoreError::Internal(format!("Invalid search JSON: {e}")))?;
         let (videos, next_cont) = parse_browse_feed(&payload);
+        if videos.is_empty() {
+            let mut keys = Vec::new();
+            crate::innertube::client::collect_sample_renderer_keys(&payload, &mut keys, 0);
+            tracing::warn!(query = %query, sample_keys = ?keys, "YouTube search parsed 0 videos");
+        }
         info!(query = %query, count = videos.len(), "Executed YouTube search");
 
         Ok(FeedPage {

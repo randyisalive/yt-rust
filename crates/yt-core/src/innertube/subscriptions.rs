@@ -256,22 +256,71 @@ fn collect_guide_entries(
     }
 }
 
+pub fn is_placeholder_channel_title(title: &str, channel_id: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("channel")
+        || trimmed.eq_ignore_ascii_case("unknown channel")
+        || trimmed == channel_id
+}
+
 pub fn parse_channel_metadata(payload: &Value, channel_id: &str) -> Channel {
     let meta = payload.pointer("/metadata/channelMetadataRenderer");
     let header_c4 = payload.pointer("/header/c4TabbedHeaderRenderer");
     let header_page = payload.pointer("/header/pageHeaderRenderer");
+    let micro = payload.pointer("/microformat/microformatDataRenderer");
 
-    let title = meta
-        .and_then(|m| m.get("title").and_then(|v| v.as_str()))
-        .or_else(|| header_c4.and_then(|h| h.get("title").and_then(|v| v.as_str())))
-        .or_else(|| header_page.and_then(|h| h.get("pageTitle").and_then(|v| v.as_str())))
-        .unwrap_or("Channel")
-        .to_string();
+    let non_empty = |s: Option<String>| {
+        s.map(|v| v.trim().to_string())
+            .filter(|v| !is_placeholder_channel_title(v, channel_id))
+    };
+
+    let title = non_empty(
+        meta.and_then(|m| m.get("title").and_then(|v| v.as_str()).map(str::to_string)),
+    )
+    .or_else(|| non_empty(header_c4.and_then(|h| extract_text(h.get("title")))))
+    .or_else(|| {
+        non_empty(
+            header_page.and_then(|h| h.get("pageTitle").and_then(|v| v.as_str()).map(str::to_string)),
+        )
+    })
+    .or_else(|| {
+        non_empty(header_page.and_then(|h| {
+            extract_text(
+                h.pointer("/content/pageHeaderViewModel/title/dynamicTextViewModel/text"),
+            )
+        }))
+    })
+    .or_else(|| {
+        non_empty(
+            micro.and_then(|m| m.get("title").and_then(|v| v.as_str()).map(str::to_string)),
+        )
+    })
+    .unwrap_or_else(|| "Channel".to_string());
 
     let handle = meta
         .and_then(|m| m.get("vanityChannelUrl").and_then(|v| v.as_str()))
         .and_then(|u| u.rsplit('/').next().map(|s| s.to_string()))
-        .or_else(|| header_c4.and_then(|h| extract_text(h.get("channelHandleText"))));
+        .or_else(|| header_c4.and_then(|h| extract_text(h.get("channelHandleText"))))
+        .or_else(|| {
+            header_page.and_then(|h| {
+                let rows = h
+                    .pointer("/content/pageHeaderViewModel/metadata/contentMetadataViewModel/metadataRows")
+                    .and_then(|v| v.as_array())?;
+                for row in rows {
+                    if let Some(parts) = row.get("metadataParts").and_then(|v| v.as_array()) {
+                        for part in parts {
+                            if let Some(txt) = extract_text(part.get("text")) {
+                                if txt.trim().starts_with('@') {
+                                    return Some(txt.trim().to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            })
+        });
 
     let avatar_url = meta
         .and_then(|m| pick_thumbnail(m.get("avatar")))
@@ -284,7 +333,15 @@ pub fn parse_channel_metadata(payload: &Value, channel_id: &str) -> Channel {
             })
         });
 
-    let banner_url = header_c4.and_then(|h| pick_thumbnail(h.get("banner")));
+    let banner_url = header_c4
+        .and_then(|h| pick_thumbnail(h.get("banner")))
+        .or_else(|| {
+            header_page.and_then(|h| {
+                pick_thumbnail(
+                    h.pointer("/content/pageHeaderViewModel/banner/imageBannerViewModel/image"),
+                )
+            })
+        });
     let subscriber_count_text = header_c4.and_then(|h| extract_text(h.get("subscriberCountText")));
 
     let is_subscribed = header_c4
@@ -311,6 +368,55 @@ pub fn parse_channel_metadata(payload: &Value, channel_id: &str) -> Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_page_header_view_model_channel_title_and_handle() {
+        let payload = json!({
+            "header": {
+                "pageHeaderRenderer": {
+                    "content": {
+                        "pageHeaderViewModel": {
+                            "title": {
+                                "dynamicTextViewModel": {
+                                    "text": { "content": "ARTE Concert" }
+                                }
+                            },
+                            "metadata": {
+                                "contentMetadataViewModel": {
+                                    "metadataRows": [
+                                        {
+                                            "metadataParts": [
+                                                { "text": { "content": "@ARTEConcert" } }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let ch = parse_channel_metadata(&payload, "UCabc123");
+        assert_eq!(ch.title, "ARTE Concert");
+        assert_eq!(ch.handle.as_deref(), Some("@ARTEConcert"));
+    }
+
+    #[test]
+    fn parses_microformat_channel_title_fallback() {
+        let payload = json!({
+            "microformat": {
+                "microformatDataRenderer": {
+                    "title": "Fizhy"
+                }
+            }
+        });
+        let ch = parse_channel_metadata(&payload, "UCxyz");
+        assert_eq!(ch.title, "Fizhy");
+        assert!(is_placeholder_channel_title("Channel", "UCxyz"));
+        assert!(is_placeholder_channel_title("UCxyz", "UCxyz"));
+        assert!(!is_placeholder_channel_title("Fizhy", "UCxyz"));
+    }
 
     #[test]
     fn parses_guide_subscribed_channels() {

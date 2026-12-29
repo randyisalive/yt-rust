@@ -4,18 +4,22 @@ import {
   ArrowUp,
   Ban,
   Bookmark,
+  Check,
   Crown,
   Download,
   Globe,
   HardDrive,
   Keyboard,
+  Layers,
   Maximize2,
-  Minimize2,
   Pause,
   PictureInPicture2,
   Play,
+  Share2,
   ShieldAlert,
   ShieldCheck,
+  SkipBack,
+  SkipForward,
   ThumbsDown,
   ThumbsUp,
   X,
@@ -58,6 +62,12 @@ interface VideoPlayerViewProps {
   cachedEntry?: CachedVideoEntry | null;
   onCacheVideo?: (video: VideoSummary) => void;
   onDeleteCachedVideo?: (videoId: string) => void;
+  onPlayPrev?: () => void;
+  onPlayNext?: () => void;
+  canPlayPrev?: boolean;
+  canPlayNext?: boolean;
+  onVideoEnded?: () => void;
+  playlistSlot?: React.ReactNode;
   recommendationsSlot?: React.ReactNode;
   onFloatingChange?: (floating: boolean) => void;
 }
@@ -105,6 +115,12 @@ export function VideoPlayerView({
   cachedEntry = null,
   onCacheVideo,
   onDeleteCachedVideo,
+  onPlayPrev,
+  onPlayNext,
+  canPlayPrev = false,
+  canPlayNext = false,
+  onVideoEnded,
+  playlistSlot,
   recommendationsSlot,
   onFloatingChange,
 }: VideoPlayerViewProps) {
@@ -126,14 +142,18 @@ export function VideoPlayerView({
     initialStartRef.current = { id: video.id, sec: resumeSeconds };
   }
 
-  // Keep latest callback ref so progress/timer effects never tear down on parent re-renders.
+  // Keep latest callback refs so progress/timer effects never tear down on parent re-renders.
   const onReportProgressRef = useRef(onReportProgress);
   onReportProgressRef.current = onReportProgress;
+  const onVideoEndedRef = useRef(onVideoEnded);
+  onVideoEndedRef.current = onVideoEnded;
+  const endedFiredForRef = useRef<string | null>(null);
   const hasReportProgress = Boolean(onReportProgress);
 
   const [isPlaying, setIsPlaying] = useState(true);
-  const [theaterMode, setTheaterMode] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [collectionsExpanded, setCollectionsExpanded] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const [rating, setRating] = useState<"LIKE" | "DISLIKE" | "INDIFFERENT">("INDIFFERENT");
   const [proxyBaseUrl, setProxyBaseUrl] = useState<string | null>(null);
   const [desktopScrolledPast, setDesktopScrolledPast] = useState(false);
@@ -170,6 +190,9 @@ export function VideoPlayerView({
     setDescExpanded(false);
     setNativePipActive(false);
     setPreferOnline(false);
+    setShareCopied(false);
+    setCollectionsExpanded(false);
+    endedFiredForRef.current = null;
     lastLocalReportRef.current = 0;
     iframeProgressRef.current = {
       time: resumeSeconds,
@@ -313,6 +336,10 @@ export function VideoPlayerView({
             Math.floor(iframeProgressRef.current.duration || video.durationSeconds || 0),
             info.playerState === 0,
           );
+          if (info.playerState === 0 && endedFiredForRef.current !== video.id) {
+            endedFiredForRef.current = video.id;
+            onVideoEndedRef.current?.();
+          }
         }
       }
     };
@@ -355,7 +382,7 @@ export function VideoPlayerView({
     };
   }, [hasReportProgress, isUsingCached, video.id, video.durationSeconds]);
 
-  // Keyboard shortcuts (`I`/`P` mini-player, `T` theater, `F` fullscreen, `?` help).
+  // Keyboard shortcuts (`I`/`P` mini-player, `Shift+P`/`Shift+N` prev/next, `F` fullscreen, `?` help).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -363,6 +390,16 @@ export function VideoPlayerView({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
 
+      if (e.shiftKey && key === "n") {
+        e.preventDefault();
+        if (canPlayNext) onPlayNext?.();
+        return;
+      }
+      if (e.shiftKey && key === "p") {
+        e.preventDefault();
+        if (canPlayPrev) onPlayPrev?.();
+        return;
+      }
       if (key === "i" || key === "p") {
         e.preventDefault();
         if (isMini) onExpand();
@@ -374,8 +411,6 @@ export function VideoPlayerView({
       if (key === "?") {
         e.preventDefault();
         setShowShortcuts((v) => !v);
-      } else if (key === "t") {
-        setTheaterMode((v) => !v);
       } else if (key === "f") {
         if (document.fullscreenElement) void document.exitFullscreen();
         else void containerRef.current?.requestFullscreen();
@@ -383,7 +418,7 @@ export function VideoPlayerView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMini, onExpand, onMinimize]);
+  }, [isMini, onExpand, onMinimize, canPlayNext, canPlayPrev, onPlayNext, onPlayPrev]);
 
   // Listen for native macOS PiP window closure and seamlessly resume at exact timestamp.
   useEffect(() => {
@@ -438,9 +473,47 @@ export function VideoPlayerView({
   const formattedViewCount = formatViewCountText(rawViewCount);
   const rawDescription =
     streamSet?.details.description ||
-    "Shortcuts: I/P mini-player • T theater • F fullscreen • ? help • ⌘K command palette";
+    "Shortcuts: I/P mini-player • Shift+P/N prev/next • F fullscreen • ? help • ⌘K command palette";
   const isLongDescription =
     rawDescription.length > 140 || rawDescription.split("\n").length > 2;
+
+  const handleShare = useCallback(async () => {
+    const shareUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(video.id)}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        const input = document.createElement("textarea");
+        input.value = shareUrl;
+        input.style.position = "fixed";
+        input.style.opacity = "0";
+        document.body.appendChild(input);
+        input.select();
+        document.execCommand("copy");
+        document.body.removeChild(input);
+      }
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 1800);
+    } catch {
+      if (typeof navigator.share === "function") {
+        void navigator.share({ title, url: shareUrl }).catch(() => {});
+      }
+    }
+  }, [video.id, title]);
+
+  const hasCollectionActions = Boolean(
+    (cachedEntry?.status === "ready" && onDeleteCachedVideo) ||
+      cachedEntry?.status === "downloading" ||
+      cachedEntry?.status === "queued" ||
+      (onCacheVideo && !video.isLive) ||
+      onToggleWantToWatch ||
+      onReportAi ||
+      onMuteTopic ||
+      (onFlagChannelAi && channelId),
+  );
+  const hasActiveCollectionBadge = Boolean(
+    cachedEntry?.status === "ready" || isWantToWatch || video.isAiGenerated,
+  );
 
   // Sync metadata & play state to macOS Now Playing / Control Center / Media Keys.
   useEffect(() => {
@@ -497,6 +570,13 @@ export function VideoPlayerView({
         case "toggle_pip":
           void toggleNativePip();
           break;
+        case "next":
+          if (canPlayNext) onPlayNext?.();
+          break;
+        case "previous":
+        case "prev":
+          if (canPlayPrev) onPlayPrev?.();
+          break;
         default:
           break;
       }
@@ -513,18 +593,21 @@ export function VideoPlayerView({
       unlistenMedia?.();
       unlistenMenu?.();
     };
-  }, [isUsingCached, sendIframeCommand, toggleNativePip, togglePlayPause]);
+  }, [
+    isUsingCached,
+    sendIframeCommand,
+    toggleNativePip,
+    togglePlayPause,
+    canPlayNext,
+    canPlayPrev,
+    onPlayNext,
+    onPlayPrev,
+  ]);
 
   // Keep `<div className="player-stage">` at the exact same React child position
   // across `isMini === false` and `isMini === true` so `<iframe>` never remounts.
   return (
-    <div
-      className={
-        isMini
-          ? "player-host-mini"
-          : `player-page ${theaterMode ? "player-theater" : ""}`
-      }
-    >
+    <div className={isMini ? "player-host-mini" : "player-page"}>
       {!isMini && (
         <div className="player-topbar">
           <div className="player-topbar-left">
@@ -631,6 +714,10 @@ export function VideoPlayerView({
                   Math.floor(e.currentTarget.duration || video.durationSeconds || 0),
                   true,
                 );
+                if (endedFiredForRef.current !== video.id) {
+                  endedFiredForRef.current = video.id;
+                  onVideoEndedRef.current?.();
+                }
               }}
               onTimeUpdate={(e) => {
                 const t = e.currentTarget.currentTime;
@@ -690,6 +777,18 @@ export function VideoPlayerView({
             </div>
 
             <div className="mini-player-actions">
+              {(onPlayPrev || onPlayNext) && (
+                <button
+                  type="button"
+                  className="icon-button-xs mini-player-action-btn"
+                  disabled={!canPlayPrev}
+                  onClick={() => onPlayPrev?.()}
+                  title="Previous video (Shift+P)"
+                  aria-label="Previous video"
+                >
+                  <SkipBack size={15} />
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-button-xs mini-player-action-btn"
@@ -699,6 +798,18 @@ export function VideoPlayerView({
               >
                 {isPlaying ? <Pause size={16} /> : <Play size={16} />}
               </button>
+              {(onPlayPrev || onPlayNext) && (
+                <button
+                  type="button"
+                  className="icon-button-xs mini-player-action-btn"
+                  disabled={!canPlayNext}
+                  onClick={() => onPlayNext?.()}
+                  title="Next video (Shift+N)"
+                  aria-label="Next video"
+                >
+                  <SkipForward size={15} />
+                </button>
+              )}
               {isDesktopApp && (
                 <button
                   type="button"
@@ -759,6 +870,33 @@ export function VideoPlayerView({
               </div>
 
               <ScrollableBar className="player-controls-scroll" ariaLabel="Video actions">
+                {(onPlayPrev || onPlayNext) && (
+                  <div className="player-nav-group">
+                    <button
+                      type="button"
+                      className="chip-button"
+                      disabled={!canPlayPrev}
+                      onClick={() => onPlayPrev?.()}
+                      title="Previous video (Shift+P)"
+                      aria-label="Previous video"
+                    >
+                      <SkipBack size={14} />
+                      <span>Prev</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="chip-button"
+                      disabled={!canPlayNext}
+                      onClick={() => onPlayNext?.()}
+                      title="Next video (Shift+N)"
+                      aria-label="Next video"
+                    >
+                      <span>Next</span>
+                      <SkipForward size={14} />
+                    </button>
+                  </div>
+                )}
+
                 {onRate && (
                   <>
                     <button
@@ -768,6 +906,8 @@ export function VideoPlayerView({
                         setRating(next);
                         onRate(next);
                       }}
+                      title="Like"
+                      aria-label="Like"
                     >
                       <ThumbsUp size={14} />
                     </button>
@@ -778,87 +918,130 @@ export function VideoPlayerView({
                         setRating(next);
                         onRate(next);
                       }}
+                      title="Dislike"
+                      aria-label="Dislike"
                     >
                       <ThumbsDown size={14} />
                     </button>
                   </>
                 )}
 
-                {cachedEntry?.status === "ready" && onDeleteCachedVideo ? (
-                  <button
-                    type="button"
-                    className="chip-button chip-active"
-                    onClick={() => onDeleteCachedVideo(video.id)}
-                    title="Cached locally — click to remove from cache"
+                <button
+                  type="button"
+                  className={`chip-button ${shareCopied ? "chip-active" : ""}`}
+                  onClick={() => void handleShare()}
+                  title="Copy YouTube video link"
+                >
+                  {shareCopied ? <Check size={14} /> : <Share2 size={14} />}
+                  <span>{shareCopied ? "Copied!" : "Share"}</span>
+                </button>
+
+                {hasCollectionActions && (
+                  <div
+                    className={`player-collection-group ${collectionsExpanded ? "is-expanded" : ""}`}
                   >
-                    <HardDrive size={14} />
-                    <span>Cached</span>
-                  </button>
-                ) : cachedEntry?.status === "downloading" || cachedEntry?.status === "queued" ? (
-                  <button type="button" className="chip-button" disabled>
-                    <Download size={14} />
-                    <span>Caching {cachedEntry.progressPercent}%</span>
-                  </button>
-                ) : (
-                  onCacheVideo &&
-                  !video.isLive && (
                     <button
                       type="button"
-                      className="chip-button"
-                      onClick={() => onCacheVideo(video)}
-                      title="Download this video to local cache for offline playback"
+                      className={`chip-button player-collection-trigger ${collectionsExpanded || hasActiveCollectionBadge ? "chip-active" : ""}`}
+                      aria-expanded={collectionsExpanded}
+                      onClick={() => setCollectionsExpanded((v) => !v)}
+                      title="Save, cache, AI report & topic controls"
                     >
-                      <Download size={14} />
-                      <span>Cache Video</span>
+                      <Layers size={14} />
+                      <span>Collection</span>
+                      {hasActiveCollectionBadge && !collectionsExpanded && (
+                        <span className="player-collection-dot" aria-hidden="true" />
+                      )}
                     </button>
-                  )
-                )}
 
-                {onToggleWantToWatch && (
-                  <button
-                    className={`chip-button ${isWantToWatch ? "chip-active" : ""}`}
-                    onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
-                    title={isWantToWatch ? "Remove from Want to Watch" : "Tag as Want to Watch"}
-                  >
-                    <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
-                    <span>{isWantToWatch ? "Saved" : "Want to Watch"}</span>
-                  </button>
-                )}
+                    <div className="player-collection-tray">
+                      <div className="player-collection-tray-inner">
+                      {cachedEntry?.status === "ready" && onDeleteCachedVideo ? (
+                        <button
+                          type="button"
+                          className="chip-button chip-active"
+                          onClick={() => onDeleteCachedVideo(video.id)}
+                          title="Cached locally — click to remove from cache"
+                        >
+                          <HardDrive size={14} />
+                          <span>Cached</span>
+                        </button>
+                      ) : cachedEntry?.status === "downloading" ||
+                        cachedEntry?.status === "queued" ? (
+                        <button type="button" className="chip-button" disabled>
+                          <Download size={14} />
+                          <span>Caching {cachedEntry.progressPercent}%</span>
+                        </button>
+                      ) : (
+                        onCacheVideo &&
+                        !video.isLive && (
+                          <button
+                            type="button"
+                            className="chip-button"
+                            onClick={() => onCacheVideo(video)}
+                            title="Download this video to local cache for offline playback"
+                          >
+                            <Download size={14} />
+                            <span>Cache Video</span>
+                          </button>
+                        )
+                      )}
 
-                {onReportAi && (
-                  <button
-                    className={`chip-button ${video.isAiGenerated ? "chip-ai-flagged" : ""}`}
-                    onClick={() => onReportAi(video, video.isAiGenerated ? -1 : 1)}
-                    title={
-                      video.isAiGenerated
-                        ? `Flagged AI${video.aiReasons ? ` (${video.aiReasons})` : ""} — click to mark Not AI`
-                        : "Self-report this video as AI-generated"
-                    }
-                  >
-                    {video.isAiGenerated ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
-                    <span>{video.isAiGenerated ? "Not AI" : "Report AI"}</span>
-                  </button>
-                )}
+                      {onToggleWantToWatch && (
+                        <button
+                          className={`chip-button ${isWantToWatch ? "chip-active" : ""}`}
+                          onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
+                          title={
+                            isWantToWatch ? "Remove from Want to Watch" : "Tag as Want to Watch"
+                          }
+                        >
+                          <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
+                          <span>{isWantToWatch ? "Saved" : "Want to Watch"}</span>
+                        </button>
+                      )}
 
-                {onMuteTopic && (
-                  <button
-                    className="chip-button"
-                    onClick={() => onMuteTopic(video)}
-                    title="Don't recommend videos about this topic"
-                  >
-                    <Ban size={14} />
-                    <span>Don&apos;t Recommend</span>
-                  </button>
-                )}
+                      {onReportAi && (
+                        <button
+                          className={`chip-button ${video.isAiGenerated ? "chip-ai-flagged" : ""}`}
+                          onClick={() => onReportAi(video, video.isAiGenerated ? -1 : 1)}
+                          title={
+                            video.isAiGenerated
+                              ? `Flagged AI${video.aiReasons ? ` (${video.aiReasons})` : ""} — click to mark Not AI`
+                              : "Self-report this video as AI-generated"
+                          }
+                        >
+                          {video.isAiGenerated ? (
+                            <ShieldCheck size={14} />
+                          ) : (
+                            <ShieldAlert size={14} />
+                          )}
+                          <span>{video.isAiGenerated ? "Not AI" : "Report AI"}</span>
+                        </button>
+                      )}
 
-                {onFlagChannelAi && channelId && (
-                  <button
-                    className="chip-button"
-                    onClick={() => onFlagChannelAi(channelId, author, true)}
-                    title="Flag this entire channel as AI-generated so all its videos are hidden"
-                  >
-                    <span>Flag Channel AI</span>
-                  </button>
+                      {onMuteTopic && (
+                        <button
+                          className="chip-button"
+                          onClick={() => onMuteTopic(video)}
+                          title="Don't recommend videos about this topic"
+                        >
+                          <Ban size={14} />
+                          <span>Don&apos;t Recommend</span>
+                        </button>
+                      )}
+
+                      {onFlagChannelAi && channelId && (
+                        <button
+                          className="chip-button"
+                          onClick={() => onFlagChannelAi(channelId, author, true)}
+                          title="Flag this entire channel as AI-generated so all its videos are hidden"
+                        >
+                          <span>Flag Channel AI</span>
+                        </button>
+                      )}
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {isDesktopApp && (
@@ -874,15 +1057,6 @@ export function VideoPlayerView({
                 )}
 
                 <button
-                  className="chip-button hide-on-mobile"
-                  onClick={() => setTheaterMode((v) => !v)}
-                  title="Theater mode (T)"
-                >
-                  {theaterMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                  <span>Theater</span>
-                </button>
-
-                <button
                   className={`chip-button hide-on-mobile ${showShortcuts ? "chip-active" : ""}`}
                   onClick={() => setShowShortcuts((v) => !v)}
                   title="Keyboard shortcuts (?)"
@@ -895,8 +1069,8 @@ export function VideoPlayerView({
             {showShortcuts && (
               <div className="shortcuts-strip mono">
                 <span><kbd>I</kbd>/<kbd>P</kbd> Mini-Player</span>
+                <span><kbd>Shift+P</kbd>/<kbd>N</kbd> Prev/Next</span>
                 <span><kbd>⌘⇧P</kbd> Native PiP</span>
-                <span><kbd>T</kbd> Theater</span>
                 <span><kbd>F</kbd> Fullscreen</span>
                 <span><kbd>⌘K</kbd> Command Palette</span>
                 <span><kbd>Space</kbd>/<kbd>K</kbd> Play/Pause</span>
@@ -924,6 +1098,7 @@ export function VideoPlayerView({
             </div>
           </div>
 
+          {playlistSlot}
           {recommendationsSlot}
         </>
       )}

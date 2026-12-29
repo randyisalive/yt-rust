@@ -39,6 +39,16 @@ interface ChannelViewProps {
   onToggleSubscribe: (channelId: string, subscribe: boolean) => void;
   onAiPlaylistsUpdated?: (channelId: string, next: AiChannelPlaylist[]) => void;
   onSelectVideo: (video: VideoSummary) => void;
+  onPlayPlaylist?: (
+    playlist: {
+      id: string;
+      title: string;
+      source: "creator" | "ai";
+      items: VideoSummary[];
+      reasons?: Record<string, string>;
+    },
+    startIndex: number,
+  ) => void;
   onToggleWatched: (video: VideoSummary, watched: boolean) => void;
   onReportAi: (video: VideoSummary, report: -1 | 0 | 1) => void;
   mutedTopics: string[];
@@ -72,6 +82,7 @@ export function ChannelView({
   onToggleSubscribe,
   onAiPlaylistsUpdated,
   onSelectVideo,
+  onPlayPlaylist,
   onToggleWatched,
   onReportAi,
   mutedTopics,
@@ -208,11 +219,52 @@ export function ChannelView({
     }
   };
 
-  const renderVideoCard = (video: VideoSummary) => (
+  const playCreatorPlaylistAt = (index: number) => {
+    if (!activeCreatorPlaylist || creatorPlaylistVideos.length === 0) return;
+    const enriched = creatorPlaylistVideos.map(enrichVideo);
+    if (onPlayPlaylist) {
+      onPlayPlaylist(
+        {
+          id: activeCreatorPlaylist.id,
+          title: activeCreatorPlaylist.title,
+          source: "creator",
+          items: enriched,
+        },
+        index,
+      );
+    } else {
+      onSelectVideo(enriched[index]);
+    }
+  };
+
+  const playAiPlaylistAt = (pl: AiChannelPlaylist, index: number) => {
+    if (pl.items.length === 0) return;
+    const items = pl.items.map((entry) => enrichVideo(entry.video));
+    const reasons: Record<string, string> = {};
+    for (const entry of pl.items) {
+      if (entry.reason) reasons[entry.video.id] = entry.reason;
+    }
+    if (onPlayPlaylist) {
+      onPlayPlaylist(
+        {
+          id: pl.id,
+          title: pl.title,
+          source: "ai",
+          items,
+          reasons,
+        },
+        index,
+      );
+    } else {
+      onSelectVideo(items[index]);
+    }
+  };
+
+  const renderVideoCard = (video: VideoSummary, onSelectOverride?: (v: VideoSummary) => void) => (
     <VideoCard
       key={video.id}
       video={enrichVideo(video)}
-      onSelect={onSelectVideo}
+      onSelect={onSelectOverride ?? onSelectVideo}
       onToggleWatched={onToggleWatched}
       onReportAi={onReportAi}
       onMuteTopic={onMuteTopic}
@@ -361,10 +413,10 @@ export function ChannelView({
                 <button
                   type="button"
                   className="primary-btn compact-btn"
-                  onClick={() => onSelectVideo(enrichVideo(creatorPlaylistVideos[0]))}
+                  onClick={() => playCreatorPlaylistAt(0)}
                 >
                   <Play size={13} />
-                  <span>Play First</span>
+                  <span>Play All</span>
                 </button>
               )}
             </div>
@@ -374,7 +426,11 @@ export function ChannelView({
             ) : creatorPlaylistVideos.length === 0 ? (
               <div className="empty-state-card">No playable videos found in this playlist.</div>
             ) : (
-              <div className="video-grid">{creatorPlaylistVideos.map(renderVideoCard)}</div>
+              <div className="video-grid">
+                {creatorPlaylistVideos.map((v, idx) =>
+                  renderVideoCard(v, () => playCreatorPlaylistAt(idx)),
+                )}
+              </div>
             )}
           </div>
         ) : activeAiPlaylist ? (
@@ -399,10 +455,10 @@ export function ChannelView({
                 <button
                   type="button"
                   className="primary-btn compact-btn"
-                  onClick={() => onSelectVideo(enrichVideo(activeAiPlaylist.items[0].video))}
+                  onClick={() => playAiPlaylistAt(activeAiPlaylist, 0)}
                 >
                   <Play size={13} />
-                  <span>Play First</span>
+                  <span>Play All</span>
                 </button>
               )}
               <button
@@ -422,10 +478,10 @@ export function ChannelView({
                     className="cached-video-thumb-wrap"
                     role="button"
                     tabIndex={0}
-                    onClick={() => onSelectVideo(enrichVideo(entry.video))}
+                    onClick={() => playAiPlaylistAt(activeAiPlaylist, idx)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
-                        onSelectVideo(enrichVideo(entry.video));
+                        playAiPlaylistAt(activeAiPlaylist, idx);
                       }
                     }}
                   >
@@ -463,7 +519,7 @@ export function ChannelView({
                     <button
                       type="button"
                       className="primary-btn compact-btn"
-                      onClick={() => onSelectVideo(enrichVideo(entry.video))}
+                      onClick={() => playAiPlaylistAt(activeAiPlaylist, idx)}
                     >
                       <Play size={13} />
                       <span>Play</span>
@@ -650,7 +706,7 @@ export function ChannelView({
         <div className="empty-state-card">No videos match the current filter.</div>
       ) : (
         <>
-          <div className="video-grid">{filtered.map(renderVideoCard)}</div>
+          <div className="video-grid">{filtered.map((v) => renderVideoCard(v))}</div>
 
           <InfiniteScrollSentinel
             hasMore={Boolean(page?.continuation)}
