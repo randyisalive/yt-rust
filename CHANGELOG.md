@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30 — Video Card Context Menu Fix
+
+### Fixed
+- **Clipped Video Card Context Menu (`VideoCard.tsx`, `src/index.css`)**:
+  - Rendered the card `…` action menu (`.video-action-menu`) in a `document.body` portal so it is no longer clipped by scroll containers, `contain`, or `content-visibility: auto` stacking contexts.
+  - Added viewport-aware positioning (`useLayoutEffect` + scroll/resize tracking) that flips the menu upward near the bottom edge (accounting for the mobile bottom nav when visible), clamps within the viewport with `maxHeight` scrolling on short screens, and dismisses when scrolled out of view.
+  - Added `--z-popover: 90` so the open menu stays above the top bar, sidebar, mini-player, and mobile bottom nav while remaining below modals, and stopped click/keydown propagation inside the portaled menu so menu actions don't trigger card selection.
+
 ## [0.9.0] - 2026-12-29 — Playlist Playback, Player UX Overhaul & Channel Name Fix
 
 ### Added
