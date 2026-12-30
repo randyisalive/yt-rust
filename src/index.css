@@ -29,6 +29,7 @@
   --z-topbar: 65;
   --z-drawer-backdrop: 75;
   --z-drawer: 80;
+  --z-popover: 90;
   --z-modal: 100;
 }
 
@@ -4832,19 +4833,22 @@ a {
 }
 
 .video-action-menu {
-  position: absolute;
-  top: 32px;
-  right: 0;
+  position: fixed;
+  top: 0;
+  left: 0;
   min-width: 224px;
+  max-width: calc(100vw - 24px);
   padding: 6px;
   border-radius: 12px;
   border: 1px solid #353535;
   background: #1a1a1a;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
-  z-index: var(--z-card-menu);
+  z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .video-action-item {

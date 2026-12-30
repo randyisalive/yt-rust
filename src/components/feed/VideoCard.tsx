@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Ban,
   Bookmark,
@@ -62,9 +63,16 @@ export const VideoCard = memo(function VideoCard({
   const hoverTokenRef = useRef(0);
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const [previewReady, setPreviewReady] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+  } | null>(null);
 
   const isWatched = video.percentWatched >= 85;
   const hasActions = Boolean(
@@ -89,24 +97,113 @@ export const VideoCard = memo(function VideoCard({
     });
   }, [video.id]);
 
-  // Close the labeled action menu on outside click or Escape.
+  const updateMenuPosition = useCallback(() => {
+    const trigger = menuTriggerRef.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+
+    const margin = 12;
+    const gap = 4;
+    const vpWidth = window.visualViewport?.width ?? window.innerWidth;
+    const vpHeight = window.visualViewport?.height ?? window.innerHeight;
+    const triggerRect = trigger.getBoundingClientRect();
+
+    // If the trigger scrolled completely out of view, dismiss the menu.
+    if (
+      triggerRect.bottom < 0 ||
+      triggerRect.top > vpHeight ||
+      triggerRect.right < 0 ||
+      triggerRect.left > vpWidth
+    ) {
+      setMenuOpen(false);
+      return;
+    }
+
+    const mobileNav = document.querySelector(".mobile-bottom-nav");
+    const mobileNavRect = mobileNav?.getBoundingClientRect();
+    const bottomInset =
+      mobileNavRect && mobileNavRect.height > 0 && mobileNavRect.top < vpHeight
+        ? vpHeight - mobileNavRect.top
+        : 0;
+
+    const topBound = margin;
+    const bottomBound = vpHeight - bottomInset - margin;
+    const availableHeight = Math.max(120, bottomBound - topBound);
+
+    const menuWidth = menu.offsetWidth || 224;
+    const menuHeight = Math.min(menu.scrollHeight || 0, availableHeight);
+
+    const spaceBelow = bottomBound - triggerRect.bottom - gap;
+    const spaceAbove = triggerRect.top - topBound - gap;
+
+    let top: number;
+    if (spaceBelow >= menuHeight) {
+      top = triggerRect.bottom + gap;
+    } else if (spaceAbove >= menuHeight || spaceAbove > spaceBelow) {
+      top = triggerRect.top - gap - menuHeight;
+    } else {
+      top = bottomBound - menuHeight;
+    }
+    top = Math.max(topBound, Math.min(top, bottomBound - menuHeight));
+
+    const preferredLeft = triggerRect.right - menuWidth;
+    const maxLeft = Math.max(margin, vpWidth - menuWidth - margin);
+    const left = Math.max(margin, Math.min(preferredLeft, maxLeft));
+
+    setMenuPos((prev) =>
+      prev &&
+      prev.top === top &&
+      prev.left === left &&
+      prev.maxHeight === availableHeight
+        ? prev
+        : { top, left, maxHeight: availableHeight },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!menuOpen) {
+      setMenuPos(null);
+      return;
+    }
+    updateMenuPosition();
+  }, [menuOpen, updateMenuPosition]);
+
+  // Close the labeled action menu on outside click or Escape, and keep it anchored on scroll/resize.
   useEffect(() => {
     if (!menuOpen) return;
+    let rafId = 0;
+    const scheduleUpdate = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        updateMenuPosition();
+      });
+    };
     const onPointerDown = (e: PointerEvent) => {
-      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
+      const target = e.target as Node;
+      if (menuWrapRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setMenuOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMenuOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", scheduleUpdate, true);
+    window.addEventListener("resize", scheduleUpdate);
+    window.visualViewport?.addEventListener("resize", scheduleUpdate);
+    window.visualViewport?.addEventListener("scroll", scheduleUpdate);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", scheduleUpdate, true);
+      window.removeEventListener("resize", scheduleUpdate);
+      window.visualViewport?.removeEventListener("resize", scheduleUpdate);
+      window.visualViewport?.removeEventListener("scroll", scheduleUpdate);
     };
-  }, [menuOpen]);
+  }, [menuOpen, updateMenuPosition]);
 
   // Clean up timers on unmount.
   useEffect(() => {
@@ -334,6 +431,7 @@ export const VideoCard = memo(function VideoCard({
             onClick={(e) => e.stopPropagation()}
           >
             <button
+              ref={menuTriggerRef}
               type="button"
               className={`video-menu-trigger ${menuOpen ? "video-menu-trigger-open" : ""}`}
               aria-label="More actions"
@@ -348,122 +446,143 @@ export const VideoCard = memo(function VideoCard({
               <MoreVertical size={16} />
             </button>
 
-            {menuOpen && (
-              <div className="video-action-menu" role="menu">
-                {onToggleWantToWatch && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={`video-action-item ${isWantToWatch ? "text-saved" : ""}`}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onToggleWantToWatch(video, !isWantToWatch);
-                    }}
-                  >
-                    <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
-                    <span>
-                      {isWantToWatch ? "Remove from Want to Watch" : "Save to Want to Watch"}
-                    </span>
-                  </button>
-                )}
+            {menuOpen &&
+              createPortal(
+                <div
+                  ref={menuRef}
+                  className="video-action-menu"
+                  role="menu"
+                  style={
+                    menuPos
+                      ? {
+                          top: `${menuPos.top}px`,
+                          left: `${menuPos.left}px`,
+                          maxHeight: `${menuPos.maxHeight}px`,
+                        }
+                      : {
+                          top: 0,
+                          left: 0,
+                          visibility: "hidden",
+                        }
+                  }
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  {onToggleWantToWatch && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`video-action-item ${isWantToWatch ? "text-saved" : ""}`}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onToggleWantToWatch(video, !isWantToWatch);
+                      }}
+                    >
+                      <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
+                      <span>
+                        {isWantToWatch ? "Remove from Want to Watch" : "Save to Want to Watch"}
+                      </span>
+                    </button>
+                  )}
 
-                {isCached && onDeleteCachedVideo ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="video-action-item text-green"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onDeleteCachedVideo(video.id);
-                    }}
-                  >
-                    <HardDrive size={14} />
-                    <span>Remove from Local Cache</span>
-                  </button>
-                ) : (
-                  onCacheVideo &&
-                  !video.isLive && (
+                  {isCached && onDeleteCachedVideo ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="video-action-item text-green"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDeleteCachedVideo(video.id);
+                      }}
+                    >
+                      <HardDrive size={14} />
+                      <span>Remove from Local Cache</span>
+                    </button>
+                  ) : (
+                    onCacheVideo &&
+                    !video.isLive && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="video-action-item"
+                        disabled={isDownloading}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onCacheVideo(video);
+                        }}
+                      >
+                        <Download size={14} />
+                        <span>
+                          {isDownloading ? "Downloading to cache…" : "Download to Local Cache"}
+                        </span>
+                      </button>
+                    )
+                  )}
+
+                  {onToggleWatched && (
                     <button
                       type="button"
                       role="menuitem"
                       className="video-action-item"
-                      disabled={isDownloading}
                       onClick={() => {
                         setMenuOpen(false);
-                        onCacheVideo(video);
+                        onToggleWatched(video, !isWatched);
                       }}
                     >
-                      <Download size={14} />
+                      {isWatched ? <EyeOff size={14} /> : <Eye size={14} />}
+                      <span>{isWatched ? "Mark as unwatched" : "Mark as watched"}</span>
+                    </button>
+                  )}
+
+                  {onMuteTopic && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="video-action-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onMuteTopic(video);
+                      }}
+                    >
+                      <Ban size={14} />
+                      <span>Don&apos;t recommend this topic</span>
+                    </button>
+                  )}
+
+                  {onReportAi && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`video-action-item ${video.isAiGenerated ? "text-green" : "text-amber"}`}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onReportAi(video, video.isAiGenerated ? -1 : 1);
+                      }}
+                    >
+                      {video.isAiGenerated ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
                       <span>
-                        {isDownloading ? "Downloading to cache…" : "Download to Local Cache"}
+                        {video.isAiGenerated ? "Mark as Not AI" : "Report as AI-generated"}
                       </span>
                     </button>
-                  )
-                )}
+                  )}
 
-                {onToggleWatched && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="video-action-item"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onToggleWatched(video, !isWatched);
-                    }}
-                  >
-                    {isWatched ? <EyeOff size={14} /> : <Eye size={14} />}
-                    <span>{isWatched ? "Mark as unwatched" : "Mark as watched"}</span>
-                  </button>
-                )}
-
-                {onMuteTopic && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="video-action-item"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onMuteTopic(video);
-                    }}
-                  >
-                    <Ban size={14} />
-                    <span>Don&apos;t recommend this topic</span>
-                  </button>
-                )}
-
-                {onReportAi && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={`video-action-item ${video.isAiGenerated ? "text-green" : "text-amber"}`}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onReportAi(video, video.isAiGenerated ? -1 : 1);
-                    }}
-                  >
-                    {video.isAiGenerated ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
-                    <span>
-                      {video.isAiGenerated ? "Mark as Not AI" : "Report as AI-generated"}
-                    </span>
-                  </button>
-                )}
-
-                {onRemove && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="video-action-item video-action-danger"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onRemove(video);
-                    }}
-                  >
-                    <Trash2 size={14} />
-                    <span>Remove from history</span>
-                  </button>
-                )}
-              </div>
-            )}
+                  {onRemove && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="video-action-item video-action-danger"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onRemove(video);
+                      }}
+                    >
+                      <Trash2 size={14} />
+                      <span>Remove from history</span>
+                    </button>
+                  )}
+                </div>,
+                document.body,
+              )}
           </div>
         )}
       </div>
