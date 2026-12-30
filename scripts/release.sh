@@ -31,6 +31,13 @@ if git rev-parse "$TAG" >/dev/null 2>&1; then
   exit 1
 fi
 
+ESCAPED_VERSION="${VERSION//./\\.}"
+if [ ! -f CHANGELOG.md ] || ! grep -qE "^## \[${ESCAPED_VERSION}\]( |$)" CHANGELOG.md; then
+  echo "Error: CHANGELOG.md is missing an entry for [${VERSION}]."
+  echo "Add a '## [${VERSION}] - YYYY-MM-DD' section to CHANGELOG.md and commit it before releasing."
+  exit 1
+fi
+
 echo "Bumping yt-rust to ${TAG}..."
 
 node -e '
