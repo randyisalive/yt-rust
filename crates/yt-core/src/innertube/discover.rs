@@ -232,7 +232,15 @@ impl InnerTubeClient {
             }
         });
 
-        let mut req = self.http_client().post(&url).json(&body);
+        let mut req = self
+            .http_client()
+            .post(&url)
+            .header("Origin", YOUTUBE_ORIGIN)
+            .header("Referer", format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", YOUTUBE_WEB_CLIENT_VERSION)
+            .json(&body);
         if let Some(sess) = session {
             req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
         }
@@ -285,7 +293,15 @@ impl InnerTubeClient {
             body["videoId"] = json!(video_id);
         }
 
-        let mut req = self.http_client().post(&url).json(&body);
+        let mut req = self
+            .http_client()
+            .post(&url)
+            .header("Origin", YOUTUBE_ORIGIN)
+            .header("Referer", format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", YOUTUBE_WEB_CLIENT_VERSION)
+            .json(&body);
         if let Some(sess) = session {
             req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
         }
@@ -332,7 +348,15 @@ impl InnerTubeClient {
             }
         });
 
-        let mut req = self.http_client().post(&url).json(&body);
+        let mut req = self
+            .http_client()
+            .post(&url)
+            .header("Origin", YOUTUBE_ORIGIN)
+            .header("Referer", format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", YOUTUBE_WEB_CLIENT_VERSION)
+            .json(&body);
         if let Some(sess) = session {
             req = req.headers(build_auth_headers(sess, YOUTUBE_ORIGIN));
         }

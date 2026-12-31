@@ -98,10 +98,10 @@ pub async fn get_home_feed(
     } else if state.db.is_active_account_local() {
         let active_id = state.db.active_account_scope();
         let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
-        let seeds = collect_local_seed_video_ids(&state, &active_id);
+        let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
         state
             .innertube
-            .fetch_local_home_feed(&subs, &seeds, None)
+            .fetch_local_home_feed_ranked(&subs, &signals, None)
             .await
             .map_err(|e| e.to_string())?
     } else {
@@ -149,10 +149,10 @@ pub async fn load_more_home_feed(
     } else if state.db.is_active_account_local() {
         let active_id = state.db.active_account_scope();
         let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
-        let seeds = collect_local_seed_video_ids(&state, &active_id);
+        let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
         state
             .innertube
-            .fetch_local_home_feed(&subs, &seeds, Some(&continuation))
+            .fetch_local_home_feed_ranked(&subs, &signals, Some(&continuation))
             .await
             .map_err(|e| e.to_string())?
     } else {
@@ -212,29 +212,6 @@ async fn persist_home_page(state: &AppState, page: &FeedPage, append: bool) {
     }
 }
 
-fn collect_local_seed_video_ids(state: &AppState, account_id: &str) -> Vec<String> {
-    let mut seeds = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    if let Ok(recent) = state.db.list_recent_watch_history(4) {
-        for v in recent {
-            if seen.insert(v.id.clone()) {
-                seeds.push(v.id);
-            }
-        }
-    }
-    if seeds.len() < 4 {
-        if let Ok(liked) = state.db.list_local_liked_videos(account_id, 4) {
-            for v in liked {
-                if seen.insert(v.id.clone()) {
-                    seeds.push(v.id);
-                }
-            }
-        }
-    }
-    seeds.truncate(4);
-    seeds
-}
-
 fn spawn_home_refresh(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let start = Instant::now();
@@ -245,10 +222,10 @@ fn spawn_home_refresh(app: AppHandle) {
             _ if state.db.is_active_account_local() => {
                 let active_id = state.db.active_account_scope();
                 let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
-                let seeds = collect_local_seed_video_ids(&state, &active_id);
+                let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
                 state
                     .innertube
-                    .fetch_local_home_feed(&subs, &seeds, None)
+                    .fetch_local_home_feed_ranked(&subs, &signals, None)
                     .await
             }
             _ => return,

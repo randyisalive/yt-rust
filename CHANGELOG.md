@@ -5,6 +5,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **Local Account For You Scoring & Ranking Engine (`crates/yt-core/src/innertube/local_rank.rs`, `cache/db.rs`, `innertube/client.rs`, `src-tauri/src/commands/feed.rs`, `crates/yt-server/src/main.rs`)**:
+  - Added `LocalFeedSignals` and `Database::build_local_feed_signals(account_id)` to aggregate watch history (14-day recency-decayed, completion-weighted), likes/dislikes, Want to Watch, local subscriptions, muted topics, AI flags, and top-80 weighted title keywords.
+  - Added `rank_local_candidates` to score candidates using source prior (related seeds > subscriptions > discovery), multi-source consensus boost, channel affinity + subscription bonus, title keyword matching, `published_text` recency decay, watch state (`+8` in progress, `-35` watched), and format tuning (`+2` long-form, `-3` Shorts), followed by a greedy channel-diversity pass so no single channel dominates the top slots.
+  - Added `select_subscription_sample` to eliminate alphabetical bias by prioritizing live/new-content and high-affinity channels while reserving 2 hourly rotating exploration slots when subscribed to >6 channels.
+
+### Changed
+- **Local Home Feed Pipeline (`innertube/client.rs`, `src-tauri/src/commands/feed.rs`, `crates/yt-server/src/main.rs`)**:
+  - Upgraded `fetch_local_home_feed_ranked` to pull related videos from **all up to 4** clean watch/like/save seeds (previously capped at 2), exclude disliked/muted/AI-flagged videos from seeds and feed results (respecting `user_ai_report == -1` overrides), and filter/re-rank discovery continuation pages.
+  - Removed duplicated `collect_local_seed_video_ids` helpers in Tauri and `yt-server` and removed the redundant `next_continuation.is_none()` backfill check.
+  - Added 120s stale-while-revalidate background refresh to `yt-server`'s `home_feed_handler` to match desktop behavior.
+
+### Fixed
+- **Unauthenticated Watch/Recommendation Request Headers (`crates/yt-core/src/innertube/discover.rs`)**:
+  - Added standard `WEB` headers (`Origin`, `Referer`, `User-Agent`, `X-YouTube-Client-Name`, `X-YouTube-Client-Version`) to unauthenticated `/youtubei/v1/next` calls for improved recommendation reliability.
+
 ## [0.9.1] - 2026-12-30 — Video Card Context Menu Fix
 
 ### Fixed

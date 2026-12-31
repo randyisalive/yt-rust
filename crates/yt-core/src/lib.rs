@@ -36,7 +36,7 @@ pub use data_transfer::{
 pub use error::{CoreError, Result};
 pub use innertube::{
     group_local_watch_history, is_placeholder_channel_title, ChannelPage, CommentItem, FeedPage,
-    HistoryGroup, HistoryPage, InnerTubeClient,
+    HistoryGroup, HistoryPage, InnerTubeClient, LocalFeedSignals,
 };
 pub use models::{
     Account, AiChannelPlaylist, AiPlaylistItem, AppInfo, Channel, FeedItem, FeedKind,

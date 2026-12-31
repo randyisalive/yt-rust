@@ -813,28 +813,7 @@ struct RefreshQuery {
     force_refresh: Option<bool>,
 }
 
-fn collect_local_seed_video_ids(state: &ServerState, account_id: &str) -> Vec<String> {
-    let mut seeds = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    if let Ok(recent) = state.db.list_recent_watch_history(4) {
-        for v in recent {
-            if seen.insert(v.id.clone()) {
-                seeds.push(v.id);
-            }
-        }
-    }
-    if seeds.len() < 4 {
-        if let Ok(liked) = state.db.list_local_liked_videos(account_id, 4) {
-            for v in liked {
-                if seen.insert(v.id.clone()) {
-                    seeds.push(v.id);
-                }
-            }
-        }
-    }
-    seeds.truncate(4);
-    seeds
-}
+const HOME_STALE_AFTER_SECS: i64 = 120;
 
 async fn home_feed_handler(
     State(state): State<ServerState>,
@@ -859,11 +838,53 @@ async fn home_feed_handler(
     if !force {
         if let Ok((videos, cont, fetched)) = state.db.load_feed_page(FeedKind::Home, "", 120) {
             if !videos.is_empty() {
+                let fetched_ts = fetched.unwrap_or(0);
+                let is_stale = (chrono::Utc::now().timestamp() - fetched_ts) > HOME_STALE_AFTER_SECS;
+                if is_stale {
+                    let bg_state = state.clone();
+                    tokio::spawn(async move {
+                        let bg_session = bg_state.session_store.load().ok().flatten();
+                        let bg_res = if let Some(sess) = bg_session {
+                            bg_state.innertube.fetch_home(Some(&sess), None).await
+                        } else if bg_state.db.is_active_account_local() {
+                            let active_id = bg_state.db.active_account_scope();
+                            let subs = bg_state
+                                .db
+                                .load_local_subscriptions(&active_id)
+                                .unwrap_or_default();
+                            let signals = bg_state
+                                .db
+                                .build_local_feed_signals(&active_id)
+                                .unwrap_or_default();
+                            bg_state
+                                .innertube
+                                .fetch_local_home_feed_ranked(&subs, &signals, None)
+                                .await
+                        } else {
+                            return;
+                        };
+                        if let Ok(mut page) = bg_res {
+                            for v in &mut page.videos {
+                                if let Ok(Some(wp)) = bg_state.db.get_watch_progress(&v.id) {
+                                    v.percent_watched = wp.percent.max(v.percent_watched);
+                                }
+                            }
+                            let _ = bg_state.db.save_feed_page(
+                                FeedKind::Home,
+                                "",
+                                &page.videos,
+                                page.continuation.as_deref(),
+                                page.fetched_at,
+                                false,
+                            );
+                        }
+                    });
+                }
                 return Json(FeedResponse {
                     videos,
                     continuation: cont,
                     source: "sqlite".to_string(),
-                    is_stale: false,
+                    is_stale,
                     fetched_at: fetched,
                     latency_ms: start.elapsed().as_secs_f64() * 1000.0,
                 })
@@ -877,10 +898,10 @@ async fn home_feed_handler(
     } else {
         let active_id = state.db.active_account_scope();
         let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
-        let seeds = collect_local_seed_video_ids(&state, &active_id);
+        let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
         state
             .innertube
-            .fetch_local_home_feed(&subs, &seeds, None)
+            .fetch_local_home_feed_ranked(&subs, &signals, None)
             .await
     };
 
@@ -932,10 +953,10 @@ async fn home_more_handler(
     } else if state.db.is_active_account_local() {
         let active_id = state.db.active_account_scope();
         let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
-        let seeds = collect_local_seed_video_ids(&state, &active_id);
+        let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
         state
             .innertube
-            .fetch_local_home_feed(&subs, &seeds, Some(&req.continuation))
+            .fetch_local_home_feed_ranked(&subs, &signals, Some(&req.continuation))
             .await
     } else {
         return api_err(StatusCode::UNAUTHORIZED, "Not signed in");

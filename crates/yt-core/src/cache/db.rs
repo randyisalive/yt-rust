@@ -1487,6 +1487,236 @@ impl Database {
         Ok(out)
     }
 
+    /// Aggregates local watch history, ratings, Want to Watch, subscriptions, muted topics,
+    /// and AI flags into a unified `LocalFeedSignals` profile for ranking the Local Home feed.
+    pub fn build_local_feed_signals(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::innertube::LocalFeedSignals> {
+        use crate::innertube::local_rank::{add_title_keywords, trim_keyword_weights};
+        use crate::innertube::LocalFeedSignals;
+
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let now = chrono::Utc::now().timestamp();
+        let mut signals = LocalFeedSignals::default();
+
+        // 1. Muted topics (lowercased).
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT topic FROM muted_topics;") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for topic in rows.flatten() {
+                    let t = topic.trim().to_lowercase();
+                    if !t.is_empty() {
+                        signals.muted_topics.push(t);
+                    }
+                }
+            }
+        }
+
+        // 2. Flagged AI channels.
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT channel_id FROM ai_channels;") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for cid in rows.flatten() {
+                    signals.flagged_ai_channels.insert(cid);
+                }
+            }
+        }
+
+        // 3. AI-flagged videos (respecting explicit "Not AI" override).
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT id FROM videos
+             WHERE user_ai_report != -1 AND (is_ai_generated != 0 OR user_ai_report = 1);",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for vid in rows.flatten() {
+                    signals.ai_flagged_video_ids.insert(vid);
+                }
+            }
+        }
+
+        // 4. Local subscriptions baseline affinity.
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT channel_id FROM local_subscriptions WHERE account_id = ?1;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| r.get::<_, String>(0)) {
+                for cid in rows.flatten() {
+                    signals.subscribed_channel_ids.insert(cid.clone());
+                    *signals.channel_affinity.entry(cid).or_insert(0.0) += 1.0;
+                }
+            }
+        }
+
+        let is_suppressed_meta = |s: &LocalFeedSignals, video_id: &str, channel_id: Option<&str>, title: &str, ch_title: Option<&str>| -> bool {
+            if s.disliked_video_ids.contains(video_id)
+                || s.ai_flagged_video_ids.contains(video_id)
+            {
+                return true;
+            }
+            if let Some(cid) = channel_id {
+                if s.flagged_ai_channels.contains(cid) {
+                    return true;
+                }
+            }
+            if !s.muted_topics.is_empty() {
+                let hay = format!("{} {}", title, ch_title.unwrap_or("")).to_lowercase();
+                if s.muted_topics.iter().any(|t| hay.contains(t)) {
+                    return true;
+                }
+            }
+            false
+        };
+
+        // 5. Local ratings (LIKE / DISLIKE) first so disliked videos are excluded from seeds.
+        let mut liked_seeds: Vec<String> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT lr.video_id, lr.rating, v.channel_id, v.title, v.channel_title
+             FROM local_ratings lr
+             LEFT JOIN videos v ON v.id = lr.video_id
+             WHERE lr.account_id = ?1
+             ORDER BY lr.updated_at DESC
+             LIMIT 200;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (vid, rating, cid, title, ch_title) = row;
+                    match rating.as_str() {
+                        "DISLIKE" => {
+                            signals.disliked_video_ids.insert(vid);
+                            if let Some(c) = cid {
+                                *signals.channel_affinity.entry(c).or_insert(0.0) -= 2.0;
+                            }
+                        }
+                        "LIKE" => {
+                            let t = title.as_deref().unwrap_or("");
+                            if let Some(ref c) = cid {
+                                *signals.channel_affinity.entry(c.clone()).or_insert(0.0) += 2.0;
+                            }
+                            if !is_suppressed_meta(&signals, &vid, cid.as_deref(), t, ch_title.as_deref()) {
+                                add_title_keywords(&mut signals.keyword_weights, t, 2.0);
+                                liked_seeds.push(vid);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // 6. Recent watch history (recency-decayed affinity, keywords, watch state, and top seeds).
+        let mut seed_seen = std::collections::HashSet::new();
+        let mut watch_seeds: Vec<String> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT wp.video_id, COALESCE(v.channel_id, wp.channel_id), wp.percent,
+                    wp.is_watched, wp.last_watched_at, v.title, v.channel_title
+             FROM watch_progress wp
+             LEFT JOIN videos v ON v.id = wp.video_id
+             WHERE wp.account_id = ?1
+             ORDER BY wp.last_watched_at DESC
+             LIMIT 120;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, i64>(2)?.clamp(0, 100) as u8,
+                    r.get::<_, i64>(3)? != 0,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (vid, cid, pct, is_watched, last_watched_at, title, ch_title) = row;
+                    if is_watched || pct >= 85 {
+                        signals.watched_video_ids.insert(vid.clone());
+                    } else if pct >= 1 {
+                        signals.in_progress_video_ids.insert(vid.clone(), pct);
+                    }
+
+                    let age_days = ((now - last_watched_at).max(0) as f64) / 86_400.0;
+                    // Exponential recency decay with a 14-day half-life.
+                    let recency = (-age_days * std::f64::consts::LN_2 / 14.0).exp();
+                    let completion = (pct as f64 / 100.0).max(0.15);
+                    let weight = 1.6 * recency * completion;
+
+                    if let Some(ref c) = cid {
+                        if !signals.disliked_video_ids.contains(&vid) {
+                            *signals.channel_affinity.entry(c.clone()).or_insert(0.0) += weight;
+                        }
+                    }
+
+                    let t = title.as_deref().unwrap_or("");
+                    if pct >= 25 && !is_suppressed_meta(&signals, &vid, cid.as_deref(), t, ch_title.as_deref()) {
+                        add_title_keywords(&mut signals.keyword_weights, t, weight);
+                        if watch_seeds.len() < 4 && seed_seen.insert(vid.clone()) {
+                            watch_seeds.push(vid);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Want to Watch (saved intent signal).
+        let mut saved_seeds: Vec<String> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT w.video_id, v.channel_id, v.title, v.channel_title
+             FROM want_to_watch w
+             LEFT JOIN videos v ON v.id = w.video_id
+             WHERE w.account_id = ?1
+             ORDER BY w.added_at DESC
+             LIMIT 60;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (vid, cid, title, ch_title) = row;
+                    let t = title.as_deref().unwrap_or("");
+                    if let Some(ref c) = cid {
+                        *signals.channel_affinity.entry(c.clone()).or_insert(0.0) += 1.2;
+                    }
+                    if !is_suppressed_meta(&signals, &vid, cid.as_deref(), t, ch_title.as_deref()) {
+                        add_title_keywords(&mut signals.keyword_weights, t, 1.3);
+                        saved_seeds.push(vid);
+                    }
+                }
+            }
+        }
+
+        // Assemble up to 4 clean seeds: recent engaged watches -> likes -> want to watch.
+        let mut final_seeds = Vec::new();
+        let mut used_seeds = std::collections::HashSet::new();
+        for vid in watch_seeds
+            .into_iter()
+            .chain(liked_seeds)
+            .chain(saved_seeds)
+        {
+            if final_seeds.len() >= 4 {
+                break;
+            }
+            if used_seeds.insert(vid.clone()) {
+                final_seeds.push(vid);
+            }
+        }
+        signals.seed_video_ids = final_seeds;
+
+        trim_keyword_weights(&mut signals.keyword_weights, 80);
+
+        Ok(signals)
+    }
+
     pub fn clear_feed_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
         conn.execute_batch(
@@ -3004,5 +3234,86 @@ mod tests {
         let deleted = db.delete_cached_video("cand1111111").unwrap();
         assert_eq!(deleted.as_deref(), Some("/tmp/cand1111111.mp4"));
         assert!(db.list_cached_videos().unwrap().is_empty());
+    }
+
+    #[test]
+    fn builds_local_feed_signals_and_filters_seeds() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let acc = db.active_account_scope();
+        let now = chrono::Utc::now().timestamp();
+
+        let mk = |id: &str, ch: &str, title: &str, is_ai: bool| VideoSummary {
+            id: id.into(),
+            channel_id: Some(ch.into()),
+            channel_title: Some(ch.into()),
+            channel_avatar_url: None,
+            title: title.into(),
+            thumbnail_url: None,
+            duration_seconds: Some(600),
+            duration_text: Some("10:00".into()),
+            view_count_text: None,
+            published_text: Some("1 day ago".into()),
+            is_live: false,
+            is_short: false,
+            percent_watched: 0,
+            is_ai_generated: is_ai,
+            ai_score: if is_ai { 100 } else { 0 },
+            ai_reasons: None,
+            user_ai_report: 0,
+            updated_at: now,
+        };
+
+        let v_good = mk("good1", "ch_rust", "Rust Async Internals", false);
+        let v_muted = mk("muted1", "ch_news", "Crypto Drama Explained", false);
+        let v_ai = mk("ai1", "ch_slop", "Synthetic AI Story", true);
+        let v_bad = mk("bad1", "ch_bad", "Bad Clickbait", false);
+        let v_like = mk("like1", "ch_rust", "Tokio Runtime Tour", false);
+        let v_save = mk("save1", "ch_sys", "Linux Profiling Guide", false);
+
+        for v in [&v_good, &v_muted, &v_ai, &v_bad, &v_like, &v_save] {
+            db.upsert_video_metadata(v).unwrap();
+        }
+        db.add_muted_topic("crypto drama", None).unwrap();
+        db.set_local_rating(&acc, "bad1", "DISLIKE").unwrap();
+        db.set_local_rating(&acc, "like1", "LIKE").unwrap();
+        db.set_want_to_watch(&v_save, true).unwrap();
+
+        for (id, ch, pct, ts) in [
+            ("good1", "ch_rust", 90, now),
+            ("muted1", "ch_news", 95, now - 10),
+            ("ai1", "ch_slop", 80, now - 20),
+            ("bad1", "ch_bad", 50, now - 30),
+        ] {
+            db.upsert_watch_progress(&WatchProgress {
+                video_id: id.into(),
+                channel_id: Some(ch.into()),
+                watched_seconds: 300,
+                duration_seconds: 600,
+                percent: pct,
+                is_watched: pct >= 85,
+                last_watched_at: ts,
+                synced_to_google: false,
+            })
+            .unwrap();
+        }
+
+        let signals = db.build_local_feed_signals(&acc).unwrap();
+        // Muted, AI, and disliked videos must NOT appear in seeds.
+        assert!(signals.seed_video_ids.contains(&"good1".to_string()));
+        assert!(signals.seed_video_ids.contains(&"like1".to_string()));
+        assert!(signals.seed_video_ids.contains(&"save1".to_string()));
+        assert!(!signals.seed_video_ids.contains(&"muted1".to_string()));
+        assert!(!signals.seed_video_ids.contains(&"ai1".to_string()));
+        assert!(!signals.seed_video_ids.contains(&"bad1".to_string()));
+
+        // Affinity: liked+watched ch_rust > disliked ch_bad.
+        assert!(
+            signals.channel_affinity.get("ch_rust").copied().unwrap_or(0.0)
+                > signals.channel_affinity.get("ch_bad").copied().unwrap_or(0.0)
+        );
+        // Keyword weights should capture engaged terms and exclude muted terms.
+        assert!(signals.keyword_weights.contains_key("rust"));
+        assert!(signals.keyword_weights.contains_key("tokio"));
+        assert!(!signals.keyword_weights.contains_key("crypto"));
     }
 }
