@@ -1,31 +1,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  ArrowUp,
-  Ban,
-  Bookmark,
-  Check,
-  Crown,
-  Download,
-  Globe,
-  HardDrive,
-  Keyboard,
-  Layers,
-  Maximize2,
-  Pause,
-  PictureInPicture2,
-  Play,
-  Share2,
-  ShieldAlert,
-  ShieldCheck,
-  SkipBack,
-  SkipForward,
-  ThumbsDown,
-  ThumbsUp,
-  X,
-} from "lucide-react";
-import { ScrollableBar } from "../ui/ScrollableBar";
-import type { CachedVideoEntry, PlaybackStreamSet, VideoSummary } from "../../types/app";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
+import BlockIcon from "@mui/icons-material/Block";
+import BookmarkIcon from "@mui/icons-material/Bookmark";
+import BookmarkBorderOutlinedIcon from "@mui/icons-material/BookmarkBorderOutlined";
+import CheckIcon from "@mui/icons-material/Check";
+import CloseIcon from "@mui/icons-material/Close";
+import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
+import KeyboardOutlinedIcon from "@mui/icons-material/KeyboardOutlined";
+import LayersOutlinedIcon from "@mui/icons-material/LayersOutlined";
+import OpenInFullIcon from "@mui/icons-material/OpenInFull";
+import PauseIcon from "@mui/icons-material/Pause";
+import PictureInPictureAltOutlinedIcon from "@mui/icons-material/PictureInPictureAltOutlined";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import PublicIcon from "@mui/icons-material/Public";
+import ReportProblemOutlinedIcon from "@mui/icons-material/ReportProblemOutlined";
+import ShareOutlinedIcon from "@mui/icons-material/ShareOutlined";
+import SkipNextIcon from "@mui/icons-material/SkipNext";
+import SkipPreviousIcon from "@mui/icons-material/SkipPrevious";
+import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
+import ThumbDownIcon from "@mui/icons-material/ThumbDown";
+import ThumbDownOutlinedIcon from "@mui/icons-material/ThumbDownOutlined";
+import ThumbUpIcon from "@mui/icons-material/ThumbUp";
+import ThumbUpOutlinedIcon from "@mui/icons-material/ThumbUpOutlined";
+import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
+import WorkspacePremiumIcon from "@mui/icons-material/WorkspacePremium";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import Collapse from "@mui/material/Collapse";
+import IconButton from "@mui/material/IconButton";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Tooltip from "@mui/material/Tooltip";
+import Typography from "@mui/material/Typography";
 import {
   clearNowPlaying,
   closeNativePip,
@@ -38,6 +46,9 @@ import {
   openNativePip,
   updateNowPlaying,
 } from "../../lib/ipc";
+import { FONT_MONO } from "../../theme";
+import type { CachedVideoEntry, PlaybackStreamSet, VideoSummary } from "../../types/app";
+import { ScrollableBar } from "../ui/ScrollableBar";
 
 interface VideoPlayerViewProps {
   mode: "full" | "mini";
@@ -142,7 +153,6 @@ export function VideoPlayerView({
     initialStartRef.current = { id: video.id, sec: resumeSeconds };
   }
 
-  // Keep latest callback refs so progress/timer effects never tear down on parent re-renders.
   const onReportProgressRef = useRef(onReportProgress);
   onReportProgressRef.current = onReportProgress;
   const onVideoEndedRef = useRef(onVideoEnded);
@@ -171,8 +181,6 @@ export function VideoPlayerView({
     });
   }, []);
 
-  // Serve embed wrapper from local HTTP server (http://localhost:<port>/embed/<id>)
-  // so WebKit sends a valid `localhost` Referer/Origin header and avoids YouTube Error 150 / 153.
   const embedUrl = useMemo(() => {
     const startSec = initialStartRef.current.id === video.id ? initialStartRef.current.sec : 0;
     if (isTauriRuntime()) {
@@ -219,9 +227,6 @@ export function VideoPlayerView({
     };
   }, [isMini, desktopScrolledPast, onFloatingChange]);
 
-  // On desktop (>= 769px), float the active player in the bottom-right corner when scrolled past
-  // so users can browse comments and recommendations while still watching the playing video.
-  // On mobile (<= 768px), native CSS `position: sticky; top: 0` keeps the video pinned at the top.
   useEffect(() => {
     if (isMini || typeof window === "undefined" || !window.matchMedia) {
       setDesktopScrolledPast(false);
@@ -286,7 +291,6 @@ export function VideoPlayerView({
     setIsPlaying(next);
   }, [isPlaying, isUsingCached, sendIframeCommand]);
 
-  // Real-time Watch History sync via YouTube IFrame postMessage API (when streaming online).
   useEffect(() => {
     if (!hasReportProgress || isUsingCached) return;
 
@@ -382,7 +386,6 @@ export function VideoPlayerView({
     };
   }, [hasReportProgress, isUsingCached, video.id, video.durationSeconds]);
 
-  // Keyboard shortcuts (`I`/`P` mini-player, `Shift+P`/`Shift+N` prev/next, `F` fullscreen, `?` help).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -420,7 +423,6 @@ export function VideoPlayerView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isMini, onExpand, onMinimize, canPlayNext, canPlayPrev, onPlayNext, onPlayPrev]);
 
-  // Listen for native macOS PiP window closure and seamlessly resume at exact timestamp.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void onPipClosed((payload) => {
@@ -515,7 +517,6 @@ export function VideoPlayerView({
     cachedEntry?.status === "ready" || isWantToWatch || video.isAiGenerated,
   );
 
-  // Sync metadata & play state to macOS Now Playing / Control Center / Media Keys.
   useEffect(() => {
     void updateNowPlaying({
       title,
@@ -540,7 +541,6 @@ export function VideoPlayerView({
     };
   }, []);
 
-  // Listen to macOS hardware media keys (F7/F8/F9, AirPods) & AppKit menu playback actions.
   useEffect(() => {
     let unlistenMedia: (() => void) | undefined;
     let unlistenMenu: (() => void) | undefined;
@@ -607,48 +607,78 @@ export function VideoPlayerView({
   // Keep `<div className="player-stage">` at the exact same React child position
   // across `isMini === false` and `isMini === true` so `<iframe>` never remounts.
   return (
-    <div className={isMini ? "player-host-mini" : "player-page"}>
+    <Box className={isMini ? "player-host-mini" : "player-page"}>
       {!isMini && (
-        <div className="player-topbar">
-          <div className="player-topbar-left">
-            <button
-              className="ghost-toolbar-btn player-back-btn"
-              onClick={onBack}
-              title="Back (minimizes to Mini-Player)"
-            >
-              <ArrowLeft size={15} />
-              <span>Back</span>
-            </button>
-          </div>
+        <Stack
+          direction="row"
+          sx={{
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 1,
+            mb: 1.25,
+          }}
+        >
+          <Button
+            size="small"
+            color="inherit"
+            startIcon={<ArrowBackIcon fontSize="small" />}
+            onClick={onBack}
+            title="Back (minimizes to Mini-Player)"
+          >
+            Back
+          </Button>
 
-          <div className="player-topbar-right">
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
             {isUsingCached && (
-              <span className="cached-offline-badge">
-                <HardDrive size={11} />
-                Cached Offline{cachedEntry?.qualityLabel ? ` · ${cachedEntry.qualityLabel}` : ""}
-              </span>
+              <Chip
+                size="small"
+                color="success"
+                variant="outlined"
+                icon={<StorageOutlinedIcon sx={{ fontSize: 13 }} />}
+                label={`Cached Offline${cachedEntry?.qualityLabel ? ` · ${cachedEntry.qualityLabel}` : ""}`}
+                sx={{ height: 24, fontSize: 11.5 }}
+              />
             )}
             {cachedStreamUrl && (
-              <button
-                type="button"
-                className="ghost-toolbar-btn player-source-toggle"
+              <Button
+                size="small"
+                variant="outlined"
+                color="inherit"
+                startIcon={
+                  isUsingCached ? (
+                    <PublicIcon sx={{ fontSize: 14 }} />
+                  ) : (
+                    <StorageOutlinedIcon sx={{ fontSize: 14 }} />
+                  )
+                }
                 onClick={() => setPreferOnline((v) => !v)}
                 title={isUsingCached ? "Switch to online YouTube player" : "Play from local cache"}
               >
-                {isUsingCached ? <Globe size={12} /> : <HardDrive size={12} />}
-                <span>{isUsingCached ? "Stream Online" : "Play Cached"}</span>
-              </button>
+                {isUsingCached ? "Stream Online" : "Play Cached"}
+              </Button>
             )}
             {streamSet?.hasPremiumQuality && !isUsingCached && (
-              <span className="premium-badge">
-                <Crown size={11} />
-                1080p Premium
-              </span>
+              <Chip
+                size="small"
+                color="warning"
+                icon={<WorkspacePremiumIcon sx={{ fontSize: 13 }} />}
+                label="1080p Premium"
+                sx={{ height: 24, fontSize: 11.5 }}
+              />
             )}
-            {loading && <span className="muted-text">Syncing details…</span>}
-            {error && <span className="muted-text">{error}</span>}
-          </div>
-        </div>
+            {loading && (
+              <Typography variant="caption" color="text.secondary">
+                Syncing details…
+              </Typography>
+            )}
+            {error && (
+              <Typography variant="caption" color="error.main">
+                {error}
+              </Typography>
+            )}
+          </Stack>
+        </Stack>
       )}
 
       <div
@@ -661,27 +691,45 @@ export function VideoPlayerView({
       >
         <div className="player-stage" ref={containerRef}>
           {nativePipActive ? (
-            <div className="pip-active-placeholder">
-              <PictureInPicture2 size={26} />
-              <strong>Playing in Picture-in-Picture</strong>
-              <p>Floating above other macOS windows and Spaces.</p>
-              <div className="pip-active-actions">
-                <button
-                  type="button"
-                  className="primary-btn compact-btn"
+            <Stack
+              spacing={1}
+              sx={{
+                position: "absolute",
+                inset: 0,
+                alignItems: "center",
+                justifyContent: "center",
+                bgcolor: "#000",
+                color: "#fff",
+                textAlign: "center",
+                p: 3,
+              }}
+            >
+              <PictureInPictureAltOutlinedIcon sx={{ fontSize: 32 }} />
+              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                Playing in Picture-in-Picture
+              </Typography>
+              <Typography variant="body2" sx={{ color: "rgba(255,255,255,0.72)" }}>
+                Floating above other macOS windows and Spaces.
+              </Typography>
+              <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="primary"
                   onClick={() => void closeNativePip(true, null)}
                 >
                   Bring back
-                </button>
-                <button
-                  type="button"
-                  className="ghost-toolbar-btn"
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  sx={{ color: "#fff", borderColor: "rgba(255,255,255,0.3)" }}
                   onClick={() => void closeNativePip(false, null)}
                 >
                   Stop PiP
-                </button>
-              </div>
-            </div>
+                </Button>
+              </Stack>
+            </Stack>
           ) : isUsingCached && cachedStreamUrl ? (
             <video
               key={cachedStreamUrl}
@@ -746,24 +794,47 @@ export function VideoPlayerView({
             <div className="player-loading">Starting player…</div>
           )}
           {!isMini && desktopScrolledPast && (
-            <button
-              type="button"
-              className="floating-player-return-btn"
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={<ArrowUpwardIcon sx={{ fontSize: 14 }} />}
               onClick={() =>
                 stageWrapRef.current?.closest(".main-scroll")?.scrollTo({ top: 0, behavior: "smooth" })
               }
               title="Back to video"
+              sx={{
+                position: "absolute",
+                top: 8,
+                left: 8,
+                zIndex: 5,
+                borderRadius: 99,
+                bgcolor: "rgba(0,0,0,0.72)",
+                color: "#fff",
+                fontSize: 11.5,
+                py: 0.25,
+                "&:hover": { bgcolor: "rgba(0,0,0,0.9)" },
+              }}
             >
-              <ArrowUp size={13} />
-              <span>Back to video</span>
-            </button>
+              Back to video
+            </Button>
           )}
         </div>
 
         {isMini && (
-          <div className="mini-player-bar">
-            <div
-              className="mini-player-meta"
+          <Stack
+            direction="row"
+            spacing={0.5}
+            sx={{
+              alignItems: "center",
+              justifyContent: "space-between",
+              px: 1.25,
+              py: 0.75,
+              bgcolor: "background.paper",
+              borderTop: 1,
+              borderColor: "divider",
+            }}
+          >
+            <Box
               onClick={onExpand}
               role="button"
               tabIndex={0}
@@ -771,303 +842,384 @@ export function VideoPlayerView({
                 if (e.key === "Enter" || e.key === " ") onExpand();
               }}
               title="Return to full player (I)"
+              sx={{ flex: 1, minWidth: 0, cursor: "pointer" }}
             >
-              <div className="mini-player-title">{title}</div>
-              <div className="mini-player-author">{author}</div>
-            </div>
+              <Typography variant="caption" noWrap sx={{ display: "block", fontWeight: 700 }}>
+                {title}
+              </Typography>
+              <Typography variant="caption" noWrap color="text.secondary" sx={{ display: "block", fontSize: 11 }}>
+                {author}
+              </Typography>
+            </Box>
 
-            <div className="mini-player-actions">
+            <Stack direction="row" spacing={0.25} sx={{ alignItems: "center", flexShrink: 0 }}>
               {(onPlayPrev || onPlayNext) && (
-                <button
-                  type="button"
-                  className="icon-button-xs mini-player-action-btn"
+                <IconButton
+                  size="small"
                   disabled={!canPlayPrev}
                   onClick={() => onPlayPrev?.()}
                   title="Previous video (Shift+P)"
                   aria-label="Previous video"
                 >
-                  <SkipBack size={15} />
-                </button>
+                  <SkipPreviousIcon sx={{ fontSize: 18 }} />
+                </IconButton>
               )}
-              <button
-                type="button"
-                className="icon-button-xs mini-player-action-btn"
+              <IconButton
+                size="small"
                 onClick={togglePlayPause}
                 title={isPlaying ? "Pause" : "Play"}
                 aria-label={isPlaying ? "Pause" : "Play"}
               >
-                {isPlaying ? <Pause size={16} /> : <Play size={16} />}
-              </button>
+                {isPlaying ? <PauseIcon sx={{ fontSize: 18 }} /> : <PlayArrowIcon sx={{ fontSize: 18 }} />}
+              </IconButton>
               {(onPlayPrev || onPlayNext) && (
-                <button
-                  type="button"
-                  className="icon-button-xs mini-player-action-btn"
+                <IconButton
+                  size="small"
                   disabled={!canPlayNext}
                   onClick={() => onPlayNext?.()}
                   title="Next video (Shift+N)"
                   aria-label="Next video"
                 >
-                  <SkipForward size={15} />
-                </button>
+                  <SkipNextIcon sx={{ fontSize: 18 }} />
+                </IconButton>
               )}
               {isDesktopApp && (
-                <button
-                  type="button"
-                  className="icon-button-xs mini-player-action-btn"
+                <IconButton
+                  size="small"
                   onClick={() => void toggleNativePip()}
                   title={nativePipActive ? "Return from Picture-in-Picture (⌘⇧P)" : "Pop out Picture-in-Picture (⌘⇧P)"}
                   aria-label="Picture-in-Picture"
                 >
-                  <PictureInPicture2 size={15} />
-                </button>
+                  <PictureInPictureAltOutlinedIcon sx={{ fontSize: 17 }} />
+                </IconButton>
               )}
-              <button
-                type="button"
-                className="icon-button-xs mini-player-action-btn"
+              <IconButton
+                size="small"
                 onClick={onExpand}
                 title="Expand player (I)"
                 aria-label="Expand player"
               >
-                <Maximize2 size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-button-xs mini-player-action-btn"
+                <OpenInFullIcon sx={{ fontSize: 16 }} />
+              </IconButton>
+              <IconButton
+                size="small"
                 onClick={onClose}
                 title="Close player"
                 aria-label="Close player"
               >
-                <X size={17} />
-              </button>
-            </div>
-          </div>
+                <CloseIcon sx={{ fontSize: 18 }} />
+              </IconButton>
+            </Stack>
+          </Stack>
         )}
       </div>
 
       {!isMini && (
         <>
-          <div className="player-meta-card">
-            <div className="player-title-row">
-              <div>
-                <h1>{title}</h1>
-                <div className="player-channel-row">
+          <Paper
+            variant="outlined"
+            sx={{ p: { xs: 1.75, sm: 2.25 }, mt: 1.75, bgcolor: "background.card", display: "flex", flexDirection: "column", gap: 1.5 }}
+          >
+            <Stack
+              direction={{ xs: "column", md: "row" }}
+              spacing={1.5}
+              sx={{ alignItems: { xs: "flex-start", md: "flex-start" }, justifyContent: "space-between" }}
+            >
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="h6" component="h1" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
+                  {title}
+                </Typography>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", flexWrap: "wrap", mt: 0.5 }}>
                   {channelId && onOpenChannel ? (
-                    <button
-                      className="player-channel-link"
+                    <Typography
+                      component="button"
+                      type="button"
+                      variant="body2"
                       onClick={() => onOpenChannel(channelId)}
+                      sx={{
+                        fontWeight: 600,
+                        p: 0,
+                        border: 0,
+                        bgcolor: "transparent",
+                        color: "text.primary",
+                        cursor: "pointer",
+                        font: "inherit",
+                        "&:hover": { color: "primary.main" },
+                      }}
                     >
                       {author}
-                    </button>
+                    </Typography>
                   ) : (
-                    <span className="player-channel-text">{author}</span>
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      {author}
+                    </Typography>
                   )}
                   {formattedViewCount && (
-                    <span className="muted-text" title={rawViewCount ?? undefined}>
+                    <Typography variant="body2" color="text.secondary" title={rawViewCount ?? undefined}>
                       · {formattedViewCount}
-                    </span>
+                    </Typography>
                   )}
-                </div>
-              </div>
+                </Stack>
+              </Box>
+            </Stack>
 
-              <ScrollableBar className="player-controls-scroll" ariaLabel="Video actions">
-                {(onPlayPrev || onPlayNext) && (
-                  <div className="player-nav-group">
-                    <button
-                      type="button"
-                      className="chip-button"
-                      disabled={!canPlayPrev}
-                      onClick={() => onPlayPrev?.()}
-                      title="Previous video (Shift+P)"
-                      aria-label="Previous video"
-                    >
-                      <SkipBack size={14} />
-                      <span>Prev</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="chip-button"
-                      disabled={!canPlayNext}
-                      onClick={() => onPlayNext?.()}
-                      title="Next video (Shift+N)"
-                      aria-label="Next video"
-                    >
-                      <span>Next</span>
-                      <SkipForward size={14} />
-                    </button>
-                  </div>
-                )}
+            <ScrollableBar ariaLabel="Video actions">
+              {(onPlayPrev || onPlayNext) && (
+                <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0 }}>
+                  <Chip
+                    icon={<SkipPreviousIcon sx={{ fontSize: 17 }} />}
+                    label="Prev"
+                    disabled={!canPlayPrev}
+                    onClick={() => onPlayPrev?.()}
+                    variant="outlined"
+                    title="Previous video (Shift+P)"
+                    sx={{ flexShrink: 0 }}
+                  />
+                  <Chip
+                    icon={<SkipNextIcon sx={{ fontSize: 17 }} />}
+                    label="Next"
+                    disabled={!canPlayNext}
+                    onClick={() => onPlayNext?.()}
+                    variant="outlined"
+                    title="Next video (Shift+N)"
+                    sx={{ flexShrink: 0 }}
+                  />
+                </Stack>
+              )}
 
-                {onRate && (
-                  <>
-                    <button
-                      className={`chip-button ${rating === "LIKE" ? "chip-active" : ""}`}
+              {onRate && (
+                <>
+                  <Tooltip title="Like">
+                    <Chip
+                      icon={
+                        rating === "LIKE" ? (
+                          <ThumbUpIcon sx={{ fontSize: 16 }} />
+                        ) : (
+                          <ThumbUpOutlinedIcon sx={{ fontSize: 16 }} />
+                        )
+                      }
+                      label="Like"
+                      color={rating === "LIKE" ? "primary" : "default"}
+                      variant={rating === "LIKE" ? "filled" : "outlined"}
                       onClick={() => {
                         const next = rating === "LIKE" ? "INDIFFERENT" : "LIKE";
                         setRating(next);
                         onRate(next);
                       }}
-                      title="Like"
-                      aria-label="Like"
-                    >
-                      <ThumbsUp size={14} />
-                    </button>
-                    <button
-                      className={`chip-button ${rating === "DISLIKE" ? "chip-active" : ""}`}
+                      sx={{ flexShrink: 0 }}
+                    />
+                  </Tooltip>
+                  <Tooltip title="Dislike">
+                    <Chip
+                      icon={
+                        rating === "DISLIKE" ? (
+                          <ThumbDownIcon sx={{ fontSize: 16 }} />
+                        ) : (
+                          <ThumbDownOutlinedIcon sx={{ fontSize: 16 }} />
+                        )
+                      }
+                      label="Dislike"
+                      color={rating === "DISLIKE" ? "primary" : "default"}
+                      variant={rating === "DISLIKE" ? "filled" : "outlined"}
                       onClick={() => {
                         const next = rating === "DISLIKE" ? "INDIFFERENT" : "DISLIKE";
                         setRating(next);
                         onRate(next);
                       }}
-                      title="Dislike"
-                      aria-label="Dislike"
-                    >
-                      <ThumbsDown size={14} />
-                    </button>
-                  </>
-                )}
+                      sx={{ flexShrink: 0 }}
+                    />
+                  </Tooltip>
+                </>
+              )}
 
-                <button
-                  type="button"
-                  className={`chip-button ${shareCopied ? "chip-active" : ""}`}
-                  onClick={() => void handleShare()}
-                  title="Copy YouTube video link"
+              <Chip
+                icon={shareCopied ? <CheckIcon sx={{ fontSize: 16 }} /> : <ShareOutlinedIcon sx={{ fontSize: 16 }} />}
+                label={shareCopied ? "Copied!" : "Share"}
+                color={shareCopied ? "success" : "default"}
+                variant={shareCopied ? "filled" : "outlined"}
+                onClick={() => void handleShare()}
+                title="Copy YouTube video link"
+                sx={{ flexShrink: 0 }}
+              />
+
+              {hasCollectionActions && (
+                <Stack
+                  direction="row"
+                  sx={{
+                    alignItems: "center",
+                    flexShrink: 0,
+                    whiteSpace: "nowrap",
+                    borderRadius: 99,
+                    p: collectionsExpanded ? 0.5 : 0,
+                    border: collectionsExpanded ? 1 : 0,
+                    borderColor: "divider",
+                    bgcolor: collectionsExpanded ? "action.hover" : "transparent",
+                    transition: "background-color 180ms ease, padding 180ms ease",
+                  }}
                 >
-                  {shareCopied ? <Check size={14} /> : <Share2 size={14} />}
-                  <span>{shareCopied ? "Copied!" : "Share"}</span>
-                </button>
+                  <Chip
+                    icon={<LayersOutlinedIcon sx={{ fontSize: 16 }} />}
+                    label={hasActiveCollectionBadge && !collectionsExpanded ? "Collection •" : "Collection"}
+                    color={collectionsExpanded || hasActiveCollectionBadge ? "primary" : "default"}
+                    variant={collectionsExpanded ? "filled" : "outlined"}
+                    aria-expanded={collectionsExpanded}
+                    onClick={() => setCollectionsExpanded((v) => !v)}
+                    title="Save, cache, AI report & topic controls"
+                    sx={{ flexShrink: 0 }}
+                  />
 
-                {hasCollectionActions && (
-                  <div
-                    className={`player-collection-group ${collectionsExpanded ? "is-expanded" : ""}`}
+                  <Collapse
+                    orientation="horizontal"
+                    in={collectionsExpanded}
+                    timeout={200}
+                    unmountOnExit
+                    sx={{ flexShrink: 0 }}
                   >
-                    <button
-                      type="button"
-                      className={`chip-button player-collection-trigger ${collectionsExpanded || hasActiveCollectionBadge ? "chip-active" : ""}`}
-                      aria-expanded={collectionsExpanded}
-                      onClick={() => setCollectionsExpanded((v) => !v)}
-                      title="Save, cache, AI report & topic controls"
+                    <Stack
+                      direction="row"
+                      spacing={0.75}
+                      sx={{
+                        alignItems: "center",
+                        flexWrap: "nowrap",
+                        whiteSpace: "nowrap",
+                        pl: 1,
+                        pr: 0.25,
+                      }}
                     >
-                      <Layers size={14} />
-                      <span>Collection</span>
-                      {hasActiveCollectionBadge && !collectionsExpanded && (
-                        <span className="player-collection-dot" aria-hidden="true" />
-                      )}
-                    </button>
-
-                    <div className="player-collection-tray">
-                      <div className="player-collection-tray-inner">
                       {cachedEntry?.status === "ready" && onDeleteCachedVideo ? (
-                        <button
-                          type="button"
-                          className="chip-button chip-active"
+                        <Chip
+                          color="success"
+                          icon={<StorageOutlinedIcon sx={{ fontSize: 16 }} />}
+                          label="Cached"
                           onClick={() => onDeleteCachedVideo(video.id)}
                           title="Cached locally — click to remove from cache"
-                        >
-                          <HardDrive size={14} />
-                          <span>Cached</span>
-                        </button>
+                          sx={{ flexShrink: 0 }}
+                        />
                       ) : cachedEntry?.status === "downloading" ||
                         cachedEntry?.status === "queued" ? (
-                        <button type="button" className="chip-button" disabled>
-                          <Download size={14} />
-                          <span>Caching {cachedEntry.progressPercent}%</span>
-                        </button>
+                        <Chip
+                          disabled
+                          icon={<DownloadOutlinedIcon sx={{ fontSize: 16 }} />}
+                          label={`Caching ${cachedEntry.progressPercent}%`}
+                          sx={{ flexShrink: 0 }}
+                        />
                       ) : (
                         onCacheVideo &&
                         !video.isLive && (
-                          <button
-                            type="button"
-                            className="chip-button"
+                          <Chip
+                            variant="outlined"
+                            icon={<DownloadOutlinedIcon sx={{ fontSize: 16 }} />}
+                            label="Cache Video"
                             onClick={() => onCacheVideo(video)}
                             title="Download this video to local cache for offline playback"
-                          >
-                            <Download size={14} />
-                            <span>Cache Video</span>
-                          </button>
+                            sx={{ flexShrink: 0, bgcolor: "background.paper" }}
+                          />
                         )
                       )}
 
                       {onToggleWantToWatch && (
-                        <button
-                          className={`chip-button ${isWantToWatch ? "chip-active" : ""}`}
-                          onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
-                          title={
-                            isWantToWatch ? "Remove from Want to Watch" : "Tag as Want to Watch"
+                        <Chip
+                          color={isWantToWatch ? "info" : "default"}
+                          variant={isWantToWatch ? "filled" : "outlined"}
+                          icon={
+                            isWantToWatch ? (
+                              <BookmarkIcon sx={{ fontSize: 16 }} />
+                            ) : (
+                              <BookmarkBorderOutlinedIcon sx={{ fontSize: 16 }} />
+                            )
                           }
-                        >
-                          <Bookmark size={14} fill={isWantToWatch ? "currentColor" : "none"} />
-                          <span>{isWantToWatch ? "Saved" : "Want to Watch"}</span>
-                        </button>
+                          label={isWantToWatch ? "Saved" : "Want to Watch"}
+                          onClick={() => onToggleWantToWatch(video, !isWantToWatch)}
+                          title={isWantToWatch ? "Remove from Want to Watch" : "Tag as Want to Watch"}
+                          sx={{ flexShrink: 0, ...(isWantToWatch ? {} : { bgcolor: "background.paper" }) }}
+                        />
                       )}
 
                       {onReportAi && (
-                        <button
-                          className={`chip-button ${video.isAiGenerated ? "chip-ai-flagged" : ""}`}
+                        <Chip
+                          color={video.isAiGenerated ? "success" : "warning"}
+                          variant="outlined"
+                          icon={
+                            video.isAiGenerated ? (
+                              <VerifiedUserOutlinedIcon sx={{ fontSize: 16 }} />
+                            ) : (
+                              <ReportProblemOutlinedIcon sx={{ fontSize: 16 }} />
+                            )
+                          }
+                          label={video.isAiGenerated ? "Not AI" : "Report AI"}
                           onClick={() => onReportAi(video, video.isAiGenerated ? -1 : 1)}
                           title={
                             video.isAiGenerated
                               ? `Flagged AI${video.aiReasons ? ` (${video.aiReasons})` : ""} — click to mark Not AI`
                               : "Self-report this video as AI-generated"
                           }
-                        >
-                          {video.isAiGenerated ? (
-                            <ShieldCheck size={14} />
-                          ) : (
-                            <ShieldAlert size={14} />
-                          )}
-                          <span>{video.isAiGenerated ? "Not AI" : "Report AI"}</span>
-                        </button>
+                          sx={{ flexShrink: 0, bgcolor: "background.paper" }}
+                        />
                       )}
 
                       {onMuteTopic && (
-                        <button
-                          className="chip-button"
+                        <Chip
+                          variant="outlined"
+                          icon={<BlockIcon sx={{ fontSize: 16 }} />}
+                          label="Don't Recommend"
                           onClick={() => onMuteTopic(video)}
                           title="Don't recommend videos about this topic"
-                        >
-                          <Ban size={14} />
-                          <span>Don&apos;t Recommend</span>
-                        </button>
+                          sx={{ flexShrink: 0, bgcolor: "background.paper" }}
+                        />
                       )}
 
                       {onFlagChannelAi && channelId && (
-                        <button
-                          className="chip-button"
+                        <Chip
+                          variant="outlined"
+                          color="warning"
+                          label="Flag Channel AI"
                           onClick={() => onFlagChannelAi(channelId, author, true)}
                           title="Flag this entire channel as AI-generated so all its videos are hidden"
-                        >
-                          <span>Flag Channel AI</span>
-                        </button>
+                          sx={{ flexShrink: 0, bgcolor: "background.paper" }}
+                        />
                       )}
-                      </div>
-                    </div>
-                  </div>
-                )}
+                    </Stack>
+                  </Collapse>
+                </Stack>
+              )}
 
-                {isDesktopApp && (
-                  <button
-                    type="button"
-                    className={`chip-button hide-on-mobile ${nativePipActive ? "chip-active" : ""}`}
-                    onClick={() => void toggleNativePip()}
-                    title="Native macOS Picture-in-Picture (⌘⇧P)"
-                  >
-                    <PictureInPicture2 size={14} />
-                    <span>{nativePipActive ? "In PiP" : "PiP"}</span>
-                  </button>
-                )}
+              {isDesktopApp && (
+                <Chip
+                  icon={<PictureInPictureAltOutlinedIcon sx={{ fontSize: 16 }} />}
+                  label={nativePipActive ? "In PiP" : "PiP"}
+                  color={nativePipActive ? "primary" : "default"}
+                  variant={nativePipActive ? "filled" : "outlined"}
+                  onClick={() => void toggleNativePip()}
+                  title="Native macOS Picture-in-Picture (⌘⇧P)"
+                  sx={{ flexShrink: 0, display: { xs: "none", sm: "inline-flex" } }}
+                />
+              )}
 
-                <button
-                  className={`chip-button hide-on-mobile ${showShortcuts ? "chip-active" : ""}`}
+              <Tooltip title="Keyboard shortcuts (?)">
+                <Chip
+                  icon={<KeyboardOutlinedIcon sx={{ fontSize: 16 }} />}
+                  label="Keys"
+                  color={showShortcuts ? "primary" : "default"}
+                  variant={showShortcuts ? "filled" : "outlined"}
                   onClick={() => setShowShortcuts((v) => !v)}
-                  title="Keyboard shortcuts (?)"
-                >
-                  <Keyboard size={14} />
-                </button>
-              </ScrollableBar>
-            </div>
+                  sx={{ flexShrink: 0, display: { xs: "none", sm: "inline-flex" } }}
+                />
+              </Tooltip>
+            </ScrollableBar>
 
-            {showShortcuts && (
-              <div className="shortcuts-strip mono">
+            <Collapse in={showShortcuts}>
+              <Paper
+                variant="outlined"
+                sx={{
+                  p: 1.25,
+                  bgcolor: "background.default",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 1.5,
+                  fontSize: 12,
+                  fontFamily: FONT_MONO,
+                }}
+              >
                 <span><kbd>I</kbd>/<kbd>P</kbd> Mini-Player</span>
                 <span><kbd>Shift+P</kbd>/<kbd>N</kbd> Prev/Next</span>
                 <span><kbd>⌘⇧P</kbd> Native PiP</span>
@@ -1077,31 +1229,45 @@ export function VideoPlayerView({
                 <span><kbd>J</kbd>/<kbd>L</kbd> -/+10s</span>
                 <span><kbd>M</kbd> Mute</span>
                 <span><kbd>?</kbd> Toggle Shortcuts</span>
-              </div>
-            )}
+              </Paper>
+            </Collapse>
 
-            <div className="player-description-box">
-              <p
-                className={`player-description ${isLongDescription && !descExpanded ? "player-desc-clamped" : ""}`}
+            <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "background.default" }}>
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                  ...(isLongDescription && !descExpanded
+                    ? {
+                        display: "-webkit-box",
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                      }
+                    : {}),
+                }}
               >
                 {rawDescription}
-              </p>
+              </Typography>
               {isLongDescription && (
-                <button
-                  type="button"
-                  className="player-desc-toggle"
+                <Button
+                  size="small"
+                  color="inherit"
                   onClick={() => setDescExpanded((v) => !v)}
+                  sx={{ mt: 0.5, px: 0.5, minWidth: 0, fontSize: 12.5 }}
                 >
                   {descExpanded ? "Show less" : "Show more"}
-                </button>
+                </Button>
               )}
-            </div>
-          </div>
+            </Paper>
+          </Paper>
 
           {playlistSlot}
           {recommendationsSlot}
         </>
       )}
-    </div>
+    </Box>
   );
 }

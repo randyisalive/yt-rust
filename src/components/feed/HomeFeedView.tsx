@@ -1,5 +1,28 @@
 import { useMemo, useState } from "react";
-import { Check, Compass, Filter, RefreshCw, ShieldBan, Sparkles, TvMinimalPlay, Users, X, Zap } from "lucide-react";
+import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
+import BlockIcon from "@mui/icons-material/Block";
+import BoltIcon from "@mui/icons-material/Bolt";
+import CheckIcon from "@mui/icons-material/Check";
+import CloseIcon from "@mui/icons-material/Close";
+import ExploreOutlinedIcon from "@mui/icons-material/ExploreOutlined";
+import FilterListIcon from "@mui/icons-material/FilterList";
+import GroupOutlinedIcon from "@mui/icons-material/GroupOutlined";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import SubscriptionsOutlinedIcon from "@mui/icons-material/SubscriptionsOutlined";
+import Alert from "@mui/material/Alert";
+import Avatar from "@mui/material/Avatar";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
+import Divider from "@mui/material/Divider";
+import Paper from "@mui/material/Paper";
+import Skeleton from "@mui/material/Skeleton";
+import Stack from "@mui/material/Stack";
+import TextField from "@mui/material/TextField";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
+import Typography from "@mui/material/Typography";
 import { filterOutAiVideos } from "../../lib/aiFilter";
 import { filterOutMutedTopics } from "../../lib/topicFilter";
 import type {
@@ -106,7 +129,6 @@ export function HomeFeedView({
 
   const activeFeed = mode === "for_you" ? homeFeed : mode === "subscriptions" ? subsFeed : null;
 
-  // Ordered channel pills: selected channels pinned first, then filtered channels (capped to 120 in DOM for instant render; full 995 searchable via channelQuery).
   const visiblePickerChannels = useMemo(() => {
     const selectedSet = new Set(selectedChannelIds);
     const q = channelQuery.trim().toLowerCase();
@@ -153,76 +175,95 @@ export function HomeFeedView({
         : false;
 
   return (
-    <div className="feed-container">
-      <div className="feed-toolbar">
-        <div className="feed-toolbar-left">
-          <h1>Home</h1>
+    <Stack spacing={2} sx={{ maxWidth: 1680, mx: "auto", width: "100%" }}>
+      {/* Header toolbar */}
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1.5 }}
+      >
+        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <Typography variant="h5" component="h1" sx={{ fontWeight: 700 }}>
+            Home
+          </Typography>
           {statsForNerds && activeFeed && (
-            <span
-              className={`source-pill source-${activeFeed.source}`}
+            <Chip
+              size="small"
+              icon={<BoltIcon sx={{ fontSize: 13 }} />}
+              label={`${SOURCE_LABELS[activeFeed.source] ?? activeFeed.source} · ${activeFeed.latencyMs.toFixed(1)} ms${activeFeed.isStale ? " (updating...)" : ""}`}
               title="Feed source and Rust read latency (Stats for nerds)"
-            >
-              <Zap size={11} />
-              <span>
-                {SOURCE_LABELS[activeFeed.source] ?? activeFeed.source} ·{" "}
-                {activeFeed.latencyMs.toFixed(1)} ms
-                {activeFeed.isStale ? " (updating...)" : ""}
-              </span>
-            </span>
+              variant="outlined"
+              color={activeFeed.source === "memory" ? "success" : "default"}
+              sx={{ height: 24, fontSize: 11.5 }}
+            />
           )}
-        </div>
+        </Stack>
 
-        <div className="feed-toolbar-right">
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
           {developerMode && (
-            <button className="ghost-toolbar-btn hide-on-mobile" onClick={onOpenSystem}>
+            <Button
+              size="small"
+              color="inherit"
+              onClick={onOpenSystem}
+              sx={{ display: { xs: "none", sm: "inline-flex" } }}
+            >
               Roadmap &amp; Stats
-            </button>
+            </Button>
           )}
-          <button className="primary-btn compact-btn" onClick={onRefresh} disabled={isBusy}>
-            <RefreshCw size={14} className={isBusy ? "spin" : ""} />
-            <span>{isBusy ? "Refreshing..." : "Refresh"}</span>
-          </button>
-        </div>
-      </div>
+          <Button
+            size="small"
+            variant="contained"
+            color="primary"
+            onClick={onRefresh}
+            disabled={isBusy}
+            startIcon={
+              isBusy ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon fontSize="small" />
+            }
+          >
+            {isBusy ? "Refreshing..." : "Refresh"}
+          </Button>
+        </Stack>
+      </Stack>
 
-      {/* Primary Scrollable Homepage Mode & Quick-Filter Navbar */}
+      {/* Mode & quick-filter bar */}
       <ScrollableBar ariaLabel="Homepage feed modes and filters">
-        <div className="mode-segmented" role="tablist" aria-label="Home feed mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "for_you"}
-            className={`mode-seg-btn ${mode === "for_you" ? "mode-seg-btn-active" : ""}`}
-            onClick={() => onChangeMode("for_you")}
-          >
-            <Compass size={14} />
+        <ToggleButtonGroup
+          exclusive
+          size="small"
+          value={mode}
+          onChange={(_, next) => {
+            if (next) onChangeMode(next as HomeFeedMode);
+          }}
+          aria-label="Home feed mode"
+          sx={{
+            flexShrink: 0,
+            "& .MuiToggleButton-root": {
+              px: 1.5,
+              py: 0.45,
+              gap: 0.6,
+              fontSize: 12.5,
+              fontWeight: 600,
+              textTransform: "none",
+              borderRadius: 99,
+            },
+          }}
+        >
+          <ToggleButton value="for_you">
+            <ExploreOutlinedIcon sx={{ fontSize: 16 }} />
             <span>For You</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "subscriptions"}
-            className={`mode-seg-btn ${mode === "subscriptions" ? "mode-seg-btn-active" : ""}`}
-            onClick={() => onChangeMode("subscriptions")}
-          >
-            <TvMinimalPlay size={14} />
+          </ToggleButton>
+          <ToggleButton value="subscriptions">
+            <SubscriptionsOutlinedIcon sx={{ fontSize: 16 }} />
             <span>Subscriptions</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "selected_channels"}
-            className={`mode-seg-btn ${mode === "selected_channels" ? "mode-seg-btn-active" : ""}`}
-            onClick={() => onChangeMode("selected_channels")}
-          >
-            <Users size={14} />
+          </ToggleButton>
+          <ToggleButton value="selected_channels">
+            <GroupOutlinedIcon sx={{ fontSize: 16 }} />
             <span>
               Selected{selectedChannelIds.length > 0 ? ` (${selectedChannelIds.length})` : ""}
             </span>
-          </button>
-        </div>
+          </ToggleButton>
+        </ToggleButtonGroup>
 
-        <span className="bar-divider" aria-hidden="true" />
+        <Divider orientation="vertical" flexItem sx={{ mx: 0.5, my: 0.5 }} />
 
         {(
           [
@@ -232,172 +273,230 @@ export function HomeFeedView({
             ["watched", "Watched"],
           ] as Array<[WatchedFilter, string]>
         ).map(([id, label]) => (
-          <button
+          <Chip
             key={id}
-            type="button"
-            className={`chip-button ${watchedFilter === id ? "chip-active" : ""}`}
+            label={label}
+            size="small"
+            color={watchedFilter === id ? "primary" : "default"}
+            variant={watchedFilter === id ? "filled" : "outlined"}
             onClick={() => setWatchedFilter(id)}
-          >
-            {label}
-          </button>
+            sx={{ flexShrink: 0 }}
+          />
         ))}
 
-        <button
-          type="button"
-          className={`chip-button ${hideShorts ? "chip-active" : ""}`}
+        <Chip
+          label="Hide Shorts"
+          size="small"
+          color={hideShorts ? "primary" : "default"}
+          variant={hideShorts ? "filled" : "outlined"}
           onClick={() => setHideShorts((v) => !v)}
-        >
-          Hide Shorts
-        </button>
+          sx={{ flexShrink: 0 }}
+        />
 
-        <button
-          type="button"
-          className={`chip-button ${liveOnly ? "chip-active" : ""}`}
+        <Chip
+          label="Live"
+          size="small"
+          color={liveOnly ? "primary" : "default"}
+          variant={liveOnly ? "filled" : "outlined"}
           onClick={() => setLiveOnly((v) => !v)}
-        >
-          Live
-        </button>
+          sx={{ flexShrink: 0 }}
+        />
 
-        <button
-          type="button"
-          className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
+        <Chip
+          size="small"
+          icon={<BlockIcon sx={{ fontSize: 14 }} />}
+          label={hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}
+          color={hideAiVideos ? "warning" : "default"}
+          variant={hideAiVideos ? "filled" : "outlined"}
           onClick={onToggleHideAi}
           title="Hide videos flagged as AI-generated / altered or synthetic content"
-        >
-          <ShieldBan size={13} />
-          <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
-        </button>
+          sx={{ flexShrink: 0 }}
+        />
       </ScrollableBar>
 
-      {/* Selected Subscriptions Channel Picker Bar */}
+      {/* Selected Subscriptions channel picker */}
       {mode === "selected_channels" && isAuthenticated && (
-        <div className="channel-selector-panel">
-          <div className="channel-selector-header">
-            <div className="channel-selector-title">
-              <Filter size={13} />
-              <span>
-                Select subscribed channels for your custom feed ({selectedChannelIds.length}{" "}
-                selected)
-              </span>
-            </div>
+        <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "background.card", display: "flex", flexDirection: "column", gap: 1.25 }}>
+          <Stack
+            direction="row"
+            sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}
+          >
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+              <FilterListIcon sx={{ fontSize: 16, color: "text.secondary" }} />
+              <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                Select subscribed channels ({selectedChannelIds.length} selected)
+              </Typography>
+            </Stack>
 
-            <div className="channel-selector-controls">
-              <input
-                className="channel-selector-search"
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <TextField
+                size="small"
                 placeholder={`Search ${channels.length || ""} channels...`}
                 value={channelQuery}
                 onChange={(e) => setChannelQuery(e.target.value)}
+                sx={{ width: { xs: 170, sm: 220 }, "& .MuiInputBase-root": { height: 32, fontSize: 12.5 } }}
               />
               {selectedChannelIds.length > 0 && (
-                <button
-                  type="button"
-                  className="ghost-toolbar-btn compact-clear-btn"
+                <Button
+                  size="small"
+                  color="inherit"
+                  startIcon={<CloseIcon sx={{ fontSize: 14 }} />}
                   onClick={onClearSelectedChannels}
                 >
-                  <X size={12} />
-                  <span>Clear</span>
-                </button>
+                  Clear
+                </Button>
               )}
-            </div>
-          </div>
+            </Stack>
+          </Stack>
 
           {channels.length > 0 ? (
             <ScrollableBar ariaLabel="Select subscribed channels">
               {visiblePickerChannels.map((ch) => {
                 const isSelected = selectedChannelIds.includes(ch.id);
                 return (
-                  <button
+                  <Chip
                     key={ch.id}
-                    type="button"
-                    className={`channel-chip ${isSelected ? "channel-chip-selected" : ""}`}
-                    onClick={() => onToggleChannelSelect(ch.id)}
-                    title={ch.title}
-                  >
-                    {ch.avatarUrl ? (
-                      <img src={ch.avatarUrl} alt={ch.title} className="channel-chip-avatar" />
-                    ) : (
-                      <span className="channel-chip-avatar video-avatar-fallback">
+                    size="small"
+                    avatar={
+                      <Avatar src={ch.avatarUrl ?? undefined} alt={ch.title}>
                         {ch.title.slice(0, 1).toUpperCase()}
-                      </span>
-                    )}
-                    <span className="channel-chip-name">{ch.title}</span>
-                    {isSelected && <Check size={12} className="channel-chip-check" />}
-                  </button>
+                      </Avatar>
+                    }
+                    label={ch.title}
+                    deleteIcon={isSelected ? <CheckIcon /> : undefined}
+                    onDelete={isSelected ? () => onToggleChannelSelect(ch.id) : undefined}
+                    onClick={() => onToggleChannelSelect(ch.id)}
+                    color={isSelected ? "primary" : "default"}
+                    variant={isSelected ? "filled" : "outlined"}
+                    title={ch.title}
+                    sx={{ flexShrink: 0, maxWidth: 220 }}
+                  />
                 );
               })}
             </ScrollableBar>
           ) : (
-            <p className="muted-text">Loading your subscribed channels...</p>
+            <Typography variant="body2" color="text.secondary">
+              Loading your subscribed channels...
+            </Typography>
           )}
-        </div>
+        </Paper>
       )}
 
-      {error && <div className="feed-banner feed-banner-error">{error}</div>}
+      {error && <Alert severity="error">{error}</Alert>}
 
       {!isAuthenticated && rawVideos.length === 0 && !isBusy && (
-        <div className="empty-state-card">
-          <Sparkles size={22} className="empty-state-icon" />
-          <h2>Sign in to load your personalized YouTube feeds</h2>
-          <p className="muted-text">
+        <Paper
+          variant="outlined"
+          sx={{
+            p: 4,
+            textAlign: "center",
+            bgcolor: "background.card",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 1.5,
+          }}
+        >
+          <AutoAwesomeOutlinedIcon sx={{ fontSize: 28, color: "primary.main" }} />
+          <Typography variant="h6" sx={{ fontWeight: 700 }}>
+            Sign in to load your personalized YouTube feeds
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 480 }}>
             Switch freely between For You recommendations, chronological Subscriptions, or your
             own hand-picked Selected Subscriptions feed.
-          </p>
-          <div className="empty-state-actions">
-            <button className="primary-btn" onClick={onSignIn}>
+          </Typography>
+          <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}>
+            <Button variant="contained" color="primary" onClick={onSignIn}>
               Continue with Google
-            </button>
+            </Button>
             {developerMode && (
-              <button className="ghost-toolbar-btn" onClick={onOpenSystem}>
+              <Button variant="outlined" color="inherit" onClick={onOpenSystem}>
                 View Roadmap &amp; Diagnostics
-              </button>
+              </Button>
             )}
-          </div>
-        </div>
+          </Stack>
+        </Paper>
       )}
 
       {isAuthenticated &&
         mode === "selected_channels" &&
         selectedChannelIds.length === 0 &&
         !isBusy && (
-          <div className="empty-state-card">
-            <Users size={22} className="empty-state-icon" />
-            <h2>Pick your favorite channels above</h2>
-            <p className="muted-text">
+          <Paper
+            variant="outlined"
+            sx={{
+              p: 4,
+              textAlign: "center",
+              bgcolor: "background.card",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 1,
+            }}
+          >
+            <GroupOutlinedIcon sx={{ fontSize: 28, color: "text.secondary" }} />
+            <Typography variant="h6" sx={{ fontWeight: 700 }}>
+              Pick your favorite channels above
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 460 }}>
               Tap one or more subscribed channels in the scrollable bar above to curate a
               distraction-free homepage of only their uploads.
-            </p>
-          </div>
+            </Typography>
+          </Paper>
         )}
 
+      {/* Loading skeletons */}
       {isBusy && rawVideos.length === 0 && (
-        <div className="video-grid" aria-busy="true">
+        <Box
+          aria-busy="true"
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+            gap: 2,
+          }}
+        >
           {Array.from({ length: 8 }).map((_, idx) => (
-            <div key={idx} className="video-skeleton">
-              <div className="skeleton-thumb" />
-              <div className="skeleton-row">
-                <div className="skeleton-avatar" />
-                <div className="skeleton-lines">
-                  <div className="skeleton-line skeleton-line-lg" />
-                  <div className="skeleton-line skeleton-line-sm" />
-                </div>
-              </div>
-            </div>
+            <Box key={idx}>
+              <Skeleton variant="rounded" sx={{ width: "100%", aspectRatio: "16 / 9", borderRadius: 2.5 }} />
+              <Stack direction="row" spacing={1.25} sx={{ pt: 1.25 }}>
+                <Skeleton variant="circular" width={34} height={34} />
+                <Box sx={{ flex: 1 }}>
+                  <Skeleton variant="text" width="90%" height={20} />
+                  <Skeleton variant="text" width="55%" height={16} />
+                </Box>
+              </Stack>
+            </Box>
           ))}
-        </div>
+        </Box>
       )}
 
       {rawVideos.length > 0 && filteredVideos.length === 0 && !isBusy && (
-        <div className="empty-state-card">
-          <h2>No videos match the active filter</h2>
-          <button className="ghost-toolbar-btn" onClick={() => setWatchedFilter("all")}>
+        <Paper
+          variant="outlined"
+          sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}
+        >
+          <Typography variant="h6" sx={{ fontWeight: 600, mb: 1.5 }}>
+            No videos match the active filter
+          </Typography>
+          <Button variant="outlined" color="inherit" onClick={() => setWatchedFilter("all")}>
             Reset filters
-          </button>
-        </div>
+          </Button>
+        </Paper>
       )}
 
       {filteredVideos.length > 0 && (
         <>
-          <div className="video-grid">
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: {
+                xs: "1fr",
+                sm: "repeat(auto-fill, minmax(270px, 1fr))",
+                lg: "repeat(auto-fill, minmax(290px, 1fr))",
+              },
+              gap: { xs: 1.5, sm: 2 },
+            }}
+          >
             {filteredVideos.map((video) => (
               <VideoCard
                 key={video.id}
@@ -416,7 +515,7 @@ export function HomeFeedView({
                 hoverPreviewEnabled={hoverPreviewEnabled}
               />
             ))}
-          </div>
+          </Box>
 
           <InfiniteScrollSentinel
             hasMore={hasMore}
@@ -425,6 +524,6 @@ export function HomeFeedView({
           />
         </>
       )}
-    </div>
+    </Stack>
   );
 }

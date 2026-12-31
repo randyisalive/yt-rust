@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  Activity,
-  BarChart3,
-  Clock,
-  CheckCircle2,
-  Database,
-  Play,
-  RefreshCw,
-  RotateCcw,
-  ShieldBan,
-  TvMinimalPlay,
-  Zap,
-} from "lucide-react";
+import AccessTimeOutlinedIcon from "@mui/icons-material/AccessTimeOutlined";
+import BarChartIcon from "@mui/icons-material/BarChart";
+import BlockIcon from "@mui/icons-material/Block";
+import BoltIcon from "@mui/icons-material/Bolt";
+import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
+import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import RestartAltIcon from "@mui/icons-material/RestartAlt";
+import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
+import SubscriptionsOutlinedIcon from "@mui/icons-material/SubscriptionsOutlined";
+import Avatar from "@mui/material/Avatar";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import CircularProgress from "@mui/material/CircularProgress";
+import LinearProgress from "@mui/material/LinearProgress";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Tooltip from "@mui/material/Tooltip";
+import Typography from "@mui/material/Typography";
 import {
   getBandwidthStats,
   getCacheStats,
@@ -19,6 +26,7 @@ import {
   getUserStats,
   resetBandwidthStats,
 } from "../../lib/ipc";
+import { FONT_MONO } from "../../theme";
 import type {
   BandwidthStats,
   CacheStats,
@@ -48,6 +56,41 @@ function formatBytes(bytes: number): string {
 
 function formatRate(bps: number): string {
   return `${formatBytes(bps)}/s`;
+}
+
+function KpiCard({
+  label,
+  value,
+  meta,
+  icon: Icon,
+  mono = false,
+}: {
+  label: string;
+  value: string | number;
+  meta: string;
+  icon?: React.ElementType;
+  mono?: boolean;
+}) {
+  return (
+    <Paper variant="outlined" sx={{ p: 2, bgcolor: "background.card" }}>
+      <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", color: "text.secondary", mb: 1 }}>
+        {Icon && <Icon sx={{ fontSize: 16 }} />}
+        <Typography variant="caption" sx={{ fontWeight: 600 }}>
+          {label}
+        </Typography>
+      </Stack>
+      <Typography variant="h5" sx={{ fontWeight: 700, fontFamily: mono ? FONT_MONO : undefined }}>
+        {value}
+      </Typography>
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        sx={{ display: "block", mt: 0.5, fontFamily: mono ? FONT_MONO : undefined }}
+      >
+        {meta}
+      </Typography>
+    </Paper>
+  );
 }
 
 export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
@@ -85,14 +128,8 @@ export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const maxDaySeconds = Math.max(
-    1,
-    ...(stats?.last7Days.map((d) => d.watchedSeconds) ?? [1]),
-  );
-  const maxChannelSeconds = Math.max(
-    1,
-    ...(stats?.topChannels.map((c) => c.watchedSeconds) ?? [1]),
-  );
+  const maxDaySeconds = Math.max(1, ...(stats?.last7Days.map((d) => d.watchedSeconds) ?? [1]));
+  const maxChannelSeconds = Math.max(1, ...(stats?.topChannels.map((c) => c.watchedSeconds) ?? [1]));
   const maxHourBytes = Math.max(
     1,
     ...(bandwidth?.last24Hours.map((h) => h.egressBytes + h.upstreamRxBytes) ?? [1]),
@@ -106,315 +143,384 @@ export function UserStatsView({ onOpenChannel }: UserStatsViewProps) {
   );
 
   return (
-    <div className="content-container">
-      <div className="feed-toolbar">
-        <div className="feed-toolbar-left">
-          <div className="feed-toolbar-heading">
-            <h1>
-              <BarChart3 size={20} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
+    <Stack spacing={2.5} sx={{ maxWidth: 1200, mx: "auto", width: "100%" }}>
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1.5 }}
+      >
+        <Box>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+            <BarChartIcon color="primary" />
+            <Typography variant="h5" component="h1" sx={{ fontWeight: 700 }}>
               User &amp; Server Stats
-            </h1>
-            <p className="muted-text">YouTube activity, cache &amp; bandwidth monitor</p>
-          </div>
-        </div>
+            </Typography>
+          </Stack>
+          <Typography variant="caption" color="text.secondary">
+            YouTube activity, cache &amp; bandwidth monitor
+          </Typography>
+        </Box>
 
-        <button className="primary-btn compact-btn" onClick={() => void load()} disabled={loading}>
-          <RefreshCw size={14} className={loading ? "spin" : ""} />
-          <span>{loading ? "Refreshing..." : "Refresh"}</span>
-        </button>
-      </div>
+        <Button
+          size="small"
+          variant="contained"
+          color="primary"
+          onClick={() => void load()}
+          disabled={loading}
+          startIcon={
+            loading ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon fontSize="small" />
+          }
+        >
+          {loading ? "Refreshing..." : "Refresh"}
+        </Button>
+      </Stack>
 
       {/* Primary KPI Grid */}
-      <section className="stats-grid">
-        <article className="stat-card">
-          <div className="stat-header">
-            <Clock size={16} />
-            <span>Total Watch Time</span>
-          </div>
-          <div className="stat-value">{formatDuration(stats?.totalWatchedSeconds ?? 0)}</div>
-          <div className="stat-meta">Tracked locally &amp; synced</div>
-        </article>
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+          gap: 2,
+        }}
+      >
+        <KpiCard
+          label="Total Watch Time"
+          icon={AccessTimeOutlinedIcon}
+          value={formatDuration(stats?.totalWatchedSeconds ?? 0)}
+          meta="Tracked locally & synced"
+        />
+        <KpiCard
+          label="Videos Completed"
+          icon={CheckCircleOutlinedIcon}
+          value={stats?.videosCompleted ?? 0}
+          meta={`${stats?.videosInProgress ?? 0} in progress · ${stats?.avgCompletionPercent ?? 0}% avg`}
+        />
+        <KpiCard
+          label="Subscriptions"
+          icon={SubscriptionsOutlinedIcon}
+          value={stats?.subscribedChannels ?? 0}
+          meta={`${stats?.liveChannels ?? 0} live · ${stats?.channelsWithNew ?? 0} with new uploads`}
+        />
+        <KpiCard
+          label="AI Videos Flagged"
+          icon={BlockIcon}
+          value={stats?.aiFlaggedVideos ?? 0}
+          meta={`Out of ${stats?.totalCachedVideos ?? 0} cached videos`}
+        />
+      </Box>
 
-        <article className="stat-card">
-          <div className="stat-header">
-            <CheckCircle2 size={16} />
-            <span>Videos Completed</span>
-          </div>
-          <div className="stat-value">{stats?.videosCompleted ?? 0}</div>
-          <div className="stat-meta">
-            {stats?.videosInProgress ?? 0} in progress · {stats?.avgCompletionPercent ?? 0}% avg
-          </div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-header">
-            <TvMinimalPlay size={16} />
-            <span>Subscriptions</span>
-          </div>
-          <div className="stat-value">{stats?.subscribedChannels ?? 0}</div>
-          <div className="stat-meta">
-            {stats?.liveChannels ?? 0} live · {stats?.channelsWithNew ?? 0} with new uploads
-          </div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-header">
-            <ShieldBan size={16} />
-            <span>AI Videos Flagged</span>
-          </div>
-          <div className="stat-value">{stats?.aiFlaggedVideos ?? 0}</div>
-          <div className="stat-meta">
-            Out of {stats?.totalCachedVideos ?? 0} cached videos
-          </div>
-        </article>
-      </section>
-
-      {/* Server & Network Bandwidth Monitor */}
-      <section className="roadmap-card bandwidth-section">
-        <div className="feed-toolbar">
-          <div>
-            <h2>
-              <Activity size={16} /> Server &amp; Network Bandwidth
-            </h2>
-            <p className="muted-text">
+      {/* Bandwidth monitor */}
+      <Paper variant="outlined" sx={{ p: { xs: 2, sm: 2.5 }, bgcolor: "background.card" }}>
+        <Stack
+          direction="row"
+          sx={{ alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 1.5, mb: 2 }}
+        >
+          <Box>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <MonitorHeartIcon fontSize="small" color="primary" />
+              <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
+                Server &amp; Network Bandwidth
+              </Typography>
+            </Stack>
+            <Typography variant="caption" color="text.secondary">
               Live egress, upstream YouTube traffic &amp; 24-hour rollup (auto-logged to{" "}
               <code>bandwidth.log</code>)
-            </p>
-          </div>
-          <button
-            type="button"
-            className="ghost-toolbar-btn"
+            </Typography>
+          </Box>
+          <Button
+            size="small"
+            variant="outlined"
+            color="inherit"
+            startIcon={<RestartAltIcon fontSize="small" />}
             onClick={() => {
               void resetBandwidthStats().then((b) => {
                 if (b) setBandwidth(b);
               });
             }}
           >
-            <RotateCcw size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
             Reset Bandwidth
-          </button>
-        </div>
+          </Button>
+        </Stack>
 
-        <div className="stats-grid" style={{ marginTop: 14 }}>
-          <article className="stat-card bw-mini-card">
-            <div className="stat-header"><span>Live Throughput</span></div>
-            <div className="stat-value mono">{formatRate(bandwidth?.currentEgressBps ?? 0)}</div>
-            <div className="stat-meta mono">
-              Up: {formatRate(bandwidth?.currentUpstreamBps ?? 0)} · Peak:{" "}
-              {formatRate(bandwidth?.peakEgressBps ?? 0)}
-            </div>
-          </article>
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+            gap: 1.5,
+            mb: 2,
+          }}
+        >
+          <KpiCard
+            label="Live Throughput"
+            mono
+            value={formatRate(bandwidth?.currentEgressBps ?? 0)}
+            meta={`Up: ${formatRate(bandwidth?.currentUpstreamBps ?? 0)} · Peak: ${formatRate(bandwidth?.peakEgressBps ?? 0)}`}
+          />
+          <KpiCard
+            label="Session Transfer"
+            mono
+            value={formatBytes(bandwidth?.sessionEgressBytes ?? 0)}
+            meta={`Upstream rx: ${formatBytes(bandwidth?.sessionUpstreamRxBytes ?? 0)} · ${bandwidth?.requestsServed ?? 0} req`}
+          />
+          <KpiCard
+            label="Today (UTC)"
+            mono
+            value={formatBytes(bandwidth?.todayEgressBytes ?? 0)}
+            meta={`Upstream rx: ${formatBytes(bandwidth?.todayUpstreamRxBytes ?? 0)}`}
+          />
+          <KpiCard
+            label="All-Time Total"
+            mono
+            value={formatBytes(bandwidth?.allTimeEgressBytes ?? 0)}
+            meta={`Upstream rx: ${formatBytes(bandwidth?.allTimeUpstreamRxBytes ?? 0)}`}
+          />
+        </Box>
 
-          <article className="stat-card bw-mini-card">
-            <div className="stat-header"><span>Session Transfer</span></div>
-            <div className="stat-value mono">
-              {formatBytes(bandwidth?.sessionEgressBytes ?? 0)}
-            </div>
-            <div className="stat-meta mono">
-              Upstream rx: {formatBytes(bandwidth?.sessionUpstreamRxBytes ?? 0)} ·{" "}
-              {bandwidth?.requestsServed ?? 0} req
-            </div>
-          </article>
-
-          <article className="stat-card bw-mini-card">
-            <div className="stat-header"><span>Today (UTC)</span></div>
-            <div className="stat-value mono">{formatBytes(bandwidth?.todayEgressBytes ?? 0)}</div>
-            <div className="stat-meta mono">
-              Upstream rx: {formatBytes(bandwidth?.todayUpstreamRxBytes ?? 0)}
-            </div>
-          </article>
-
-          <article className="stat-card bw-mini-card">
-            <div className="stat-header"><span>All-Time Total</span></div>
-            <div className="stat-value mono">
-              {formatBytes(bandwidth?.allTimeEgressBytes ?? 0)}
-            </div>
-            <div className="stat-meta mono">
-              Upstream rx: {formatBytes(bandwidth?.allTimeUpstreamRxBytes ?? 0)}
-            </div>
-          </article>
-        </div>
-
-        <div className="bw-breakdown">
-          <div className="bw-breakdown-bar" aria-label="Bandwidth category breakdown">
-            <span
-              className="bw-seg bw-seg-media"
-              style={{ width: `${((bandwidth?.mediaBytes ?? 0) / totalBreakdown) * 100}%` }}
+        {/* Breakdown bar */}
+        <Box sx={{ mb: 2 }}>
+          <Box
+            aria-label="Bandwidth category breakdown"
+            sx={{
+              display: "flex",
+              height: 10,
+              borderRadius: 99,
+              overflow: "hidden",
+              bgcolor: "action.hover",
+              mb: 1,
+            }}
+          >
+            <Box
               title={`Media previews: ${formatBytes(bandwidth?.mediaBytes ?? 0)}`}
+              sx={{ width: `${((bandwidth?.mediaBytes ?? 0) / totalBreakdown) * 100}%`, bgcolor: "#3b82f6" }}
             />
-            <span
-              className="bw-seg bw-seg-api"
-              style={{ width: `${((bandwidth?.apiBytes ?? 0) / totalBreakdown) * 100}%` }}
+            <Box
               title={`API: ${formatBytes(bandwidth?.apiBytes ?? 0)}`}
+              sx={{ width: `${((bandwidth?.apiBytes ?? 0) / totalBreakdown) * 100}%`, bgcolor: "#22c55e" }}
             />
-            <span
-              className="bw-seg bw-seg-embed"
-              style={{ width: `${((bandwidth?.embedBytes ?? 0) / totalBreakdown) * 100}%` }}
+            <Box
               title={`Embeds: ${formatBytes(bandwidth?.embedBytes ?? 0)}`}
+              sx={{ width: `${((bandwidth?.embedBytes ?? 0) / totalBreakdown) * 100}%`, bgcolor: "#f59e0b" }}
             />
-            <span
-              className="bw-seg bw-seg-static"
-              style={{ width: `${((bandwidth?.staticBytes ?? 0) / totalBreakdown) * 100}%` }}
+            <Box
               title={`Static assets: ${formatBytes(bandwidth?.staticBytes ?? 0)}`}
+              sx={{ width: `${((bandwidth?.staticBytes ?? 0) / totalBreakdown) * 100}%`, bgcolor: "#a855f7" }}
             />
-          </div>
-          <div className="bw-legend mono">
-            <span><i className="bw-dot bw-seg-media" /> Media {formatBytes(bandwidth?.mediaBytes ?? 0)}</span>
-            <span><i className="bw-dot bw-seg-api" /> API {formatBytes(bandwidth?.apiBytes ?? 0)}</span>
-            <span><i className="bw-dot bw-seg-embed" /> Embed {formatBytes(bandwidth?.embedBytes ?? 0)}</span>
-            <span><i className="bw-dot bw-seg-static" /> Static {formatBytes(bandwidth?.staticBytes ?? 0)}</span>
-          </div>
-        </div>
+          </Box>
+          <Stack direction="row" spacing={2} sx={{ flexWrap: "wrap", fontFamily: FONT_MONO, fontSize: 12 }}>
+            {[
+              { label: "Media", color: "#3b82f6", value: formatBytes(bandwidth?.mediaBytes ?? 0) },
+              { label: "API", color: "#22c55e", value: formatBytes(bandwidth?.apiBytes ?? 0) },
+              { label: "Embed", color: "#f59e0b", value: formatBytes(bandwidth?.embedBytes ?? 0) },
+              { label: "Static", color: "#a855f7", value: formatBytes(bandwidth?.staticBytes ?? 0) },
+            ].map((item) => (
+              <Stack key={item.label} direction="row" spacing={0.6} sx={{ alignItems: "center" }}>
+                <Box sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: item.color }} />
+                <Typography variant="caption" sx={{ fontFamily: FONT_MONO }}>
+                  {item.label} {item.value}
+                </Typography>
+              </Stack>
+            ))}
+          </Stack>
+        </Box>
 
-        <div className="bw-chart-24h" aria-label="24-hour bandwidth usage">
+        {/* 24-hour chart */}
+        <Box
+          aria-label="24-hour bandwidth usage"
+          sx={{
+            display: "grid",
+            gridTemplateColumns: `repeat(${Math.max(1, bandwidth?.last24Hours.length ?? 24)}, 1fr)`,
+            gap: 0.5,
+            height: 92,
+            alignItems: "end",
+          }}
+        >
           {(bandwidth?.last24Hours ?? []).map((h, idx) => {
             const total = h.egressBytes + h.upstreamRxBytes;
-            const pct = Math.max(total > 0 ? 8 : 2, Math.round((total / maxHourBytes) * 100));
+            const pct = Math.max(total > 0 ? 8 : 3, Math.round((total / maxHourBytes) * 100));
             return (
-              <div
+              <Tooltip
                 key={`${h.hourBucket}-${idx}`}
-                className="bw-hour-col"
                 title={`${h.hourLabel} UTC — Out: ${formatBytes(h.egressBytes)}, Up: ${formatBytes(h.upstreamRxBytes)}, Req: ${h.requests}`}
               >
-                <div className="bw-hour-bar-wrap">
-                  <div
-                    className={`bw-hour-bar ${total > 0 ? "bw-hour-bar-active" : ""}`}
-                    style={{ height: `${pct}%` }}
+                <Stack sx={{ height: "100%", alignItems: "center", justifyContent: "flex-end" }}>
+                  <Box
+                    sx={{
+                      width: "100%",
+                      height: `${pct}%`,
+                      borderRadius: "4px 4px 0 0",
+                      bgcolor: total > 0 ? "primary.main" : "action.hover",
+                    }}
                   />
-                </div>
-                {idx % 4 === 0 && <span className="bw-hour-label mono">{h.hourLabel}</span>}
-              </div>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{
+                      fontSize: 9.5,
+                      fontFamily: FONT_MONO,
+                      visibility: idx % 4 === 0 ? "visible" : "hidden",
+                      mt: 0.5,
+                    }}
+                  >
+                    {h.hourLabel}
+                  </Typography>
+                </Stack>
+              </Tooltip>
             );
           })}
-        </div>
+        </Box>
 
         {bandwidth?.logFilePath && (
-          <div className="resource-log-path mono">Log file: {bandwidth.logFilePath}</div>
+          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1.5, fontFamily: FONT_MONO }}>
+            Log file: {bandwidth.logFilePath}
+          </Typography>
         )}
-      </section>
+      </Paper>
 
-      <div className="user-stats-grid">
-        {/* 7-Day Activity Chart */}
-        <section className="roadmap-card">
-          <h2>
-            <Play size={16} /> Last 7 Days Activity
-          </h2>
-          <div className="activity-chart">
+      {/* Activity + Top Channels */}
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" }, gap: 2 }}>
+        <Paper variant="outlined" sx={{ p: 2.5, bgcolor: "background.card" }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
+            <PlayArrowIcon fontSize="small" color="primary" />
+            <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
+              Last 7 Days Activity
+            </Typography>
+          </Stack>
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: "repeat(7, 1fr)",
+              gap: 1,
+              height: 150,
+              alignItems: "end",
+            }}
+          >
             {(stats?.last7Days ?? []).map((day, idx) => {
               const pct = Math.max(
-                day.watchedSeconds > 0 ? 8 : 2,
+                day.watchedSeconds > 0 ? 8 : 3,
                 Math.round((day.watchedSeconds / maxDaySeconds) * 100),
               );
               return (
-                <div key={`${day.dateLabel}-${idx}`} className="activity-col">
-                  <div
-                    className="activity-bar-wrap"
-                    title={`${day.videos} videos · ${formatDuration(day.watchedSeconds)}`}
-                  >
-                    <div
-                      className={`activity-bar ${day.watchedSeconds > 0 ? "activity-bar-active" : ""}`}
-                      style={{ height: `${pct}%` }}
+                <Tooltip
+                  key={`${day.dateLabel}-${idx}`}
+                  title={`${day.videos} videos · ${formatDuration(day.watchedSeconds)}`}
+                >
+                  <Stack sx={{ height: "100%", alignItems: "center", justifyContent: "flex-end" }}>
+                    <Box
+                      sx={{
+                        width: "70%",
+                        height: `${pct}%`,
+                        borderRadius: "6px 6px 0 0",
+                        bgcolor: day.watchedSeconds > 0 ? "primary.main" : "action.hover",
+                      }}
                     />
-                  </div>
-                  <span className="activity-label">{day.dateLabel}</span>
-                </div>
+                    <Typography variant="caption" color="text.secondary" sx={{ mt: 0.75, fontSize: 11 }}>
+                      {day.dateLabel}
+                    </Typography>
+                  </Stack>
+                </Tooltip>
               );
             })}
-          </div>
-        </section>
+          </Box>
+        </Paper>
 
-        {/* Top Watched Channels */}
-        <section className="roadmap-card">
-          <h2>
-            <TvMinimalPlay size={16} /> Top Watched Channels
-          </h2>
+        <Paper variant="outlined" sx={{ p: 2.5, bgcolor: "background.card" }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
+            <SubscriptionsOutlinedIcon fontSize="small" color="primary" />
+            <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
+              Top Watched Channels
+            </Typography>
+          </Stack>
           {(stats?.topChannels ?? []).length === 0 ? (
-            <p className="muted-text" style={{ marginTop: 14 }}>
+            <Typography variant="body2" color="text.secondary">
               Watch videos in yt-rust to build your channel leaderboard.
-            </p>
+            </Typography>
           ) : (
-            <div className="code-legend-list" style={{ marginTop: 14 }}>
+            <Stack spacing={1.25}>
               {stats?.topChannels.map((ch) => {
                 const widthPct = Math.round((ch.watchedSeconds / maxChannelSeconds) * 100);
                 return (
-                  <button
+                  <Box
                     key={ch.channelId}
+                    component="button"
                     type="button"
-                    className="top-channel-row"
                     onClick={() => {
                       if (ch.channelId.startsWith("UC")) onOpenChannel(ch.channelId);
                     }}
+                    sx={{
+                      width: "100%",
+                      p: 1,
+                      border: 0,
+                      borderRadius: 2,
+                      bgcolor: "transparent",
+                      textAlign: "left",
+                      cursor: "pointer",
+                      color: "inherit",
+                      "&:hover": { bgcolor: "action.hover" },
+                    }}
                   >
-                    <div className="code-legend-top">
-                      <div className="code-legend-name">
-                        {ch.avatarUrl ? (
-                          <img src={ch.avatarUrl} alt={ch.title} className="sidebar-ch-avatar" />
-                        ) : (
-                          <span className="sidebar-ch-avatar video-avatar-fallback">
-                            {ch.title.slice(0, 1).toUpperCase()}
-                          </span>
-                        )}
-                        <span>{ch.title}</span>
-                      </div>
-                      <span className="muted-text mono">
+                    <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", mb: 0.75, gap: 1 }}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
+                        <Avatar
+                          src={ch.avatarUrl ?? undefined}
+                          alt={ch.title}
+                          sx={{ width: 24, height: 24, fontSize: 11 }}
+                        >
+                          {ch.title.slice(0, 1).toUpperCase()}
+                        </Avatar>
+                        <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>
+                          {ch.title}
+                        </Typography>
+                      </Stack>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontFamily: FONT_MONO, flexShrink: 0 }}>
                         {formatDuration(ch.watchedSeconds)} · {ch.videosWatched} vid
                         {ch.videosWatched === 1 ? "" : "s"}
-                      </span>
-                    </div>
-                    <div className="code-bar-track">
-                      <div
-                        className="code-bar-fill"
-                        style={{ width: `${Math.max(4, widthPct)}%`, backgroundColor: "#ff0033" }}
-                      />
-                    </div>
-                  </button>
+                      </Typography>
+                    </Stack>
+                    <LinearProgress
+                      variant="determinate"
+                      value={Math.max(4, widthPct)}
+                      sx={{ height: 6, borderRadius: 99 }}
+                    />
+                  </Box>
                 );
               })}
-            </div>
+            </Stack>
           )}
-        </section>
-      </div>
+        </Paper>
+      </Box>
 
-      {/* App Usage & Storage Stats */}
-      <section className="stats-grid">
-        <article className="stat-card">
-          <div className="stat-header">
-            <Zap size={16} />
-            <span>App Launches</span>
-          </div>
-          <div className="stat-value">{stats?.appLaunches ?? 1}</div>
-          <div className="stat-meta">{stats?.videosOpened ?? 0} videos opened in yt-rust</div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-header">
-            <Zap size={16} />
-            <span>L1 Cache Hit Rate</span>
-          </div>
-          <div className="stat-value">{cache?.hitRatePercent ?? 0}%</div>
-          <div className="stat-meta">
-            {cache?.hits ?? 0} hits / {cache?.misses ?? 0} misses
-          </div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-header">
-            <Database size={16} />
-            <span>SQLite WAL Size</span>
-          </div>
-          <div className="stat-value">{formatBytes(stats?.dbSizeBytes ?? 0)}</div>
-          <div className="stat-meta">{stats?.totalCachedVideos ?? 0} videos indexed locally</div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-header">
-            <Database size={16} />
-            <span>Thumbnail Cache</span>
-          </div>
-          <div className="stat-value">{formatBytes(thumbs?.totalBytes ?? 0)}</div>
-          <div className="stat-meta">{thumbs?.fileCount ?? 0} cached files on disk</div>
-        </article>
-      </section>
-    </div>
+      {/* Secondary Storage KPIs */}
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+          gap: 2,
+        }}
+      >
+        <KpiCard
+          label="App Launches"
+          icon={BoltIcon}
+          value={stats?.appLaunches ?? 1}
+          meta={`${stats?.videosOpened ?? 0} videos opened in yt-rust`}
+        />
+        <KpiCard
+          label="L1 Cache Hit Rate"
+          icon={BoltIcon}
+          value={`${cache?.hitRatePercent ?? 0}%`}
+          meta={`${cache?.hits ?? 0} hits / ${cache?.misses ?? 0} misses`}
+        />
+        <KpiCard
+          label="SQLite WAL Size"
+          icon={StorageOutlinedIcon}
+          value={formatBytes(stats?.dbSizeBytes ?? 0)}
+          meta={`${stats?.totalCachedVideos ?? 0} videos indexed locally`}
+        />
+        <KpiCard
+          label="Thumbnail Cache"
+          icon={StorageOutlinedIcon}
+          value={formatBytes(thumbs?.totalBytes ?? 0)}
+          meta={`${thumbs?.fileCount ?? 0} cached files on disk`}
+        />
+      </Box>
+    </Stack>
   );
 }

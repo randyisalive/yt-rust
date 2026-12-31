@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowUp,
-  ListVideo,
-  Play,
-  Shuffle,
-  Sparkles,
-  X,
-} from "lucide-react";
+import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
+import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
+import CloseIcon from "@mui/icons-material/Close";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import PlaylistPlayIcon from "@mui/icons-material/PlaylistPlay";
+import ShuffleIcon from "@mui/icons-material/Shuffle";
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Fab from "@mui/material/Fab";
+import IconButton from "@mui/material/IconButton";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import { VideoCard } from "./components/feed/VideoCard";
 import { HomeFeedView } from "./components/feed/HomeFeedView";
 import { MobileBottomNav } from "./components/layout/MobileBottomNav";
@@ -1740,9 +1746,9 @@ export function App() {
         />
 
         {!isOnline && (
-          <div className="offline-banner">
+          <Alert severity="warning" sx={{ borderRadius: 0, py: 0.25 }}>
             Offline mode — browsing cached Home, Subscriptions &amp; Watch History from SQLite WAL.
-          </div>
+          </Alert>
         )}
 
         {availableUpdate?.hasUpdate && !updateBannerDismissed && (
@@ -1850,26 +1856,44 @@ export function App() {
               }}
               playlistSlot={
                 activePlaylistQueue ? (
-                  <section className="player-playlist-panel">
-                    <div className="player-playlist-header">
-                      <div className="player-playlist-title-wrap">
+                  <Paper
+                    component="section"
+                    variant="outlined"
+                    sx={{ mt: 2, bgcolor: "background.card", overflow: "hidden" }}
+                  >
+                    <Stack
+                      direction="row"
+                      sx={{
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        px: 2,
+                        py: 1.25,
+                        borderBottom: 1,
+                        borderColor: "divider",
+                        gap: 1,
+                      }}
+                    >
+                      <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0 }}>
                         {activePlaylistQueue.source === "ai" ? (
-                          <Sparkles size={15} className="player-playlist-icon-ai" />
+                          <AutoAwesomeOutlinedIcon fontSize="small" color="primary" />
                         ) : (
-                          <ListVideo size={15} />
+                          <PlaylistPlayIcon fontSize="small" color="primary" />
                         )}
-                        <div className="player-playlist-heading">
-                          <h2>{activePlaylistQueue.title}</h2>
-                          <span className="muted-text player-playlist-count">
+                        <Box sx={{ minWidth: 0 }}>
+                          <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700 }}>
+                            {activePlaylistQueue.title}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
                             {activePlaylistQueue.index + 1}/{activePlaylistQueue.items.length}
                             {activePlaylistQueue.source === "ai" ? " · AI" : ""}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="player-playlist-actions">
-                        <button
-                          type="button"
-                          className="ghost-toolbar-btn player-playlist-shuffle-btn"
+                          </Typography>
+                        </Box>
+                      </Stack>
+                      <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", flexShrink: 0 }}>
+                        <Button
+                          size="small"
+                          color="inherit"
+                          startIcon={<ShuffleIcon sx={{ fontSize: 15 }} />}
                           title="Shuffle remaining tracks"
                           onClick={() => {
                             const current = activePlaylistQueue.items[activePlaylistQueue.index];
@@ -1887,80 +1911,124 @@ export function App() {
                             });
                           }}
                         >
-                          <Shuffle size={13} />
-                          <span>Shuffle</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-button-xs"
+                          Shuffle
+                        </Button>
+                        <IconButton
+                          size="small"
                           title="Clear playlist queue"
                           aria-label="Clear playlist queue"
                           onClick={() => setActivePlaylistQueue(null)}
                         >
-                          <X size={15} />
-                        </button>
-                      </div>
-                    </div>
+                          <CloseIcon fontSize="small" />
+                        </IconButton>
+                      </Stack>
+                    </Stack>
 
-                    <div className="player-playlist-list">
+                    <Box sx={{ maxHeight: 340, overflowY: "auto", p: 1, display: "flex", flexDirection: "column", gap: 0.5 }}>
                       {activePlaylistQueue.items.map((item, idx) => {
                         const isActive = idx === activePlaylistQueue.index;
                         const reason = activePlaylistQueue.reasons?.[item.id];
                         return (
-                          <button
+                          <Box
                             key={`${item.id}-${idx}`}
+                            component="button"
                             type="button"
-                            className={`player-playlist-item ${isActive ? "player-playlist-item-active" : ""}`}
                             onClick={() => {
                               setActivePlaylistQueue({ ...activePlaylistQueue, index: idx });
                               void openVideoNow(item, { keepPlaylist: true, pushBack: true });
                             }}
+                            sx={{
+                              width: "100%",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 1.25,
+                              p: 0.75,
+                              border: 0,
+                              borderRadius: 2,
+                              textAlign: "left",
+                              cursor: "pointer",
+                              color: "inherit",
+                              bgcolor: isActive ? "action.selected" : "transparent",
+                              "&:hover": { bgcolor: isActive ? "action.selected" : "action.hover" },
+                            }}
                           >
-                            <span className="player-playlist-idx">
-                              {isActive ? <Play size={12} fill="currentColor" /> : idx + 1}
-                            </span>
+                            <Box
+                              sx={{
+                                width: 22,
+                                flexShrink: 0,
+                                textAlign: "center",
+                                fontSize: 12,
+                                color: isActive ? "primary.main" : "text.secondary",
+                                display: "grid",
+                                placeItems: "center",
+                              }}
+                            >
+                              {isActive ? <PlayArrowIcon sx={{ fontSize: 15 }} /> : idx + 1}
+                            </Box>
                             {item.thumbnailUrl ? (
-                              <img
+                              <Box
+                                component="img"
                                 src={item.thumbnailUrl}
                                 alt=""
-                                className="player-playlist-thumb"
                                 loading="lazy"
+                                sx={{ width: 76, aspectRatio: "16 / 9", objectFit: "cover", borderRadius: 1, flexShrink: 0 }}
                               />
                             ) : (
-                              <span className="player-playlist-thumb video-thumb-placeholder" />
+                              <Box sx={{ width: 76, aspectRatio: "16 / 9", borderRadius: 1, bgcolor: "action.hover", flexShrink: 0 }} />
                             )}
-                            <span className="player-playlist-meta">
-                              <span className="player-playlist-item-title">{item.title}</span>
-                              <span className="player-playlist-item-sub">
+                            <Box sx={{ flex: 1, minWidth: 0 }}>
+                              <Typography variant="body2" noWrap sx={{ fontWeight: isActive ? 700 : 500 }}>
+                                {item.title}
+                              </Typography>
+                              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
                                 {[item.channelTitle, item.durationText].filter(Boolean).join(" · ")}
-                              </span>
+                              </Typography>
                               {reason && (
-                                <span className="player-playlist-reason">
-                                  <Sparkles size={10} /> {reason}
-                                </span>
+                                <Stack direction="row" spacing={0.4} sx={{ alignItems: "center", color: "info.main", mt: 0.2 }}>
+                                  <AutoAwesomeOutlinedIcon sx={{ fontSize: 11 }} />
+                                  <Typography variant="caption" noWrap>
+                                    {reason}
+                                  </Typography>
+                                </Stack>
                               )}
-                            </span>
-                          </button>
+                            </Box>
+                          </Box>
                         );
                       })}
-                    </div>
-                  </section>
+                    </Box>
+                  </Paper>
                 ) : null
               }
               recommendationsSlot={
-                <section className="player-recommendations">
-                  <div className="player-recs-header">
-                    <h2>Recommended Videos</h2>
-                    {recsLoading && <span className="muted-text">Loading up next…</span>}
-                  </div>
+                <Box component="section" sx={{ mt: 3 }}>
+                  <Stack direction="row" spacing={1.5} sx={{ alignItems: "baseline", mb: 1.5 }}>
+                    <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
+                      Recommended Videos
+                    </Typography>
+                    {recsLoading && (
+                      <Typography variant="caption" color="text.secondary">
+                        Loading up next…
+                      </Typography>
+                    )}
+                  </Stack>
                   {filteredRecommendations.length === 0 ? (
-                    <p className="muted-text">
+                    <Typography variant="body2" color="text.secondary">
                       {recsLoading
                         ? "Fetching related videos from YouTube…"
                         : "No matching recommendations right now."}
-                    </p>
+                    </Typography>
                   ) : (
-                    <div className="video-grid player-recs-grid">
+                    <Box
+                      sx={{
+                        display: "grid",
+                        gridTemplateColumns: {
+                          xs: "1fr",
+                          sm: "repeat(auto-fill, minmax(260px, 1fr))",
+                          lg: "repeat(auto-fill, minmax(280px, 1fr))",
+                        },
+                        gap: 2,
+                      }}
+                    >
                       {filteredRecommendations.map((rec) => (
                         <VideoCard
                           key={rec.id}
@@ -1979,7 +2047,7 @@ export function App() {
                           hoverPreviewEnabled={prefs.hoverVideoPreview}
                         />
                       ))}
-                    </div>
+                    </Box>
                   )}
                   <InfiniteScrollSentinel
                     hasMore={Boolean(recsContinuation)}
@@ -1987,7 +2055,7 @@ export function App() {
                     onLoadMore={() => void handleLoadMoreRecommendations()}
                     label="Load more recommendations"
                   />
-                </section>
+                </Box>
               }
             />
           )}
@@ -2419,15 +2487,21 @@ export function App() {
       />
 
       {showBackToTop && (
-        <button
-          type="button"
-          className={`back-to-top-btn ${hasMiniPlayer || playerFloating ? "back-to-top-with-mini" : ""}`}
+        <Fab
+          size="small"
+          color="primary"
           onClick={() => mainScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
           title="Back to top"
           aria-label="Back to top"
+          sx={{
+            position: "fixed",
+            right: 20,
+            bottom: hasMiniPlayer || playerFloating ? { xs: 80, md: 250 } : { xs: 78, md: 24 },
+            zIndex: (t) => t.zIndex.fab,
+          }}
         >
-          <ArrowUp size={16} />
-        </button>
+          <ArrowUpwardIcon fontSize="small" />
+        </Fab>
       )}
     </div>
   );

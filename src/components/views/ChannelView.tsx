@@ -1,13 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  ArrowLeft,
-  CheckCircle2,
-  ListVideo,
-  Play,
-  ShieldBan,
-  Sparkles,
-  Trash2,
-} from "lucide-react";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
+import BlockIcon from "@mui/icons-material/Block";
+import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
+import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import PlaylistPlayIcon from "@mui/icons-material/PlaylistPlay";
+import Alert from "@mui/material/Alert";
+import Avatar from "@mui/material/Avatar";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Card from "@mui/material/Card";
+import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
+import Divider from "@mui/material/Divider";
+import IconButton from "@mui/material/IconButton";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import TextField from "@mui/material/TextField";
+import Typography from "@mui/material/Typography";
 import { filterOutAiVideos } from "../../lib/aiFilter";
 import {
   deleteAiChannelPlaylist,
@@ -98,7 +109,6 @@ export function ChannelView({
   const [watchedFilter, setWatchedFilter] = useState<WatchedFilter>("all");
   const [search, setSearch] = useState("");
 
-  // Creator playlist & AI playlist drill-down state
   const [activeCreatorPlaylist, setActiveCreatorPlaylist] = useState<PlaylistSummary | null>(null);
   const [creatorPlaylistVideos, setCreatorPlaylistVideos] = useState<VideoSummary[]>([]);
   const [creatorPlaylistLoading, setCreatorPlaylistLoading] = useState(false);
@@ -279,71 +289,112 @@ export function ChannelView({
   );
 
   return (
-    <div className="feed-container">
-      <div className="player-topbar">
-        <button className="ghost-toolbar-btn player-back-btn" onClick={onBack}>
-          <ArrowLeft size={15} />
-          <span>Back</span>
-        </button>
-      </div>
+    <Stack spacing={2} sx={{ maxWidth: 1680, mx: "auto", width: "100%" }}>
+      <Box>
+        <Button
+          size="small"
+          color="inherit"
+          startIcon={<ArrowBackIcon fontSize="small" />}
+          onClick={onBack}
+        >
+          Back
+        </Button>
+      </Box>
 
       {channel?.bannerUrl && (
-        <div className="channel-banner">
-          <img src={channel.bannerUrl} alt={channel.title} />
-        </div>
+        <Box
+          sx={{
+            width: "100%",
+            aspectRatio: { xs: "16 / 5", sm: "16 / 3.2" },
+            borderRadius: 3,
+            overflow: "hidden",
+            bgcolor: "action.hover",
+          }}
+        >
+          <Box
+            component="img"
+            src={channel.bannerUrl}
+            alt={channel.title}
+            sx={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+          />
+        </Box>
       )}
 
       {channel && (
-        <div className="channel-header-card">
-          <div className="channel-header-left">
-            {channel.avatarUrl ? (
-              <img className="channel-avatar-lg" src={channel.avatarUrl} alt={channel.title} />
-            ) : (
-              <div className="channel-avatar-lg video-avatar-fallback">
-                {channel.title.slice(0, 1).toUpperCase()}
-              </div>
-            )}
-            <div>
-              <h1>{channel.title}</h1>
-              <div className="muted-text">
+        <Paper
+          variant="outlined"
+          sx={{
+            p: { xs: 2, sm: 2.5 },
+            bgcolor: "background.card",
+            display: "flex",
+            flexDirection: { xs: "column", sm: "row" },
+            alignItems: { xs: "flex-start", sm: "center" },
+            justifyContent: "space-between",
+            gap: 2,
+          }}
+        >
+          <Stack direction="row" spacing={2} sx={{ alignItems: "center", minWidth: 0 }}>
+            <Avatar
+              src={channel.avatarUrl ?? undefined}
+              alt={channel.title}
+              sx={{ width: { xs: 56, sm: 72 }, height: { xs: 56, sm: 72 }, fontSize: 26, fontWeight: 700 }}
+            >
+              {channel.title.slice(0, 1).toUpperCase()}
+            </Avatar>
+            <Stack spacing={0.5} sx={{ minWidth: 0 }}>
+              <Typography variant="h5" component="h1" sx={{ fontWeight: 700 }}>
+                {channel.title}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
                 {[channel.handle, channel.subscriberCountText].filter(Boolean).join(" • ")}
-              </div>
-              <div className="channel-watched-pill">
-                <CheckCircle2 size={12} />
-                <span>
-                  {isPlaylistsTab
+              </Typography>
+              <Chip
+                size="small"
+                variant="outlined"
+                color="success"
+                icon={<CheckCircleOutlinedIcon sx={{ fontSize: 13 }} />}
+                label={
+                  isPlaylistsTab
                     ? `${creatorPlaylists.length} creator playlist${creatorPlaylists.length === 1 ? "" : "s"} · ${aiPlaylistsLocal.length} AI playlist${aiPlaylistsLocal.length === 1 ? "" : "s"}`
-                    : `${watchedCount} / ${videos.length} watched on loaded videos`}
-                </span>
-              </div>
-            </div>
-          </div>
+                    : `${watchedCount} / ${videos.length} watched on loaded videos`
+                }
+                sx={{ width: "fit-content", height: 22, fontSize: 11.5 }}
+              />
+            </Stack>
+          </Stack>
 
-          <button
-            className={channel.isSubscribed ? "ghost-toolbar-btn" : "primary-btn"}
+          <Button
+            variant={channel.isSubscribed ? "outlined" : "contained"}
+            color={channel.isSubscribed ? "inherit" : "primary"}
             onClick={() => onToggleSubscribe(channel.id, !channel.isSubscribed)}
+            sx={{ flexShrink: 0, borderRadius: 99, px: 2.5 }}
           >
             {channel.isSubscribed ? "Subscribed" : "Subscribe"}
-          </button>
-        </div>
+          </Button>
+        </Paper>
       )}
 
-      <div className="channel-tabs-row">
+      <Stack
+        direction={{ xs: "column", md: "row" }}
+        spacing={1.5}
+        sx={{ alignItems: { xs: "stretch", md: "center" }, justifyContent: "space-between" }}
+      >
         <ScrollableBar ariaLabel="Channel tabs and watched filters">
           {CHANNEL_TABS.map((t) => (
-            <button
+            <Chip
               key={t.id}
-              type="button"
-              className={`chip-button ${currentTab === t.id ? "chip-active" : ""}`}
+              label={t.label}
+              size="small"
+              color={currentTab === t.id ? "primary" : "default"}
+              variant={currentTab === t.id ? "filled" : "outlined"}
               onClick={() => onChangeTab(t.id)}
-            >
-              {t.label}
-            </button>
+              sx={{ flexShrink: 0 }}
+            />
           ))}
 
           {!isPlaylistsTab && (
             <>
-              <span className="bar-divider" aria-hidden="true" />
+              <Divider orientation="vertical" flexItem sx={{ mx: 0.5, my: 0.5 }} />
               {(
                 [
                   ["all", "All"],
@@ -352,203 +403,277 @@ export function ChannelView({
                   ["watched", "Watched"],
                 ] as Array<[WatchedFilter, string]>
               ).map(([id, label]) => (
-                <button
+                <Chip
                   key={id}
-                  type="button"
-                  className={`ghost-toolbar-btn ${watchedFilter === id ? "chip-active" : ""}`}
+                  label={label}
+                  size="small"
+                  color={watchedFilter === id ? "primary" : "default"}
+                  variant={watchedFilter === id ? "filled" : "outlined"}
                   onClick={() => setWatchedFilter(id)}
-                >
-                  {label}
-                </button>
+                  sx={{ flexShrink: 0 }}
+                />
               ))}
-              <button
-                type="button"
-                className={`ghost-toolbar-btn ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
-                onClick={onToggleHideAi}
-              >
-                <ShieldBan size={13} />
-                <span>
-                  {hideAiVideos
+              <Chip
+                size="small"
+                icon={<BlockIcon sx={{ fontSize: 14 }} />}
+                label={
+                  hideAiVideos
                     ? aiHiddenCount > 0
                       ? `No AI (${aiHiddenCount})`
                       : "No AI"
-                    : "Show AI"}
-                </span>
-              </button>
+                    : "Show AI"
+                }
+                color={hideAiVideos ? "warning" : "default"}
+                variant={hideAiVideos ? "filled" : "outlined"}
+                onClick={onToggleHideAi}
+                sx={{ flexShrink: 0 }}
+              />
             </>
           )}
         </ScrollableBar>
 
         {!activeCreatorPlaylist && !activeAiPlaylist && (
-          <input
-            className="filter-input"
+          <TextField
+            size="small"
             placeholder={isPlaylistsTab ? "Search playlists..." : "Search within channel..."}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            sx={{ width: { xs: "100%", md: 230 }, "& .MuiInputBase-root": { height: 34, fontSize: 13 } }}
           />
         )}
-      </div>
+      </Stack>
 
       {isPlaylistsTab ? (
         activeCreatorPlaylist ? (
-          <div className="channel-playlist-detail">
-            <div className="channel-playlist-detail-header">
-              <button
-                type="button"
-                className="ghost-toolbar-btn player-back-btn"
+          <Stack spacing={2}>
+            <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+              <Button
+                size="small"
+                color="inherit"
+                startIcon={<ArrowBackIcon fontSize="small" />}
                 onClick={() => setActiveCreatorPlaylist(null)}
               >
-                <ArrowLeft size={14} />
-                <span>Back to Playlists</span>
-              </button>
-              <div>
-                <h2>{activeCreatorPlaylist.title}</h2>
-                <span className="muted-text">
+                Back to Playlists
+              </Button>
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                  {activeCreatorPlaylist.title}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
                   {[activeCreatorPlaylist.videoCountText, activeCreatorPlaylist.updatedText]
                     .filter(Boolean)
                     .join(" • ")}
-                </span>
-              </div>
+                </Typography>
+              </Box>
               {creatorPlaylistVideos.length > 0 && (
-                <button
-                  type="button"
-                  className="primary-btn compact-btn"
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="primary"
+                  startIcon={<PlayArrowIcon fontSize="small" />}
                   onClick={() => playCreatorPlaylistAt(0)}
                 >
-                  <Play size={13} />
-                  <span>Play All</span>
-                </button>
+                  Play All
+                </Button>
               )}
-            </div>
+            </Stack>
 
             {creatorPlaylistLoading ? (
-              <div className="empty-state-card">Loading playlist videos…</div>
+              <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+                <Typography color="text.secondary">Loading playlist videos…</Typography>
+              </Paper>
             ) : creatorPlaylistVideos.length === 0 ? (
-              <div className="empty-state-card">No playable videos found in this playlist.</div>
+              <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+                <Typography color="text.secondary">No playable videos found in this playlist.</Typography>
+              </Paper>
             ) : (
-              <div className="video-grid">
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: {
+                    xs: "1fr",
+                    sm: "repeat(auto-fill, minmax(270px, 1fr))",
+                    lg: "repeat(auto-fill, minmax(290px, 1fr))",
+                  },
+                  gap: 2,
+                }}
+              >
                 {creatorPlaylistVideos.map((v, idx) =>
                   renderVideoCard(v, () => playCreatorPlaylistAt(idx)),
                 )}
-              </div>
+              </Box>
             )}
-          </div>
+          </Stack>
         ) : activeAiPlaylist ? (
-          <div className="channel-playlist-detail">
-            <div className="channel-playlist-detail-header">
-              <button
-                type="button"
-                className="ghost-toolbar-btn player-back-btn"
+          <Stack spacing={2}>
+            <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+              <Button
+                size="small"
+                color="inherit"
+                startIcon={<ArrowBackIcon fontSize="small" />}
                 onClick={() => setActiveAiPlaylist(null)}
               >
-                <ArrowLeft size={14} />
-                <span>Back to Playlists</span>
-              </button>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <h2>
-                  <Sparkles size={16} style={{ verticalAlign: "-2px", marginRight: 6 }} />
-                  {activeAiPlaylist.title}
-                </h2>
-                <span className="muted-text">{activeAiPlaylist.description}</span>
-              </div>
+                Back to Playlists
+              </Button>
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                  <AutoAwesomeOutlinedIcon fontSize="small" color="primary" />
+                  <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                    {activeAiPlaylist.title}
+                  </Typography>
+                </Stack>
+                <Typography variant="caption" color="text.secondary">
+                  {activeAiPlaylist.description}
+                </Typography>
+              </Box>
               {activeAiPlaylist.items.length > 0 && (
-                <button
-                  type="button"
-                  className="primary-btn compact-btn"
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="primary"
+                  startIcon={<PlayArrowIcon fontSize="small" />}
                   onClick={() => playAiPlaylistAt(activeAiPlaylist, 0)}
                 >
-                  <Play size={13} />
-                  <span>Play All</span>
-                </button>
+                  Play All
+                </Button>
               )}
-              <button
-                type="button"
-                className="ghost-toolbar-btn settings-danger-btn"
+              <Button
+                size="small"
+                color="error"
+                startIcon={<DeleteOutlinedIcon fontSize="small" />}
                 onClick={() => void handleDeleteAiPlaylist(activeAiPlaylist.id)}
               >
-                <Trash2 size={13} />
-                <span>Delete</span>
-              </button>
-            </div>
+                Delete
+              </Button>
+            </Stack>
 
-            <div className="cached-video-list">
+            <Stack spacing={1.25}>
               {activeAiPlaylist.items.map((entry, idx) => (
-                <article key={entry.video.id} className="cached-video-row">
-                  <div
-                    className="cached-video-thumb-wrap"
+                <Paper
+                  key={entry.video.id}
+                  variant="outlined"
+                  sx={{
+                    p: 1.25,
+                    bgcolor: "background.card",
+                    display: "flex",
+                    flexDirection: { xs: "column", sm: "row" },
+                    gap: 1.5,
+                    alignItems: { xs: "stretch", sm: "center" },
+                  }}
+                >
+                  <Box
                     role="button"
                     tabIndex={0}
                     onClick={() => playAiPlaylistAt(activeAiPlaylist, idx)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        playAiPlaylistAt(activeAiPlaylist, idx);
-                      }
+                      if (e.key === "Enter" || e.key === " ") playAiPlaylistAt(activeAiPlaylist, idx);
+                    }}
+                    sx={{
+                      position: "relative",
+                      width: { xs: "100%", sm: 176 },
+                      aspectRatio: "16 / 9",
+                      borderRadius: 2,
+                      overflow: "hidden",
+                      bgcolor: "action.hover",
+                      flexShrink: 0,
+                      cursor: "pointer",
                     }}
                   >
-                    {entry.video.thumbnailUrl ? (
-                      <img
+                    {entry.video.thumbnailUrl && (
+                      <Box
+                        component="img"
                         src={entry.video.thumbnailUrl}
                         alt={entry.video.title}
-                        className="cached-video-thumb"
                         loading="lazy"
+                        sx={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                       />
-                    ) : (
-                      <div className="cached-video-thumb video-thumb-placeholder" />
                     )}
-                    <span className="playlist-index-badge">#{idx + 1}</span>
-                    {entry.video.durationText && (
-                      <span className="video-duration">{entry.video.durationText}</span>
-                    )}
-                  </div>
-
-                  <div className="cached-video-info">
-                    <div className="cached-video-title-row">
-                      <h3>{entry.video.title}</h3>
-                    </div>
-                    <div className="cached-video-meta">
-                      {entry.video.viewCountText && <span>{entry.video.viewCountText}</span>}
-                      {entry.video.publishedText && <span>{entry.video.publishedText}</span>}
-                    </div>
-                    <div className="cached-ai-reason">
-                      <Sparkles size={12} />
-                      <span>9router: {entry.reason}</span>
-                    </div>
-                  </div>
-
-                  <div className="cached-video-actions">
-                    <button
-                      type="button"
-                      className="primary-btn compact-btn"
-                      onClick={() => playAiPlaylistAt(activeAiPlaylist, idx)}
+                    <Box
+                      component="span"
+                      sx={{
+                        position: "absolute",
+                        top: 5,
+                        left: 5,
+                        px: 0.65,
+                        py: 0.15,
+                        borderRadius: 1,
+                        bgcolor: "rgba(0,0,0,0.8)",
+                        color: "#fff",
+                        fontSize: 11,
+                        fontWeight: 700,
+                      }}
                     >
-                      <Play size={13} />
-                      <span>Play</span>
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <div className="channel-playlists-wrap">
-            {/* AI Channel Playlists */}
-            <section className="channel-pl-section">
-              <div className="channel-pl-section-head">
-                <div>
-                  <h2>
-                    <Sparkles size={16} />
-                    AI Channel Playlists
-                  </h2>
-                  <p className="muted-text" style={{ margin: 0 }}>
-                    Let <strong>9router</strong> curate themed playlists from{" "}
-                    {channel?.title ?? "this channel"}&apos;s videos.
-                  </p>
-                </div>
-              </div>
+                      #{idx + 1}
+                    </Box>
+                    {entry.video.durationText && (
+                      <Box
+                        component="span"
+                        sx={{
+                          position: "absolute",
+                          bottom: 5,
+                          right: 5,
+                          px: 0.65,
+                          py: 0.15,
+                          borderRadius: 1,
+                          bgcolor: "rgba(0,0,0,0.82)",
+                          color: "#fff",
+                          fontSize: 11,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {entry.video.durationText}
+                      </Box>
+                    )}
+                  </Box>
 
-              <div className="ai-playlist-generator-bar">
-                <input
-                  className="filter-input ai-playlist-prompt-input"
+                  <Stack spacing={0.5} sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                      {entry.video.title}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      {[entry.video.viewCountText, entry.video.publishedText].filter(Boolean).join(" • ")}
+                    </Typography>
+                    <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", color: "info.main" }}>
+                      <AutoAwesomeOutlinedIcon sx={{ fontSize: 13 }} />
+                      <Typography variant="caption">9router: {entry.reason}</Typography>
+                    </Stack>
+                  </Stack>
+
+                  <Button
+                    size="small"
+                    variant="contained"
+                    color="primary"
+                    startIcon={<PlayArrowIcon fontSize="small" />}
+                    onClick={() => playAiPlaylistAt(activeAiPlaylist, idx)}
+                    sx={{ flexShrink: 0 }}
+                  >
+                    Play
+                  </Button>
+                </Paper>
+              ))}
+            </Stack>
+          </Stack>
+        ) : (
+          <Stack spacing={3}>
+            {/* AI Channel Playlists */}
+            <Stack spacing={1.5}>
+              <Box>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                  <AutoAwesomeOutlinedIcon fontSize="small" color="primary" />
+                  <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
+                    AI Channel Playlists
+                  </Typography>
+                </Stack>
+                <Typography variant="body2" color="text.secondary">
+                  Let <strong>9router</strong> curate themed playlists from{" "}
+                  {channel?.title ?? "this channel"}&apos;s videos.
+                </Typography>
+              </Box>
+
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                <TextField
+                  size="small"
+                  fullWidth
                   placeholder="Optional goal (e.g. Best starting videos, deep-dive lore, short & funny)..."
                   value={aiPrompt}
                   disabled={aiGenerating}
@@ -557,137 +682,211 @@ export function ChannelView({
                     if (e.key === "Enter") void handleGenerateAiPlaylist();
                   }}
                 />
-                <button
-                  type="button"
-                  className="primary-btn compact-btn"
+                <Button
+                  variant="contained"
+                  color="primary"
                   disabled={aiGenerating || !channel}
+                  startIcon={
+                    aiGenerating ? (
+                      <CircularProgress size={14} color="inherit" />
+                    ) : (
+                      <AutoAwesomeOutlinedIcon fontSize="small" />
+                    )
+                  }
                   onClick={() => void handleGenerateAiPlaylist()}
+                  sx={{ flexShrink: 0 }}
                 >
-                  <Sparkles size={14} className={aiGenerating ? "spin" : ""} />
-                  <span>{aiGenerating ? "Curating…" : "Generate AI Playlist"}</span>
-                </button>
-              </div>
+                  {aiGenerating ? "Curating…" : "Generate AI Playlist"}
+                </Button>
+              </Stack>
 
-              {aiError && <div className="update-error-text">{aiError}</div>}
+              {aiError && <Alert severity="error">{aiError}</Alert>}
 
               {aiPlaylistsLocal.length > 0 && (
-                <div className="playlist-grid">
+                <Box
+                  sx={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
+                    gap: 2,
+                  }}
+                >
                   {aiPlaylistsLocal.map((pl) => (
-                    <article
+                    <Card
                       key={pl.id}
-                      className="playlist-card playlist-card-ai"
                       role="button"
                       tabIndex={0}
                       onClick={() => setActiveAiPlaylist(pl)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") setActiveAiPlaylist(pl);
                       }}
+                      sx={{
+                        cursor: "pointer",
+                        bgcolor: "background.card",
+                        borderColor: "rgba(167, 139, 250, 0.4)",
+                        transition: "transform 140ms ease",
+                        "&:hover": { transform: "translateY(-2px)" },
+                      }}
                     >
-                      <div className="playlist-thumb-wrap">
-                        {pl.items[0]?.video.thumbnailUrl ? (
-                          <img
+                      <Box sx={{ position: "relative", aspectRatio: "16 / 9", bgcolor: "action.hover" }}>
+                        {pl.items[0]?.video.thumbnailUrl && (
+                          <Box
+                            component="img"
                             src={pl.items[0].video.thumbnailUrl}
                             alt={pl.title}
-                            className="video-thumb"
                             loading="lazy"
+                            sx={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                           />
-                        ) : (
-                          <div className="video-thumb video-thumb-placeholder" />
                         )}
-                        <span className="playlist-ai-badge">
-                          <Sparkles size={11} />
-                          AI
-                        </span>
-                        <span className="playlist-count-overlay">
-                          <ListVideo size={12} />
-                          {pl.items.length} videos
-                        </span>
-                      </div>
-                      <div className="playlist-card-body">
-                        <div className="playlist-card-title-row">
-                          <h3 className="video-title" title={pl.title}>
+                        <Chip
+                          size="small"
+                          icon={<AutoAwesomeOutlinedIcon sx={{ fontSize: 12, color: "#fff !important" }} />}
+                          label="AI"
+                          sx={{
+                            position: "absolute",
+                            top: 8,
+                            left: 8,
+                            height: 20,
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            bgcolor: "rgba(139, 92, 246, 0.92)",
+                            color: "#fff",
+                          }}
+                        />
+                        <Chip
+                          size="small"
+                          icon={<PlaylistPlayIcon sx={{ fontSize: 14, color: "#fff !important" }} />}
+                          label={`${pl.items.length} videos`}
+                          sx={{
+                            position: "absolute",
+                            bottom: 8,
+                            right: 8,
+                            height: 22,
+                            fontSize: 11,
+                            bgcolor: "rgba(0,0,0,0.8)",
+                            color: "#fff",
+                          }}
+                        />
+                      </Box>
+                      <Box sx={{ p: 1.5 }}>
+                        <Stack direction="row" sx={{ alignItems: "flex-start", justifyContent: "space-between", gap: 0.5 }}>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 600 }} title={pl.title}>
                             {pl.title}
-                          </h3>
-                          <button
-                            type="button"
-                            className="icon-button-xs"
+                          </Typography>
+                          <IconButton
+                            size="small"
                             title="Delete AI playlist"
                             aria-label={`Delete ${pl.title}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               void handleDeleteAiPlaylist(pl.id);
                             }}
+                            sx={{ mt: -0.5, mr: -0.5 }}
                           >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                        <p className="playlist-card-desc">{pl.description}</p>
-                      </div>
-                    </article>
+                            <DeleteOutlinedIcon sx={{ fontSize: 16 }} />
+                          </IconButton>
+                        </Stack>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{
+                            display: "-webkit-box",
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: "vertical",
+                            overflow: "hidden",
+                          }}
+                        >
+                          {pl.description}
+                        </Typography>
+                      </Box>
+                    </Card>
                   ))}
-                </div>
+                </Box>
               )}
-            </section>
+            </Stack>
 
             {/* Creator Created Playlists */}
-            <section className="channel-pl-section">
-              <div className="channel-pl-section-head">
-                <h2>
-                  <ListVideo size={16} />
+            <Stack spacing={1.5}>
+              <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                <PlaylistPlayIcon fontSize="small" color="primary" />
+                <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
                   Created Playlists ({filteredCreatorPlaylists.length})
-                </h2>
-              </div>
+                </Typography>
+              </Stack>
 
               {loading && creatorPlaylists.length === 0 ? (
-                <div className="empty-state-card">Loading creator playlists…</div>
+                <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+                  <Typography color="text.secondary">Loading creator playlists…</Typography>
+                </Paper>
               ) : filteredCreatorPlaylists.length === 0 ? (
-                <div className="empty-state-card">
-                  {creatorPlaylists.length === 0
-                    ? "This channel has no public playlists yet."
-                    : "No playlists match your search."}
-                </div>
+                <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+                  <Typography color="text.secondary">
+                    {creatorPlaylists.length === 0
+                      ? "This channel has no public playlists yet."
+                      : "No playlists match your search."}
+                  </Typography>
+                </Paper>
               ) : (
                 <>
-                  <div className="playlist-grid">
+                  <Box
+                    sx={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
+                      gap: 2,
+                    }}
+                  >
                     {filteredCreatorPlaylists.map((pl) => (
-                      <article
+                      <Card
                         key={pl.id}
-                        className="playlist-card"
                         role="button"
                         tabIndex={0}
                         onClick={() => void openCreatorPlaylist(pl)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") void openCreatorPlaylist(pl);
                         }}
+                        sx={{
+                          cursor: "pointer",
+                          bgcolor: "background.card",
+                          transition: "transform 140ms ease",
+                          "&:hover": { transform: "translateY(-2px)" },
+                        }}
                       >
-                        <div className="playlist-thumb-wrap">
-                          {pl.thumbnailUrl ? (
-                            <img
+                        <Box sx={{ position: "relative", aspectRatio: "16 / 9", bgcolor: "action.hover" }}>
+                          {pl.thumbnailUrl && (
+                            <Box
+                              component="img"
                               src={pl.thumbnailUrl}
                               alt={pl.title}
-                              className="video-thumb"
                               loading="lazy"
+                              sx={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                             />
-                          ) : (
-                            <div className="video-thumb video-thumb-placeholder" />
                           )}
-                          <span className="playlist-count-overlay">
-                            <ListVideo size={12} />
-                            {pl.videoCountText ?? "Playlist"}
-                          </span>
-                        </div>
-                        <div className="playlist-card-body">
-                          <h3 className="video-title" title={pl.title}>
+                          <Chip
+                            size="small"
+                            icon={<PlaylistPlayIcon sx={{ fontSize: 14, color: "#fff !important" }} />}
+                            label={pl.videoCountText ?? "Playlist"}
+                            sx={{
+                              position: "absolute",
+                              bottom: 8,
+                              right: 8,
+                              height: 22,
+                              fontSize: 11,
+                              bgcolor: "rgba(0,0,0,0.8)",
+                              color: "#fff",
+                            }}
+                          />
+                        </Box>
+                        <Box sx={{ p: 1.5 }}>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 600 }} title={pl.title}>
                             {pl.title}
-                          </h3>
-                          <div className="video-meta">
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
                             {[pl.videoCountText, pl.updatedText].filter(Boolean).join(" • ") ||
                               "View full playlist"}
-                          </div>
-                        </div>
-                      </article>
+                          </Typography>
+                        </Box>
+                      </Card>
                     ))}
-                  </div>
+                  </Box>
 
                   <InfiniteScrollSentinel
                     hasMore={Boolean(page?.continuation)}
@@ -697,16 +896,32 @@ export function ChannelView({
                   />
                 </>
               )}
-            </section>
-          </div>
+            </Stack>
+          </Stack>
         )
       ) : loading && videos.length === 0 ? (
-        <div className="empty-state-card">Loading channel videos...</div>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography color="text.secondary">Loading channel videos...</Typography>
+        </Paper>
       ) : filtered.length === 0 ? (
-        <div className="empty-state-card">No videos match the current filter.</div>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography color="text.secondary">No videos match the current filter.</Typography>
+        </Paper>
       ) : (
         <>
-          <div className="video-grid">{filtered.map((v) => renderVideoCard(v))}</div>
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: {
+                xs: "1fr",
+                sm: "repeat(auto-fill, minmax(270px, 1fr))",
+                lg: "repeat(auto-fill, minmax(290px, 1fr))",
+              },
+              gap: { xs: 1.5, sm: 2 },
+            }}
+          >
+            {filtered.map((v) => renderVideoCard(v))}
+          </Box>
 
           <InfiniteScrollSentinel
             hasMore={Boolean(page?.continuation)}
@@ -715,6 +930,6 @@ export function ChannelView({
           />
         </>
       )}
-    </div>
+    </Stack>
   );
 }

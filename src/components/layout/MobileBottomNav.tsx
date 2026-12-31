@@ -1,5 +1,16 @@
 import { useMemo } from "react";
-import { Activity, BarChart3, Download, History, Home, Library, Settings, TvMinimalPlay } from "lucide-react";
+import type { SvgIconComponent } from "@mui/icons-material";
+import BarChartIcon from "@mui/icons-material/BarChart";
+import DownloadIcon from "@mui/icons-material/Download";
+import HistoryIcon from "@mui/icons-material/History";
+import HomeIcon from "@mui/icons-material/Home";
+import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
+import SettingsIcon from "@mui/icons-material/Settings";
+import SubscriptionsIcon from "@mui/icons-material/Subscriptions";
+import VideoLibraryIcon from "@mui/icons-material/VideoLibrary";
+import BottomNavigation from "@mui/material/BottomNavigation";
+import BottomNavigationAction from "@mui/material/BottomNavigationAction";
+import Paper from "@mui/material/Paper";
 import type { NavSection } from "../../types/app";
 
 interface MobileBottomNavProps {
@@ -12,18 +23,18 @@ interface MobileBottomNavProps {
 const MOBILE_ITEMS: Array<{
   id: NavSection;
   label: string;
-  icon: typeof Home;
+  icon: SvgIconComponent;
   pinned?: boolean;
   devOnly?: boolean;
 }> = [
-  { id: "home", label: "Home", icon: Home, pinned: true },
-  { id: "subscriptions", label: "Subs", icon: TvMinimalPlay },
-  { id: "history", label: "History", icon: History },
-  { id: "user_stats", label: "Stats", icon: BarChart3 },
-  { id: "library", label: "Library", icon: Library },
-  { id: "downloads", label: "Downloads", icon: Download },
-  { id: "settings", label: "Settings", icon: Settings, pinned: true },
-  { id: "system", label: "Status", icon: Activity, devOnly: true },
+  { id: "home", label: "Home", icon: HomeIcon, pinned: true },
+  { id: "subscriptions", label: "Subs", icon: SubscriptionsIcon },
+  { id: "history", label: "History", icon: HistoryIcon },
+  { id: "user_stats", label: "Stats", icon: BarChartIcon },
+  { id: "library", label: "Library", icon: VideoLibraryIcon },
+  { id: "downloads", label: "Downloads", icon: DownloadIcon },
+  { id: "settings", label: "Settings", icon: SettingsIcon, pinned: true },
+  { id: "system", label: "Status", icon: MonitorHeartIcon, devOnly: true },
 ];
 
 export function MobileBottomNav({
@@ -42,21 +53,57 @@ export function MobileBottomNav({
   }, [developerMode, hiddenNavItems]);
 
   return (
-    <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
-      {visibleItems.map(({ id, label, icon: Icon }) => {
-        const active = activeSection === id;
-        return (
-          <button
+    <Paper
+      component="nav"
+      aria-label="Mobile navigation"
+      sx={{
+        display: { xs: "block", md: "none" },
+        position: "fixed",
+        bottom: 0,
+        left: 0,
+        right: 0,
+        zIndex: (t) => t.zIndex.appBar,
+        borderTop: 1,
+        borderColor: "divider",
+        pb: "env(safe-area-inset-bottom, 0px)",
+        bgcolor: "background.paper",
+      }}
+    >
+      <BottomNavigation
+        value={activeSection}
+        onChange={(_, next) => onSelectSection(next as NavSection)}
+        showLabels
+        sx={{
+          height: 58,
+          bgcolor: "transparent",
+          overflowX: "auto",
+          justifyContent: visibleItems.length <= 6 ? "space-around" : "flex-start",
+          "& .MuiBottomNavigationAction-root": {
+            minWidth: 56,
+            px: 0.75,
+            py: 0.5,
+            "&.Mui-selected": {
+              color: "primary.main",
+            },
+          },
+          "& .MuiBottomNavigationAction-label": {
+            fontSize: 10.5,
+            "&.Mui-selected": {
+              fontSize: 10.5,
+              fontWeight: 600,
+            },
+          },
+        }}
+      >
+        {visibleItems.map(({ id, label, icon: Icon }) => (
+          <BottomNavigationAction
             key={id}
-            type="button"
-            className={`mobile-nav-btn ${active ? "mobile-nav-btn-active" : ""}`}
-            onClick={() => onSelectSection(id)}
-          >
-            <Icon size={18} strokeWidth={active ? 2.3 : 1.8} />
-            <span>{label}</span>
-          </button>
-        );
-      })}
-    </nav>
+            value={id}
+            label={label}
+            icon={<Icon sx={{ fontSize: 20 }} />}
+          />
+        ))}
+      </BottomNavigation>
+    </Paper>
   );
 }

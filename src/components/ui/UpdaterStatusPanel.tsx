@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  Activity,
-  AlertTriangle,
-  CheckCircle2,
-  ExternalLink,
-  RefreshCw,
-  XCircle,
-} from "lucide-react";
+import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
+import ErrorOutlinedIcon from "@mui/icons-material/ErrorOutlined";
+import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
+import OpenInNewIcon from "@mui/icons-material/OpenInNew";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import WarningAmberIcon from "@mui/icons-material/WarningAmber";
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import { checkUpdaterStatus } from "../../lib/ipc";
+import { FONT_MONO } from "../../theme";
 import type { UpdaterCheckHealth, UpdaterStatusReport } from "../../types/app";
 
 interface UpdaterStatusPanelProps {
@@ -16,16 +23,22 @@ interface UpdaterStatusPanelProps {
   triggerToken?: number;
 }
 
-function StatusIcon({ status, size = 14 }: { status: UpdaterCheckHealth; size?: number }) {
-  if (status === "ok") return <CheckCircle2 size={size} className="updater-icon-ok" />;
-  if (status === "warn") return <AlertTriangle size={size} className="updater-icon-warn" />;
-  return <XCircle size={size} className="updater-icon-error" />;
+function StatusIcon({ status, size = 16 }: { status: UpdaterCheckHealth; size?: number }) {
+  if (status === "ok") return <CheckCircleOutlinedIcon sx={{ fontSize: size, color: "success.main" }} />;
+  if (status === "warn") return <WarningAmberIcon sx={{ fontSize: size, color: "warning.main" }} />;
+  return <ErrorOutlinedIcon sx={{ fontSize: size, color: "error.main" }} />;
 }
 
 function statusBadgeLabel(status: UpdaterCheckHealth): string {
   if (status === "ok") return "Working";
   if (status === "warn") return "Warning";
   return "Error";
+}
+
+function statusChipColor(status: UpdaterCheckHealth): "success" | "warning" | "error" {
+  if (status === "ok") return "success";
+  if (status === "warn") return "warning";
+  return "error";
 }
 
 function formatCheckedAt(iso: string): string {
@@ -69,113 +82,184 @@ export function UpdaterStatusPanel({
   }, [triggerToken, runCheck]);
 
   return (
-    <div className={`updater-status-panel ${compact ? "updater-status-compact" : ""}`}>
-      <div className="updater-status-header">
-        <div className="updater-status-title-group">
-          <Activity size={13} />
-          <span className="updater-status-title">GitHub Auto-Updater Status</span>
+    <Paper
+      variant="outlined"
+      sx={{
+        p: compact ? 1.5 : 2,
+        bgcolor: "background.card",
+        display: "flex",
+        flexDirection: "column",
+        gap: 1.5,
+      }}
+    >
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}
+      >
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <MonitorHeartIcon sx={{ fontSize: 16, color: "text.secondary" }} />
+          <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+            GitHub Auto-Updater Status
+          </Typography>
           {report && !checking && (
-            <span className={`updater-pill updater-pill-${report.overallStatus}`}>
-              <StatusIcon status={report.overallStatus} size={11} />
-              <span>{statusBadgeLabel(report.overallStatus)}</span>
-            </span>
+            <Chip
+              size="small"
+              color={statusChipColor(report.overallStatus)}
+              variant="outlined"
+              icon={<StatusIcon status={report.overallStatus} size={13} />}
+              label={statusBadgeLabel(report.overallStatus)}
+              sx={{ height: 22 }}
+            />
           )}
-        </div>
+        </Stack>
 
-        <div className="updater-status-actions">
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
           {report && (
-            <a
-              className="ghost-toolbar-btn updater-link-btn"
+            <Button
+              size="small"
+              variant="text"
+              color="inherit"
               href={report.githubRepoUrl}
               target="_blank"
               rel="noreferrer"
+              endIcon={<OpenInNewIcon sx={{ fontSize: 13 }} />}
             >
-              <span>Releases</span>
-              <ExternalLink size={11} />
-            </a>
+              Releases
+            </Button>
           )}
-          <button
-            type="button"
-            className="chip-button"
+          <Button
+            size="small"
+            variant="outlined"
             onClick={() => void runCheck()}
             disabled={checking}
+            startIcon={
+              checking ? <CircularProgress size={13} color="inherit" /> : <RefreshIcon fontSize="small" />
+            }
           >
-            <RefreshCw size={12} className={checking ? "spin" : ""} />
-            <span>{checking ? "Checking..." : report ? "Re-check Status" : "Check Status"}</span>
-          </button>
-        </div>
-      </div>
+            {checking ? "Checking..." : report ? "Re-check Status" : "Check Status"}
+          </Button>
+        </Stack>
+      </Stack>
 
-      {error && (
-        <div className="updater-overall updater-overall-error">
-          <XCircle size={14} className="updater-icon-error" />
-          <span>Status check failed: {error}</span>
-        </div>
-      )}
+      {error && <Alert severity="error">Status check failed: {error}</Alert>}
 
       {!report && !error && !checking && (
-        <p className="updater-empty-hint">
+        <Typography variant="body2" color="text.secondary">
           Run a live check against the GitHub Releases API, <code>latest.json</code> manifest, and
           Tauri&apos;s signed updater plugin to verify whether auto-updates are working.
-        </p>
+        </Typography>
       )}
 
       {report && (
         <>
-          <div className={`updater-overall updater-overall-${report.overallStatus}`}>
-            <StatusIcon status={report.overallStatus} size={14} />
-            <span className="updater-overall-text">{report.summary}</span>
-            <span className="updater-checked-time">Checked {formatCheckedAt(report.checkedAt)}</span>
-          </div>
+          <Alert
+            severity={statusChipColor(report.overallStatus)}
+            icon={<StatusIcon status={report.overallStatus} size={18} />}
+            sx={{ py: 0.5 }}
+          >
+            <Stack
+              direction="row"
+              sx={{
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 1,
+                width: "100%",
+              }}
+            >
+              <Typography variant="body2">{report.summary}</Typography>
+              <Typography variant="caption" color="text.secondary">
+                Checked {formatCheckedAt(report.checkedAt)}
+              </Typography>
+            </Stack>
+          </Alert>
 
-          <div className="updater-meta-grid mono">
-            <div>
-              <span>App</span>
-              <strong>v{report.currentVersion}</strong>
-            </div>
-            <div>
-              <span>Manifest</span>
-              <strong>
-                {report.latestManifestVersion ? `v${report.latestManifestVersion}` : "missing"}
-              </strong>
-            </div>
-            <div>
-              <span>GitHub Tag</span>
-              <strong>{report.latestGithubTag ?? "none"}</strong>
-            </div>
-            <div>
-              <span>Platform</span>
-              <strong>{report.currentPlatformKey}</strong>
-            </div>
-          </div>
-
-          <div className="updater-step-list">
-            {report.steps.map((step) => (
-              <div key={step.id} className={`updater-step-row updater-step-${step.status}`}>
-                <div className="updater-step-head">
-                  <div className="updater-step-label-wrap">
-                    <StatusIcon status={step.status} size={13} />
-                    <span className="updater-step-label">{step.label}</span>
-                  </div>
-                  <div className="updater-step-badges mono">
-                    {step.httpStatus != null && (
-                      <span className="updater-meta-badge">HTTP {step.httpStatus}</span>
-                    )}
-                    <span className="updater-meta-badge">{step.latencyMs} ms</span>
-                  </div>
-                </div>
-                <div className="updater-step-summary">{step.summary}</div>
-                {step.detail && <div className="updater-step-detail mono">{step.detail}</div>}
-              </div>
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+              gap: 1,
+              fontFamily: FONT_MONO,
+            }}
+          >
+            {[
+              { label: "App", value: `v${report.currentVersion}` },
+              {
+                label: "Manifest",
+                value: report.latestManifestVersion ? `v${report.latestManifestVersion}` : "missing",
+              },
+              { label: "GitHub Tag", value: report.latestGithubTag ?? "none" },
+              { label: "Platform", value: report.currentPlatformKey },
+            ].map((meta) => (
+              <Paper
+                key={meta.label}
+                variant="outlined"
+                sx={{ p: 1, bgcolor: "background.default", display: "flex", flexDirection: "column" }}
+              >
+                <Typography variant="caption" color="text.secondary">
+                  {meta.label}
+                </Typography>
+                <Typography variant="body2" sx={{ fontWeight: 600, fontFamily: FONT_MONO }}>
+                  {meta.value}
+                </Typography>
+              </Paper>
             ))}
-          </div>
+          </Box>
 
-          <div className="updater-endpoint-row mono">
-            <span>Endpoint:</span>
-            <code>{report.endpointUrl}</code>
-          </div>
+          <Stack spacing={1}>
+            {report.steps.map((step) => (
+              <Paper
+                key={step.id}
+                variant="outlined"
+                sx={{ p: 1.25, bgcolor: "background.default" }}
+              >
+                <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+                  <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                    <StatusIcon status={step.status} size={15} />
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      {step.label}
+                    </Typography>
+                  </Stack>
+                  <Stack direction="row" spacing={0.5}>
+                    {step.httpStatus != null && (
+                      <Chip
+                        size="small"
+                        label={`HTTP ${step.httpStatus}`}
+                        sx={{ height: 20, fontSize: 11, fontFamily: FONT_MONO }}
+                      />
+                    )}
+                    <Chip
+                      size="small"
+                      label={`${step.latencyMs} ms`}
+                      sx={{ height: 20, fontSize: 11, fontFamily: FONT_MONO }}
+                    />
+                  </Stack>
+                </Stack>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                  {step.summary}
+                </Typography>
+                {step.detail && (
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ display: "block", mt: 0.5, fontFamily: FONT_MONO, wordBreak: "break-word" }}
+                  >
+                    {step.detail}
+                  </Typography>
+                )}
+              </Paper>
+            ))}
+          </Stack>
+
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ fontFamily: FONT_MONO, wordBreak: "break-all" }}
+          >
+            Endpoint: {report.endpointUrl}
+          </Typography>
         </>
       )}
-    </div>
+    </Paper>
   );
 }

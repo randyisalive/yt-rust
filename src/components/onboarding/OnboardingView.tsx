@@ -1,4 +1,14 @@
-import { Lock, Play, ShieldCheck, UserPlus } from "lucide-react";
+import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import PersonAddOutlinedIcon from "@mui/icons-material/PersonAddOutlined";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import type { AppInfo } from "../../types/app";
 
 interface OnboardingViewProps {
@@ -21,67 +31,120 @@ export function OnboardingView({
   onOpenAbout,
 }: OnboardingViewProps) {
   return (
-    <div className="onboarding-shell">
-      <div className="onboarding-card">
-        <div className="onboarding-logo" aria-hidden="true">
-          <Play size={22} fill="currentColor" strokeWidth={0} />
-        </div>
-
-        <h1>Welcome to yt-rust</h1>
-        <p className="onboarding-subtitle">
-          A blazingly fast desktop YouTube client built with Rust. Sign in once with Google to
-          load your subscriptions, YouTube Premium quality, and synced watch history.
-        </p>
-
-        {error && <div className="onboarding-error">{error}</div>}
-
-        <button
-          className="google-btn"
-          onClick={onSignIn}
-          disabled={signingIn}
+    <Box
+      sx={{
+        minHeight: "100dvh",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        p: 3,
+        bgcolor: "background.default",
+      }}
+    >
+      <Paper
+        variant="outlined"
+        sx={{
+          width: "100%",
+          maxWidth: 440,
+          p: { xs: 3, sm: 4 },
+          borderRadius: 4,
+          bgcolor: "background.paper",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          textAlign: "center",
+          gap: 2,
+        }}
+      >
+        <Box
+          sx={{
+            width: 56,
+            height: 40,
+            borderRadius: 2.5,
+            bgcolor: "primary.main",
+            color: "primary.contrastText",
+            display: "grid",
+            placeItems: "center",
+          }}
         >
-          <span className="google-g" aria-hidden="true">
-            G
-          </span>
-          <span>
+          <PlayArrowIcon sx={{ fontSize: 28 }} />
+        </Box>
+
+        <Box>
+          <Typography variant="h4" sx={{ fontWeight: 700, mb: 1 }}>
+            Welcome to yt-rust
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            A blazingly fast desktop YouTube client built with Rust. Sign in once with Google to
+            load your subscriptions, YouTube Premium quality, and synced watch history.
+          </Typography>
+        </Box>
+
+        {error && (
+          <Alert severity="error" sx={{ width: "100%", textAlign: "left" }}>
+            {error}
+          </Alert>
+        )}
+
+        <Stack spacing={1.25} sx={{ width: "100%", mt: 0.5 }}>
+          <Button
+            variant="contained"
+            size="large"
+            fullWidth
+            onClick={onSignIn}
+            disabled={signingIn}
+            sx={{
+              bgcolor: "text.primary",
+              color: "background.paper",
+              "&:hover": { opacity: 0.9, bgcolor: "text.primary" },
+            }}
+          >
             {signingIn ? "Waiting for Google Sign-In..." : "Continue with Google"}
-          </span>
-        </button>
+          </Button>
 
-        <button
-          type="button"
-          className="local-account-btn"
-          onClick={onCreateLocalAccount}
-          disabled={signingIn}
-        >
-          <UserPlus size={16} />
-          <span>Create Local Account</span>
-        </button>
+          <Button
+            variant="outlined"
+            size="large"
+            fullWidth
+            color="inherit"
+            startIcon={<PersonAddOutlinedIcon />}
+            onClick={onCreateLocalAccount}
+            disabled={signingIn}
+          >
+            Create Local Account
+          </Button>
 
-        <button className="ghost-link-btn" onClick={onContinuePreview}>
-          Explore dashboard without signing in
-        </button>
+          <Button color="inherit" size="small" onClick={onContinuePreview} sx={{ color: "text.secondary" }}>
+            Explore dashboard without signing in
+          </Button>
+        </Stack>
 
-        <div className="onboarding-privacy">
-          <div className="privacy-row">
-            <Lock size={13} />
-            <span>Session stays private on your device (no password prompts)</span>
-          </div>
-          <div className="privacy-row">
-            <ShieldCheck size={13} />
-            <span>No API keys, no Google Cloud setup, no external servers</span>
-          </div>
-        </div>
-      </div>
+        <Stack spacing={1} sx={{ width: "100%", pt: 1, textAlign: "left" }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", color: "text.secondary" }}>
+            <LockOutlinedIcon sx={{ fontSize: 15 }} />
+            <Typography variant="caption">
+              Session stays private on your device (no password prompts)
+            </Typography>
+          </Stack>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", color: "text.secondary" }}>
+            <VerifiedUserOutlinedIcon sx={{ fontSize: 15 }} />
+            <Typography variant="caption">
+              No API keys, no Google Cloud setup, no external servers
+            </Typography>
+          </Stack>
+        </Stack>
+      </Paper>
 
-      <footer className="onboarding-footer">
-        <button className="version-pill version-pill-inline" onClick={onOpenAbout}>
-          <span className="status-dot" />
-          <span>
-            {appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.2.0"}
-          </span>
-        </button>
-      </footer>
-    </div>
+      <Box component="footer" sx={{ mt: 3 }}>
+        <Chip
+          size="small"
+          variant="outlined"
+          onClick={onOpenAbout}
+          label={appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.9.1"}
+          sx={{ cursor: "pointer" }}
+        />
+      </Box>
+    </Box>
   );
 }

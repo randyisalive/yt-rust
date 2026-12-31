@@ -1,5 +1,19 @@
-import { Activity, CheckCircle2, Database, Gauge, RefreshCw, ShieldCheck, Zap } from "lucide-react";
+import BoltIcon from "@mui/icons-material/Bolt";
+import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
+import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import SpeedOutlinedIcon from "@mui/icons-material/SpeedOutlined";
+import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
+import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import { isTauriRuntime, ROADMAP_MILESTONES } from "../../lib/ipc";
+import { FONT_MONO } from "../../theme";
 import type { AppInfo, CacheStats, DbHealth, NavSection } from "../../types/app";
 
 interface FoundationHomeProps {
@@ -91,115 +105,180 @@ export function FoundationHome({
 }: FoundationHomeProps) {
   const section = SECTION_DESCRIPTIONS[activeSection];
 
+  const stats = [
+    {
+      label: "IPC Round-Trip",
+      icon: SpeedOutlinedIcon,
+      value: ipcLatencyMs !== null ? `${ipcLatencyMs.toFixed(1)} ms` : "—",
+      meta: "Budget: < 5.0 ms cached read",
+      mono: false,
+    },
+    {
+      label: "L2 SQLite Cache",
+      icon: StorageOutlinedIcon,
+      value: dbHealth ? `${dbHealth.journalMode}` : "—",
+      meta: `Schema v${dbHealth?.schemaVersion ?? 1} · sync=${dbHealth?.synchronousMode ?? "NORMAL"}`,
+      mono: false,
+    },
+    {
+      label: "L1 Memory (moka)",
+      icon: BoltIcon,
+      value: cacheStats ? `${cacheStats.hitRatePercent}%` : "—",
+      meta: cacheStats
+        ? `${cacheStats.feedEntries} feeds · ${cacheStats.playerEntries} players cached`
+        : "In-process, zero Redis daemon",
+      mono: false,
+    },
+    {
+      label: "Build Version",
+      icon: VerifiedUserOutlinedIcon,
+      value: appInfo ? `v${appInfo.version}` : "v0.9.1",
+      meta: appInfo ? `${appInfo.gitSha} · ${appInfo.buildProfile}` : "loading...",
+      mono: true,
+    },
+  ];
+
   return (
-    <div className="content-container">
-      <section className="hero-card">
-        <div className="hero-copy">
-          <div className="hero-eyebrow">
-            <span className="pill-accent">{section.eta}</span>
-            <span className="pill-muted">
-              {isTauriRuntime() ? "Native Tauri IPC" : "Browser Preview"}
-            </span>
-          </div>
-          <h1>{section.title}</h1>
-          <p className="hero-subtitle">{section.subtitle}</p>
-        </div>
+    <Stack spacing={2.5} sx={{ maxWidth: 1120, mx: "auto", width: "100%" }}>
+      <Paper
+        variant="outlined"
+        sx={{
+          p: { xs: 2.5, sm: 3 },
+          bgcolor: "background.card",
+          display: "flex",
+          flexDirection: { xs: "column", sm: "row" },
+          alignItems: { xs: "flex-start", sm: "center" },
+          justifyContent: "space-between",
+          gap: 2,
+        }}
+      >
+        <Box>
+          <Stack direction="row" spacing={1} sx={{ mb: 1, flexWrap: "wrap" }}>
+            <Chip size="small" color="primary" label={section.eta} sx={{ height: 22 }} />
+            <Chip
+              size="small"
+              variant="outlined"
+              label={isTauriRuntime() ? "Native Tauri IPC" : "Browser Preview"}
+              sx={{ height: 22 }}
+            />
+          </Stack>
+          <Typography variant="h4" component="h1" sx={{ fontWeight: 700, mb: 0.5 }}>
+            {section.title}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {section.subtitle}
+          </Typography>
+        </Box>
 
-        <div className="hero-actions">
-          <button className="primary-btn" onClick={onRefresh} disabled={refreshing}>
-            <RefreshCw size={15} className={refreshing ? "spin" : ""} />
-            <span>{refreshing ? "Refreshing..." : "Check Backend"}</span>
-          </button>
-        </div>
-      </section>
+        <Button
+          variant="contained"
+          color="primary"
+          onClick={onRefresh}
+          disabled={refreshing}
+          startIcon={
+            refreshing ? <CircularProgress size={15} color="inherit" /> : <RefreshIcon fontSize="small" />
+          }
+          sx={{ flexShrink: 0 }}
+        >
+          {refreshing ? "Refreshing..." : "Check Backend"}
+        </Button>
+      </Paper>
 
-      <section className="stats-grid" aria-label="System telemetry">
-        <article className="stat-card">
-          <div className="stat-header">
-            <Gauge size={16} />
-            <span>IPC Round-Trip</span>
-          </div>
-          <div className="stat-value">
-            {ipcLatencyMs !== null ? `${ipcLatencyMs.toFixed(1)} ms` : "—"}
-          </div>
-          <div className="stat-meta">Budget: &lt; 5.0 ms cached read</div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-header">
-            <Database size={16} />
-            <span>L2 SQLite Cache</span>
-          </div>
-          <div className="stat-value">
-            {dbHealth ? `${dbHealth.journalMode}` : "—"}
-          </div>
-          <div className="stat-meta">
-            Schema v{dbHealth?.schemaVersion ?? 1} · sync={dbHealth?.synchronousMode ?? "NORMAL"}
-          </div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-header">
-            <Zap size={16} />
-            <span>L1 Memory (moka)</span>
-          </div>
-          <div className="stat-value">
-            {cacheStats ? `${cacheStats.hitRatePercent}%` : "—"}
-          </div>
-          <div className="stat-meta">
-            {cacheStats
-              ? `${cacheStats.feedEntries} feeds · ${cacheStats.playerEntries} players cached`
-              : "In-process, zero Redis daemon"}
-          </div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-header">
-            <ShieldCheck size={16} />
-            <span>Build Version</span>
-          </div>
-          <div className="stat-value mono">{appInfo ? `v${appInfo.version}` : "v0.1.0"}</div>
-          <div className="stat-meta mono">
-            {appInfo ? `${appInfo.gitSha} · ${appInfo.buildProfile}` : "loading..."}
-          </div>
-        </article>
-      </section>
-
-      <section className="roadmap-card">
-        <div className="roadmap-header">
-          <div>
-            <h2>
-              <Activity size={17} /> Roadmap Progress Tracker
-            </h2>
-            <p className="muted-text">Synced with ROADMAP.md · SemVer milestones v0.1.0 → v1.0.0</p>
-          </div>
-        </div>
-
-        <div className="milestone-table">
-          {ROADMAP_MILESTONES.map((milestone) => (
-            <div
-              key={milestone.version}
-              className={`milestone-row ${
-                milestone.status === "in_progress" ? "milestone-row-active" : ""
-              }`}
+      <Box
+        component="section"
+        aria-label="System telemetry"
+        sx={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+          gap: 2,
+        }}
+      >
+        {stats.map(({ label, icon: Icon, value, meta, mono }) => (
+          <Paper key={label} variant="outlined" sx={{ p: 2, bgcolor: "background.card" }}>
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", color: "text.secondary", mb: 1 }}>
+              <Icon sx={{ fontSize: 17 }} />
+              <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                {label}
+              </Typography>
+            </Stack>
+            <Typography variant="h5" sx={{ fontWeight: 700, fontFamily: mono ? FONT_MONO : undefined }}>
+              {value}
+            </Typography>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: "block", mt: 0.5, fontFamily: mono ? FONT_MONO : undefined }}
             >
-              <span className="mono milestone-ver">{milestone.version}</span>
-              <div className="milestone-body">
-                <div className="milestone-title">{milestone.title}</div>
-                <div className="milestone-focus">{milestone.focus}</div>
-              </div>
-              <span className={`badge badge-${milestone.status}`}>
-                {milestone.status === "done" && <CheckCircle2 size={12} />}
-                {milestone.status === "done"
-                  ? "Done"
-                  : milestone.status === "in_progress"
-                    ? "In Progress"
-                    : "Planned"}
-              </span>
-            </div>
+              {meta}
+            </Typography>
+          </Paper>
+        ))}
+      </Box>
+
+      <Paper variant="outlined" sx={{ p: { xs: 2, sm: 2.5 }, bgcolor: "background.card" }}>
+        <Stack spacing={0.5} sx={{ mb: 2 }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+            <MonitorHeartIcon fontSize="small" color="primary" />
+            <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
+              Roadmap Progress Tracker
+            </Typography>
+          </Stack>
+          <Typography variant="caption" color="text.secondary">
+            Synced with ROADMAP.md · SemVer milestones v0.1.0 → v1.0.0
+          </Typography>
+        </Stack>
+
+        <Stack spacing={1}>
+          {ROADMAP_MILESTONES.map((milestone) => (
+            <Paper
+              key={milestone.version}
+              variant="outlined"
+              sx={{
+                p: 1.5,
+                display: "flex",
+                alignItems: "center",
+                gap: 1.5,
+                bgcolor: "background.default",
+                borderColor: milestone.status === "in_progress" ? "warning.main" : "divider",
+              }}
+            >
+              <Chip
+                size="small"
+                label={milestone.version}
+                sx={{ height: 22, fontFamily: FONT_MONO, fontSize: 11, flexShrink: 0 }}
+              />
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  {milestone.title}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {milestone.focus}
+                </Typography>
+              </Box>
+              <Chip
+                size="small"
+                variant="outlined"
+                color={
+                  milestone.status === "done"
+                    ? "success"
+                    : milestone.status === "in_progress"
+                      ? "warning"
+                      : "default"
+                }
+                icon={milestone.status === "done" ? <CheckCircleOutlinedIcon sx={{ fontSize: 13 }} /> : undefined}
+                label={
+                  milestone.status === "done"
+                    ? "Done"
+                    : milestone.status === "in_progress"
+                      ? "In Progress"
+                      : "Planned"
+                }
+                sx={{ height: 22, flexShrink: 0 }}
+              />
+            </Paper>
           ))}
-        </div>
-      </section>
-    </div>
+        </Stack>
+      </Paper>
+    </Stack>
   );
 }

@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "./ipc";
 
 const INTERACTIVE_SELECTOR =
-  "button, a, input, textarea, select, form, label, [role='button'], .account-pill, .search-container, .suggestions-dropdown";
+  "button, a, input, textarea, select, form, label, [role='button'], [role='combobox'], [role='menuitem'], [role='option'], [role='listbox'], .MuiButtonBase-root, .MuiInputBase-root, .MuiSelect-root, .MuiMenu-root, .MuiPopover-root, .MuiChip-root, .account-pill, .search-container, .suggestions-dropdown";
 
 /**
  * Starts native OS window dragging on left mouse-down over non-interactive header areas.

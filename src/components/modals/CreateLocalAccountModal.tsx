@@ -1,5 +1,21 @@
 import { useEffect, useState } from "react";
-import { ShieldCheck, UserPlus, X } from "lucide-react";
+import CloseIcon from "@mui/icons-material/Close";
+import PersonAddOutlinedIcon from "@mui/icons-material/PersonAddOutlined";
+import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
+import Alert from "@mui/material/Alert";
+import Avatar from "@mui/material/Avatar";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import Dialog from "@mui/material/Dialog";
+import DialogActions from "@mui/material/DialogActions";
+import DialogContent from "@mui/material/DialogContent";
+import DialogTitle from "@mui/material/DialogTitle";
+import IconButton from "@mui/material/IconButton";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import TextField from "@mui/material/TextField";
+import Typography from "@mui/material/Typography";
 
 interface CreateLocalAccountModalProps {
   open: boolean;
@@ -39,16 +55,8 @@ export function CreateLocalAccountModal({
       setDisplayName("");
       setHandle("");
       setAvatarUrl("");
-      return;
     }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
-  if (!open) return null;
+  }, [open]);
 
   const trimmedName = displayName.trim();
   const previewSlug = deriveSlug(trimmedName);
@@ -70,110 +78,129 @@ export function CreateLocalAccountModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
-      <form
-        className="switch-modal-panel flag-ai-modal local-account-modal"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={handleFormSubmit}
-      >
-        <div className="modal-header">
-          <div className="flag-ai-header">
-            <span className="flag-ai-icon-badge local-account-icon-badge">
-              <UserPlus size={18} />
-            </span>
-            <div>
-              <h2>Create Local Account</h2>
-              <p className="muted-text">
-                100% private profile stored on this device with full YouTube features — no Google
-                login required.
-              </p>
-            </div>
-          </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-            <X size={18} />
-          </button>
-        </div>
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs">
+      <Box component="form" onSubmit={handleFormSubmit}>
+        <DialogTitle sx={{ pr: 6 }}>
+          <Stack direction="row" spacing={1.5} sx={{ alignItems: "flex-start" }}>
+            <Box
+              sx={{
+                width: 36,
+                height: 36,
+                borderRadius: 2,
+                bgcolor: "action.hover",
+                color: "primary.main",
+                display: "grid",
+                placeItems: "center",
+                flexShrink: 0,
+              }}
+            >
+              <PersonAddOutlinedIcon fontSize="small" />
+            </Box>
+            <Box>
+              <Typography variant="subtitle1" component="span" sx={{ fontWeight: 700, display: "block" }}>
+                Create Local Account
+              </Typography>
+              <Typography variant="caption" color="text.secondary" component="span">
+                100% private profile stored on this device — no Google login required.
+              </Typography>
+            </Box>
+          </Stack>
+          <IconButton
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            size="small"
+            sx={{ position: "absolute", right: 12, top: 12 }}
+          >
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        </DialogTitle>
 
-        <div className="local-account-preview">
-          {avatarUrl.trim() ? (
-            <img
-              src={avatarUrl.trim()}
+        <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          <Paper
+            variant="outlined"
+            sx={{ p: 1.5, display: "flex", alignItems: "center", gap: 1.5, bgcolor: "background.default" }}
+          >
+            <Avatar
+              src={avatarUrl.trim() || undefined}
               alt={trimmedName || "Local profile"}
-              className="local-account-avatar-lg"
-            />
-          ) : (
-            <span className="local-account-avatar-lg local-account-avatar-fallback">{initial}</span>
-          )}
-          <div className="local-account-preview-meta">
-            <div className="local-account-preview-name">
-              <span>{trimmedName || "Your Name"}</span>
-              <span className="local-badge">Local</span>
-            </div>
-            <span className="muted-text">{normalizedHandle}</span>
-          </div>
-        </div>
+              sx={{ width: 44, height: 44, bgcolor: "primary.main", fontWeight: 700 }}
+            >
+              {initial}
+            </Avatar>
+            <Box sx={{ minWidth: 0 }}>
+              <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>
+                  {trimmedName || "Your Name"}
+                </Typography>
+                <Chip size="small" label="Local" sx={{ height: 18, fontSize: 10 }} />
+              </Stack>
+              <Typography variant="caption" color="text.secondary">
+                {normalizedHandle}
+              </Typography>
+            </Box>
+          </Paper>
 
-        <div className="local-account-form">
-          <label className="local-account-field">
-            <span>Display name *</span>
-            <input
-              type="text"
-              className="filter-input"
-              placeholder="e.g. Alex"
-              value={displayName}
-              maxLength={50}
-              autoFocus
-              onChange={(e) => setDisplayName(e.target.value)}
-            />
-          </label>
+          <TextField
+            label="Display name"
+            required
+            fullWidth
+            size="small"
+            placeholder="e.g. Alex"
+            value={displayName}
+            autoFocus
+            slotProps={{ htmlInput: { maxLength: 50 } }}
+            onChange={(e) => setDisplayName(e.target.value)}
+          />
 
-          <label className="local-account-field">
-            <span>Handle (optional)</span>
-            <input
-              type="text"
-              className="filter-input"
-              placeholder={`@${previewSlug}`}
-              value={handle}
-              maxLength={32}
-              onChange={(e) => setHandle(e.target.value)}
-            />
-          </label>
+          <TextField
+            label="Handle (optional)"
+            fullWidth
+            size="small"
+            placeholder={`@${previewSlug}`}
+            value={handle}
+            slotProps={{ htmlInput: { maxLength: 32 } }}
+            onChange={(e) => setHandle(e.target.value)}
+          />
 
-          <label className="local-account-field">
-            <span>Avatar URL (optional)</span>
-            <input
-              type="url"
-              className="filter-input"
-              placeholder="https://example.com/avatar.png"
-              value={avatarUrl}
-              onChange={(e) => setAvatarUrl(e.target.value)}
-            />
-          </label>
-        </div>
+          <TextField
+            label="Avatar URL (optional)"
+            type="url"
+            fullWidth
+            size="small"
+            placeholder="https://example.com/avatar.png"
+            value={avatarUrl}
+            onChange={(e) => setAvatarUrl(e.target.value)}
+          />
 
-        <div className="local-account-note">
-          <ShieldCheck size={14} />
-          <span>
-            Includes isolated Home feed, Subscriptions, Watch History, Liked Videos, Watch Later,
-            Want to Watch, AI filters, and User Stats.
-          </span>
-        </div>
+          <Alert
+            severity="info"
+            icon={<VerifiedUserOutlinedIcon fontSize="small" />}
+            sx={{ py: 0.5 }}
+          >
+            <Typography variant="caption">
+              Includes isolated Home feed, Subscriptions, Watch History, Liked Videos, Watch Later,
+              Want to Watch, AI filters, and User Stats.
+            </Typography>
+          </Alert>
 
-        {error && <div className="onboarding-error">{error}</div>}
+          {error && <Alert severity="error">{error}</Alert>}
+        </DialogContent>
 
-        <div className="switch-actions">
-          <button type="button" className="ghost-toolbar-btn" onClick={onClose}>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button type="button" color="inherit" onClick={onClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="submit"
-            className="primary-btn"
+            variant="contained"
+            color="primary"
             disabled={loading || !trimmedName}
           >
             {loading ? "Creating..." : "Create Account"}
-          </button>
-        </div>
-      </form>
-    </div>
+          </Button>
+        </DialogActions>
+      </Box>
+    </Dialog>
   );
 }

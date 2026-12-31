@@ -1,4 +1,13 @@
-import { ArrowDownCircle, Loader2, X } from "lucide-react";
+import CloseIcon from "@mui/icons-material/Close";
+import DownloadForOfflineIcon from "@mui/icons-material/DownloadForOffline";
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import CircularProgress from "@mui/material/CircularProgress";
+import IconButton from "@mui/material/IconButton";
+import LinearProgress from "@mui/material/LinearProgress";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import type { UpdateCheckResult, UpdateProgress } from "../../types/app";
 
 interface UpdateBannerProps {
@@ -34,47 +43,68 @@ export function UpdateBanner({
     : `yt-rust v${update.latestVersion} is ready (you have v${update.currentVersion})`;
 
   return (
-    <div className="update-banner" role="status">
-      <div className="update-banner-main">
-        {installing ? (
-          <Loader2 size={15} className="spin update-banner-icon" />
-        ) : (
-          <ArrowDownCircle size={15} className="update-banner-icon" />
+    <Box sx={{ position: "relative", borderBottom: 1, borderColor: "divider" }}>
+      <Alert
+        severity={error ? "error" : "info"}
+        role="status"
+        icon={
+          installing ? (
+            <CircularProgress size={16} color="inherit" />
+          ) : (
+            <DownloadForOfflineIcon fontSize="small" />
+          )
+        }
+        action={
+          !installing ? (
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <Button size="small" color="inherit" onClick={onOpenDetails}>
+                Notes
+              </Button>
+              <Button size="small" variant="contained" color="primary" onClick={onInstall}>
+                Update &amp; Restart
+              </Button>
+              <IconButton
+                size="small"
+                color="inherit"
+                onClick={onDismiss}
+                aria-label="Dismiss update notification"
+                title="Dismiss"
+              >
+                <CloseIcon fontSize="small" />
+              </IconButton>
+            </Stack>
+          ) : undefined
+        }
+        sx={{
+          borderRadius: 0,
+          py: 0.5,
+          px: 2,
+          alignItems: "center",
+          "& .MuiAlert-message": {
+            display: "flex",
+            alignItems: "center",
+            gap: 1.5,
+            flexWrap: "wrap",
+          },
+        }}
+      >
+        <Typography variant="body2" sx={{ fontWeight: 500 }}>
+          {label}
+        </Typography>
+        {error && (
+          <Typography variant="caption" color="error.main">
+            {error}
+          </Typography>
         )}
-        <span className="update-banner-text">{label}</span>
-        {error && <span className="update-error-text">{error}</span>}
-      </div>
-
-      <div className="update-banner-actions">
-        {!installing && (
-          <>
-            <button type="button" className="ghost-toolbar-btn" onClick={onOpenDetails}>
-              Notes
-            </button>
-            <button type="button" className="primary-btn compact-btn" onClick={onInstall}>
-              Update &amp; Restart
-            </button>
-            <button
-              type="button"
-              className="icon-button-xs"
-              onClick={onDismiss}
-              aria-label="Dismiss update notification"
-              title="Dismiss"
-            >
-              <X size={14} />
-            </button>
-          </>
-        )}
-      </div>
+      </Alert>
 
       {installing && (
-        <div className="update-progress-track">
-          <div
-            className="update-progress-fill"
-            style={{ width: pct !== null ? `${pct}%` : "40%" }}
-          />
-        </div>
+        <LinearProgress
+          variant={pct !== null ? "determinate" : "indeterminate"}
+          value={pct ?? undefined}
+          sx={{ height: 3 }}
+        />
       )}
-    </div>
+    </Box>
   );
 }

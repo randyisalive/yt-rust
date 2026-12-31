@@ -1,18 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  Activity,
-  BarChart3,
-  Download,
-  FileText,
-  History,
-  Home,
-  Library,
-  PieChart,
-  Search,
-  Settings,
-  TvMinimalPlay,
-  X,
-} from "lucide-react";
+import BarChartIcon from "@mui/icons-material/BarChart";
+import CloseIcon from "@mui/icons-material/Close";
+import DescriptionIcon from "@mui/icons-material/Description";
+import DownloadIcon from "@mui/icons-material/Download";
+import HistoryIcon from "@mui/icons-material/History";
+import HomeIcon from "@mui/icons-material/Home";
+import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
+import PieChartIcon from "@mui/icons-material/PieChart";
+import SearchIcon from "@mui/icons-material/Search";
+import SettingsIcon from "@mui/icons-material/Settings";
+import SubscriptionsIcon from "@mui/icons-material/Subscriptions";
+import VideoLibraryIcon from "@mui/icons-material/VideoLibrary";
+import Avatar from "@mui/material/Avatar";
+import Chip from "@mui/material/Chip";
+import Dialog from "@mui/material/Dialog";
+import Divider from "@mui/material/Divider";
+import IconButton from "@mui/material/IconButton";
+import InputAdornment from "@mui/material/InputAdornment";
+import List from "@mui/material/List";
+import ListItemButton from "@mui/material/ListItemButton";
+import ListItemIcon from "@mui/material/ListItemIcon";
+import ListItemText from "@mui/material/ListItemText";
+import TextField from "@mui/material/TextField";
+import Typography from "@mui/material/Typography";
 import type { Channel, NavSection } from "../../types/app";
 
 interface CommandPaletteProps {
@@ -24,6 +34,19 @@ interface CommandPaletteProps {
   onSearch: (query: string) => void;
   onOpenChannel: (channelId: string) => void;
 }
+
+const NAV_COMMANDS = [
+  { id: "home" as NavSection, label: "Home Feed", icon: HomeIcon, devOnly: false },
+  { id: "subscriptions" as NavSection, label: "Subscriptions", icon: SubscriptionsIcon, devOnly: false },
+  { id: "history" as NavSection, label: "Watch History", icon: HistoryIcon, devOnly: false },
+  { id: "library" as NavSection, label: "Library & Playlists", icon: VideoLibraryIcon, devOnly: false },
+  { id: "downloads" as NavSection, label: "Smart Downloads", icon: DownloadIcon, devOnly: false },
+  { id: "user_stats" as NavSection, label: "User Stats", icon: BarChartIcon, devOnly: false },
+  { id: "settings" as NavSection, label: "Settings", icon: SettingsIcon, devOnly: false },
+  { id: "changelog" as NavSection, label: "Changelog", icon: DescriptionIcon, devOnly: true },
+  { id: "code_stats" as NavSection, label: "Code Stats (Pie Chart)", icon: PieChartIcon, devOnly: true },
+  { id: "system" as NavSection, label: "Roadmap & Status", icon: MonitorHeartIcon, devOnly: true },
+];
 
 export function CommandPalette({
   open,
@@ -48,99 +71,158 @@ export function CommandPalette({
     return list.slice(0, 6);
   }, [channels, query]);
 
-  if (!open) return null;
+  const visibleNav = useMemo(
+    () => NAV_COMMANDS.filter((item) => !item.devOnly || developerMode),
+    [developerMode],
+  );
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
-      <div className="palette-panel" onClick={(e) => e.stopPropagation()}>
-        <div className="palette-input-row">
-          <Search size={16} className="search-icon" />
-          <input
-            autoFocus
-            className="palette-input"
-            placeholder="Search YouTube, jump to a channel, or navigate..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") onClose();
-              if (e.key === "Enter" && query.trim()) {
-                onSearch(query.trim());
-                onClose();
-              }
+    <Dialog
+      open={open}
+      onClose={onClose}
+      fullWidth
+      maxWidth="sm"
+      slotProps={{
+        paper: {
+          sx: {
+            alignSelf: "flex-start",
+            mt: "10vh",
+            overflow: "hidden",
+          },
+        },
+      }}
+    >
+      <TextField
+        autoFocus
+        fullWidth
+        variant="standard"
+        placeholder="Search YouTube, jump to a channel, or navigate..."
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && query.trim()) {
+            onSearch(query.trim());
+            onClose();
+          }
+        }}
+        slotProps={{
+          input: {
+            disableUnderline: true,
+            startAdornment: (
+              <InputAdornment position="start">
+                <SearchIcon fontSize="small" color="action" />
+              </InputAdornment>
+            ),
+            endAdornment: (
+              <InputAdornment position="end">
+                <IconButton size="small" onClick={onClose} aria-label="Close palette">
+                  <CloseIcon fontSize="small" />
+                </IconButton>
+              </InputAdornment>
+            ),
+          },
+        }}
+        sx={{ px: 2, py: 1.5 }}
+      />
+      <Divider />
+
+      <List dense sx={{ maxHeight: 420, overflowY: "auto", py: 1, px: 1 }}>
+        {query.trim() && (
+          <ListItemButton
+            onClick={() => {
+              onSearch(query.trim());
+              onClose();
             }}
-          />
-          <button className="icon-button-xs" onClick={onClose} aria-label="Close palette">
-            <X size={15} />
-          </button>
-        </div>
+            sx={{ borderRadius: 2 }}
+          >
+            <ListItemIcon sx={{ minWidth: 34 }}>
+              <SearchIcon fontSize="small" color="primary" />
+            </ListItemIcon>
+            <ListItemText primary={`Search YouTube for “${query.trim()}”`} />
+          </ListItemButton>
+        )}
 
-        <div className="palette-list">
-          {query.trim() && (
-            <button
-              className="palette-item"
-              onClick={() => {
-                onSearch(query.trim());
-                onClose();
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{
+            display: "block",
+            px: 1.5,
+            pt: 1,
+            pb: 0.5,
+            fontWeight: 600,
+            textTransform: "uppercase",
+            letterSpacing: "0.04em",
+          }}
+        >
+          Navigate
+        </Typography>
+
+        {visibleNav.map(({ id, label, icon: Icon }) => (
+          <ListItemButton
+            key={id}
+            onClick={() => {
+              onNavigate(id);
+              onClose();
+            }}
+            sx={{ borderRadius: 2 }}
+          >
+            <ListItemIcon sx={{ minWidth: 34, color: "text.secondary" }}>
+              <Icon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText primary={label} />
+          </ListItemButton>
+        ))}
+
+        {matchedChannels.length > 0 && (
+          <>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{
+                display: "block",
+                px: 1.5,
+                pt: 1.5,
+                pb: 0.5,
+                fontWeight: 600,
+                textTransform: "uppercase",
+                letterSpacing: "0.04em",
               }}
             >
-              <Search size={15} />
-              <span>Search YouTube for &ldquo;{query.trim()}&rdquo;</span>
-            </button>
-          )}
-
-          <div className="palette-section-label">Navigate</div>
-          {[
-            { id: "home" as NavSection, label: "Home Feed", icon: Home, devOnly: false },
-            { id: "subscriptions" as NavSection, label: "Subscriptions", icon: TvMinimalPlay, devOnly: false },
-            { id: "history" as NavSection, label: "Watch History", icon: History, devOnly: false },
-            { id: "library" as NavSection, label: "Library & Playlists", icon: Library, devOnly: false },
-            { id: "downloads" as NavSection, label: "Smart Downloads", icon: Download, devOnly: false },
-            { id: "user_stats" as NavSection, label: "User Stats", icon: BarChart3, devOnly: false },
-            { id: "settings" as NavSection, label: "Settings", icon: Settings, devOnly: false },
-            { id: "changelog" as NavSection, label: "Changelog", icon: FileText, devOnly: true },
-            { id: "code_stats" as NavSection, label: "Code Stats (Pie Chart)", icon: PieChart, devOnly: true },
-            { id: "system" as NavSection, label: "Roadmap & Status", icon: Activity, devOnly: true },
-          ]
-            .filter((item) => !item.devOnly || developerMode)
-            .map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              className="palette-item"
-              onClick={() => {
-                onNavigate(id);
-                onClose();
-              }}
-            >
-              <Icon size={15} />
-              <span>{label}</span>
-            </button>
-          ))}
-
-          {matchedChannels.length > 0 && (
-            <>
-              <div className="palette-section-label">Subscribed Channels</div>
-              {matchedChannels.map((ch) => (
-                <button
-                  key={ch.id}
-                  className="palette-item"
-                  onClick={() => {
-                    onOpenChannel(ch.id);
-                    onClose();
-                  }}
-                >
-                  {ch.avatarUrl ? (
-                    <img src={ch.avatarUrl} alt={ch.title} className="palette-avatar" />
-                  ) : (
-                    <TvMinimalPlay size={14} />
-                  )}
-                  <span>{ch.title}</span>
-                  {ch.isLive && <span className="live-dot-sm">LIVE</span>}
-                </button>
-              ))}
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+              Subscribed Channels
+            </Typography>
+            {matchedChannels.map((ch) => (
+              <ListItemButton
+                key={ch.id}
+                onClick={() => {
+                  onOpenChannel(ch.id);
+                  onClose();
+                }}
+                sx={{ borderRadius: 2 }}
+              >
+                <ListItemIcon sx={{ minWidth: 34 }}>
+                  <Avatar
+                    src={ch.avatarUrl ?? undefined}
+                    alt={ch.title}
+                    sx={{ width: 22, height: 22, fontSize: 11 }}
+                  >
+                    {ch.title.slice(0, 1).toUpperCase()}
+                  </Avatar>
+                </ListItemIcon>
+                <ListItemText primary={ch.title} />
+                {ch.isLive && (
+                  <Chip
+                    size="small"
+                    color="primary"
+                    label="LIVE"
+                    sx={{ height: 18, fontSize: 10, fontWeight: 700 }}
+                  />
+                )}
+              </ListItemButton>
+            ))}
+          </>
+        )}
+      </List>
+    </Dialog>
   );
 }

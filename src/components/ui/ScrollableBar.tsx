@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
+import ChevronRightIcon from "@mui/icons-material/ChevronRight";
+import Box from "@mui/material/Box";
+import IconButton from "@mui/material/IconButton";
 
 interface ScrollableBarProps {
   children: React.ReactNode;
@@ -41,21 +44,41 @@ export function ScrollableBar({ children, className = "", ariaLabel }: Scrollabl
   };
 
   return (
-    <div className={`scrollable-bar-wrap ${className}`} aria-label={ariaLabel}>
+    <Box
+      className={className}
+      aria-label={ariaLabel}
+      sx={{
+        position: "relative",
+        display: "flex",
+        alignItems: "center",
+        minWidth: 0,
+        maxWidth: "100%",
+      }}
+    >
       {canLeft && (
-        <button
-          type="button"
-          className="scrollable-bar-arrow scrollable-bar-arrow-left"
+        <IconButton
+          size="small"
           onClick={() => scrollByAmount(-1)}
           aria-label="Scroll left"
+          sx={{
+            position: "absolute",
+            left: 2,
+            zIndex: 2,
+            bgcolor: "background.paper",
+            border: 1,
+            borderColor: "divider",
+            boxShadow: 2,
+            width: 28,
+            height: 28,
+            "&:hover": { bgcolor: "action.hover" },
+          }}
         >
-          <ChevronLeft size={15} />
-        </button>
+          <ChevronLeftIcon fontSize="small" />
+        </IconButton>
       )}
 
-      <div
+      <Box
         ref={scrollerRef}
-        className="scrollable-bar-track"
         onScroll={updateArrows}
         onWheel={(e) => {
           const el = scrollerRef.current;
@@ -63,20 +86,43 @@ export function ScrollableBar({ children, className = "", ariaLabel }: Scrollabl
             el.scrollBy({ left: e.deltaY, behavior: "auto" });
           }
         }}
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: 1,
+          overflowX: "auto",
+          scrollbarWidth: "none",
+          "&::-webkit-scrollbar": { display: "none" },
+          minWidth: 0,
+          width: "100%",
+          px: 0.5,
+          py: 0.5,
+        }}
       >
         {children}
-      </div>
+      </Box>
 
       {canRight && (
-        <button
-          type="button"
-          className="scrollable-bar-arrow scrollable-bar-arrow-right"
+        <IconButton
+          size="small"
           onClick={() => scrollByAmount(1)}
           aria-label="Scroll right"
+          sx={{
+            position: "absolute",
+            right: 2,
+            zIndex: 2,
+            bgcolor: "background.paper",
+            border: 1,
+            borderColor: "divider",
+            boxShadow: 2,
+            width: 28,
+            height: 28,
+            "&:hover": { bgcolor: "action.hover" },
+          }}
         >
-          <ChevronRight size={15} />
-        </button>
+          <ChevronRightIcon fontSize="small" />
+        </IconButton>
       )}
-    </div>
+    </Box>
   );
 }

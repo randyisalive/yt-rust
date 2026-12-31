@@ -1,14 +1,25 @@
 import { useMemo, useState } from "react";
-import {
-  Clock,
-  HardDrive,
-  Play,
-  RefreshCw,
-  RotateCw,
-  Settings,
-  Sparkles,
-  Trash2,
-} from "lucide-react";
+import AccessTimeOutlinedIcon from "@mui/icons-material/AccessTimeOutlined";
+import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
+import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import ReplayIcon from "@mui/icons-material/Replay";
+import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
+import IconButton from "@mui/material/IconButton";
+import LinearProgress from "@mui/material/LinearProgress";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import TextField from "@mui/material/TextField";
+import Tooltip from "@mui/material/Tooltip";
+import Typography from "@mui/material/Typography";
+import { FONT_MONO } from "../../theme";
 import type { CachedVideoEntry, SmartCacheStatus, VideoSummary } from "../../types/app";
 import { ScrollableBar } from "../ui/ScrollableBar";
 
@@ -51,6 +62,13 @@ function entryToVideoSummary(entry: CachedVideoEntry): VideoSummary {
     percentWatched: 0,
     updatedAt: entry.completedAt ?? entry.createdAt,
   };
+}
+
+function statusChipColor(status: CachedVideoEntry["status"]): "success" | "info" | "error" | "default" {
+  if (status === "ready") return "success";
+  if (status === "downloading") return "info";
+  if (status === "failed") return "error";
+  return "default";
 }
 
 export function DownloadsView({
@@ -106,259 +124,340 @@ export function DownloadsView({
   }, [items, filter, query]);
 
   return (
-    <div className="content-container">
-      <div className="feed-toolbar">
-        <div className="feed-toolbar-left">
-          <h1>
-            <HardDrive size={20} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
+    <Stack spacing={2.5} sx={{ maxWidth: 1200, mx: "auto", width: "100%" }}>
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1.5 }}
+      >
+        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <StorageOutlinedIcon color="primary" />
+          <Typography variant="h5" component="h1" sx={{ fontWeight: 700 }}>
             Smart Downloads
-          </h1>
-          <span className="pill-muted mono">
-            {smartCacheStatus?.readyCount ?? 0} ready · {formatBytes(usedBytes)} /{" "}
-            {formatBytes(maxBytes)}
-          </span>
-        </div>
+          </Typography>
+          <Chip
+            size="small"
+            variant="outlined"
+            label={`${smartCacheStatus?.readyCount ?? 0} ready · ${formatBytes(usedBytes)} / ${formatBytes(maxBytes)}`}
+            sx={{ fontFamily: FONT_MONO, fontSize: 11.5 }}
+          />
+        </Stack>
 
-        <div className="smart-cache-summary-actions">
-          <button type="button" className="ghost-toolbar-btn" onClick={onOpenSettings}>
-            <Settings size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <Button
+            size="small"
+            color="inherit"
+            startIcon={<SettingsOutlinedIcon fontSize="small" />}
+            onClick={onOpenSettings}
+          >
             Configure 9router
-          </button>
-          <button type="button" className="ghost-toolbar-btn" onClick={onRefresh}>
-            <RefreshCw size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
+          </Button>
+          <Button
+            size="small"
+            color="inherit"
+            startIcon={<RefreshIcon fontSize="small" />}
+            onClick={onRefresh}
+          >
             Refresh
-          </button>
-          <button
-            type="button"
-            className="primary-btn compact-btn"
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            color="primary"
             disabled={runningSmartDownload}
+            startIcon={
+              runningSmartDownload ? (
+                <CircularProgress size={14} color="inherit" />
+              ) : (
+                <AutoAwesomeOutlinedIcon fontSize="small" />
+              )
+            }
             onClick={onRunSmartDownload}
           >
-            <Sparkles size={14} className={runningSmartDownload ? "spin" : ""} />
-            <span>{runningSmartDownload ? "Selecting…" : "Run AI Smart Download"}</span>
-          </button>
+            {runningSmartDownload ? "Selecting…" : "Run AI Smart Download"}
+          </Button>
           {items.length > 0 && (
-            <button
-              type="button"
-              className="ghost-toolbar-btn settings-danger-btn"
+            <Button
+              size="small"
+              color="error"
+              startIcon={<DeleteOutlinedIcon fontSize="small" />}
               onClick={onClearCachedVideos}
             >
-              <Trash2 size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
               Clear All
-            </button>
+            </Button>
           )}
-        </div>
-      </div>
+        </Stack>
+      </Stack>
 
-      <div className="smart-cache-panel">
-        <div className="smart-cache-summary-card">
-          <div className="smart-cache-summary-top">
-            <p className="muted-text" style={{ margin: 0 }}>
-              {smartCacheStatus?.config.enabled
-                ? `AI 9router auto-caching enabled (${smartCacheStatus.config.routerModel} · max ${smartCacheStatus.config.maxCachedVideos} videos · ${smartCacheStatus.config.maxQuality})`
-                : "AI 9router auto-caching is off — manual downloads still work anytime."}
-              {smartCacheStatus?.ffmpegAvailable
-                ? " · ffmpeg ready (720p/1080p muxing)"
-                : " · progressive MP4 mode (install ffmpeg for 720p/1080p)"}
-              {smartCacheStatus?.ytDlpAvailable
-                ? " · yt-dlp fallback ready"
-                : ""}
-            </p>
-            <span className="muted-text mono">{usagePct}% used</span>
-          </div>
+      <Paper variant="outlined" sx={{ p: 2, bgcolor: "background.card", display: "flex", flexDirection: "column", gap: 1.25 }}>
+        <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
+          <Typography variant="body2" color="text.secondary">
+            {smartCacheStatus?.config.enabled
+              ? `AI 9router auto-caching enabled (${smartCacheStatus.config.routerModel} · max ${smartCacheStatus.config.maxCachedVideos} videos · ${smartCacheStatus.config.maxQuality})`
+              : "AI 9router auto-caching is off — manual downloads still work anytime."}
+            {smartCacheStatus?.ffmpegAvailable
+              ? " · ffmpeg ready (720p/1080p muxing)"
+              : " · progressive MP4 mode (install ffmpeg for 720p/1080p)"}
+            {smartCacheStatus?.ytDlpAvailable ? " · yt-dlp fallback ready" : ""}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" sx={{ fontFamily: FONT_MONO }}>
+            {usagePct}% used
+          </Typography>
+        </Stack>
 
-          <div className="smart-cache-storage-track">
-            <div className="smart-cache-storage-fill" style={{ width: `${usagePct}%` }} />
-          </div>
+        <LinearProgress
+          variant="determinate"
+          value={usagePct}
+          sx={{ height: 6, borderRadius: 99 }}
+        />
 
-          {smartDownloadMessage && (
-            <div className="smart-cache-status-msg">{smartDownloadMessage}</div>
-          )}
-        </div>
+        {smartDownloadMessage && <Alert severity="info" sx={{ py: 0.25 }}>{smartDownloadMessage}</Alert>}
+      </Paper>
 
-        <div className="channel-tabs-row">
-          <ScrollableBar ariaLabel="Download filters">
-            {(
-              [
-                ["all", `All (${counts.all})`],
-                ["ready", `Ready (${counts.ready})`],
-                ["ai", `AI 9router (${counts.ai})`],
-                ["downloading", `Downloading (${counts.downloading})`],
-                ["failed", `Failed (${counts.failed})`],
-              ] as Array<[DownloadFilter, string]>
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={`chip-button ${filter === id ? "chip-active" : ""}`}
-                onClick={() => setFilter(id)}
+      <Stack
+        direction={{ xs: "column", sm: "row" }}
+        spacing={1.5}
+        sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between" }}
+      >
+        <ScrollableBar ariaLabel="Download filters">
+          {(
+            [
+              ["all", `All (${counts.all})`],
+              ["ready", `Ready (${counts.ready})`],
+              ["ai", `AI 9router (${counts.ai})`],
+              ["downloading", `Downloading (${counts.downloading})`],
+              ["failed", `Failed (${counts.failed})`],
+            ] as Array<[DownloadFilter, string]>
+          ).map(([id, label]) => (
+            <Chip
+              key={id}
+              label={label}
+              size="small"
+              color={filter === id ? "primary" : "default"}
+              variant={filter === id ? "filled" : "outlined"}
+              onClick={() => setFilter(id)}
+              sx={{ flexShrink: 0 }}
+            />
+          ))}
+        </ScrollableBar>
+
+        <TextField
+          size="small"
+          placeholder="Filter downloads..."
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          sx={{ width: { xs: "100%", sm: 220 }, "& .MuiInputBase-root": { height: 34, fontSize: 13 } }}
+        />
+      </Stack>
+
+      {filteredItems.length === 0 ? (
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography variant="h6" sx={{ fontWeight: 600, mb: 0.75 }}>
+            {items.length === 0
+              ? "No cached videos yet"
+              : "No downloads match the current filter"}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {items.length === 0 ? (
+              <>
+                Click <strong>Configure 9router</strong> to connect your AI endpoint and run{" "}
+                <strong>Run AI Smart Download</strong>, or click{" "}
+                <strong>Download to Local Cache</strong> in any video card&apos;s menu.
+              </>
+            ) : (
+              "Try switching tabs or clearing your filter text."
+            )}
+          </Typography>
+        </Paper>
+      ) : (
+        <Stack spacing={1.25}>
+          {filteredItems.map((item) => {
+            const isReady = item.status === "ready";
+            const isDownloading = item.status === "downloading" || item.status === "queued";
+            const isFailed = item.status === "failed";
+            const videoObj = entryToVideoSummary(item);
+
+            return (
+              <Paper
+                key={item.videoId}
+                variant="outlined"
+                sx={{
+                  p: 1.25,
+                  bgcolor: "background.card",
+                  display: "flex",
+                  flexDirection: { xs: "column", sm: "row" },
+                  gap: 1.5,
+                  alignItems: { xs: "stretch", sm: "center" },
+                }}
               >
-                {label}
-              </button>
-            ))}
-          </ScrollableBar>
+                <Box
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onSelectVideo(videoObj)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") onSelectVideo(videoObj);
+                  }}
+                  sx={{
+                    position: "relative",
+                    width: { xs: "100%", sm: 176 },
+                    aspectRatio: "16 / 9",
+                    borderRadius: 2,
+                    overflow: "hidden",
+                    bgcolor: "action.hover",
+                    flexShrink: 0,
+                    cursor: "pointer",
+                  }}
+                >
+                  {item.thumbnailUrl && (
+                    <Box
+                      component="img"
+                      src={item.thumbnailUrl}
+                      alt={item.title}
+                      loading="lazy"
+                      sx={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                    />
+                  )}
+                  {item.durationText && (
+                    <Box
+                      component="span"
+                      sx={{
+                        position: "absolute",
+                        bottom: 5,
+                        right: 5,
+                        px: 0.65,
+                        py: 0.15,
+                        borderRadius: 1,
+                        bgcolor: "rgba(0,0,0,0.82)",
+                        color: "#fff",
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {item.durationText}
+                    </Box>
+                  )}
+                </Box>
 
-          <input
-            className="filter-input"
-            placeholder="Filter downloads..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-
-        {filteredItems.length === 0 ? (
-          <div className="empty-state-card">
-            <h2>
-              {items.length === 0
-                ? "No cached videos yet"
-                : "No downloads match the current filter"}
-            </h2>
-            <p className="muted-text">
-              {items.length === 0 ? (
-                <>
-                  Click <strong>Configure 9router</strong> to connect your AI endpoint and run{" "}
-                  <strong>Run AI Smart Download</strong>, or click{" "}
-                  <strong>Download to Local Cache</strong> in any video card&apos;s menu.
-                </>
-              ) : (
-                "Try switching tabs or clearing your filter text."
-              )}
-            </p>
-          </div>
-        ) : (
-          <div className="cached-video-list">
-            {filteredItems.map((item) => {
-              const isReady = item.status === "ready";
-              const isDownloading = item.status === "downloading" || item.status === "queued";
-              const isFailed = item.status === "failed";
-              const videoObj = entryToVideoSummary(item);
-
-              return (
-                <article key={item.videoId} className="cached-video-row">
-                  <div
-                    className="cached-video-thumb-wrap"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onSelectVideo(videoObj)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        onSelectVideo(videoObj);
-                      }
-                    }}
-                  >
-                    {item.thumbnailUrl ? (
-                      <img
-                        src={item.thumbnailUrl}
-                        alt={item.title}
-                        className="cached-video-thumb"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div className="cached-video-thumb video-thumb-placeholder" />
-                    )}
-                    {item.durationText && (
-                      <span className="video-duration">{item.durationText}</span>
-                    )}
-                  </div>
-
-                  <div className="cached-video-info">
-                    <div className="cached-video-title-row">
-                      <h3>{item.title}</h3>
-                      <span className={`cached-status-pill cached-status-${item.status}`}>
-                        {isReady
+                <Stack spacing={0.6} sx={{ flex: 1, minWidth: 0 }}>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start", justifyContent: "space-between" }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                      {item.title}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      color={statusChipColor(item.status)}
+                      variant="outlined"
+                      label={
+                        isReady
                           ? "Ready"
                           : item.status === "downloading"
                             ? `Downloading ${item.progressPercent}%`
                             : isFailed
                               ? "Failed"
-                              : "Queued"}
-                      </span>
-                    </div>
+                              : "Queued"
+                      }
+                      sx={{ height: 20, fontSize: 11, flexShrink: 0 }}
+                    />
+                  </Stack>
 
-                    <div className="cached-video-meta">
-                      {item.channelTitle &&
-                        (item.channelId ? (
-                          <button
-                            type="button"
-                            className="video-channel-btn"
-                            onClick={() => onOpenChannel(item.channelId!)}
-                          >
-                            {item.channelTitle}
-                          </button>
-                        ) : (
-                          <span>{item.channelTitle}</span>
-                        ))}
-                      {item.publishedText && (
-                        <span className="video-uploaded-time">
-                          <Clock size={11} />
-                          {item.publishedText}
-                        </span>
-                      )}
-                      {item.qualityLabel && (
-                        <span className="updater-meta-badge">{item.qualityLabel}</span>
-                      )}
-                      {item.fileSizeBytes > 0 && (
-                        <span className="mono">{formatBytes(item.fileSizeBytes)}</span>
-                      )}
-                    </div>
-
-                    {item.aiSelected && item.aiReason && (
-                      <div className="cached-ai-reason">
-                        <Sparkles size={12} />
-                        <span>9router: {item.aiReason}</span>
-                      </div>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap", color: "text.secondary" }}>
+                    {item.channelTitle &&
+                      (item.channelId ? (
+                        <Typography
+                          component="button"
+                          type="button"
+                          variant="caption"
+                          color="text.secondary"
+                          onClick={() => onOpenChannel(item.channelId!)}
+                          sx={{
+                            border: 0,
+                            bgcolor: "transparent",
+                            p: 0,
+                            font: "inherit",
+                            cursor: "pointer",
+                            "&:hover": { color: "text.primary" },
+                          }}
+                        >
+                          {item.channelTitle}
+                        </Typography>
+                      ) : (
+                        <Typography variant="caption" color="text.secondary">
+                          {item.channelTitle}
+                        </Typography>
+                      ))}
+                    {item.publishedText && (
+                      <Stack direction="row" spacing={0.35} sx={{ alignItems: "center" }}>
+                        <AccessTimeOutlinedIcon sx={{ fontSize: 12 }} />
+                        <Typography variant="caption">{item.publishedText}</Typography>
+                      </Stack>
                     )}
-
-                    {isDownloading && (
-                      <div className="smart-cache-storage-track cached-item-progress">
-                        <div
-                          className="smart-cache-storage-fill"
-                          style={{ width: `${Math.max(4, item.progressPercent)}%` }}
-                        />
-                      </div>
+                    {item.qualityLabel && (
+                      <Chip size="small" label={item.qualityLabel} sx={{ height: 18, fontSize: 10.5 }} />
                     )}
-
-                    {isFailed && item.errorMessage && (
-                      <div className="update-error-text">{item.errorMessage}</div>
+                    {item.fileSizeBytes > 0 && (
+                      <Typography variant="caption" sx={{ fontFamily: FONT_MONO }}>
+                        {formatBytes(item.fileSizeBytes)}
+                      </Typography>
                     )}
-                  </div>
+                  </Stack>
 
-                  <div className="cached-video-actions">
-                    <button
-                      type="button"
-                      className={isReady ? "primary-btn compact-btn" : "ghost-toolbar-btn"}
-                      onClick={() => onSelectVideo(videoObj)}
-                    >
-                      <Play size={13} />
-                      <span>{isReady ? "Play Offline" : "Watch Online"}</span>
-                    </button>
-                    {isFailed && (
-                      <button
-                        type="button"
-                        className="icon-button"
-                        title="Retry download"
+                  {item.aiSelected && item.aiReason && (
+                    <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", color: "info.main" }}>
+                      <AutoAwesomeOutlinedIcon sx={{ fontSize: 13 }} />
+                      <Typography variant="caption">9router: {item.aiReason}</Typography>
+                    </Stack>
+                  )}
+
+                  {isDownloading && (
+                    <LinearProgress
+                      variant="determinate"
+                      value={Math.max(4, item.progressPercent)}
+                      sx={{ height: 5, borderRadius: 99, mt: 0.5 }}
+                    />
+                  )}
+
+                  {isFailed && item.errorMessage && (
+                    <Typography variant="caption" color="error.main">
+                      {item.errorMessage}
+                    </Typography>
+                  )}
+                </Stack>
+
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", flexShrink: 0 }}>
+                  <Button
+                    size="small"
+                    variant={isReady ? "contained" : "outlined"}
+                    color={isReady ? "primary" : "inherit"}
+                    startIcon={<PlayArrowIcon fontSize="small" />}
+                    onClick={() => onSelectVideo(videoObj)}
+                  >
+                    {isReady ? "Play Offline" : "Watch Online"}
+                  </Button>
+                  {isFailed && (
+                    <Tooltip title="Retry download">
+                      <IconButton
+                        size="small"
                         aria-label={`Retry ${item.title}`}
                         onClick={() => onRetryVideo(videoObj)}
                       >
-                        <RotateCw size={15} />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-button"
-                      title="Delete cached video"
+                        <ReplayIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                  <Tooltip title="Delete cached video">
+                    <IconButton
+                      size="small"
                       aria-label={`Delete ${item.title}`}
                       onClick={() => onDeleteCachedVideo(item.videoId)}
                     >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
+                      <DeleteOutlinedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                </Stack>
+              </Paper>
+            );
+          })}
+        </Stack>
+      )}
+    </Stack>
   );
 }

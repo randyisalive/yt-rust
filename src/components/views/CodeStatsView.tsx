@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { PieChart, RefreshCw } from "lucide-react";
+import PieChartIcon from "@mui/icons-material/PieChart";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
+import LinearProgress from "@mui/material/LinearProgress";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import { useTheme } from "@mui/material/styles";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
+import Typography from "@mui/material/Typography";
 import { getCodeStats } from "../../lib/ipc";
+import { FONT_MONO } from "../../theme";
 import type { CodeStats, LanguageStat } from "../../types/app";
 
 type MetricMode = "lines" | "bytes" | "files";
@@ -28,6 +41,7 @@ function describeArcSlice(
 }
 
 export function CodeStatsView() {
+  const muiTheme = useTheme();
   const [stats, setStats] = useState<CodeStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [metric, setMetric] = useState<MetricMode>("lines");
@@ -83,158 +97,225 @@ export function CodeStatsView() {
   };
 
   return (
-    <div className="content-container">
-      <div className="feed-toolbar">
-        <div className="feed-toolbar-left">
-          <h1>
-            <PieChart size={20} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
+    <Stack spacing={2.5} sx={{ maxWidth: 1120, mx: "auto", width: "100%" }}>
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1.5 }}
+      >
+        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <PieChartIcon color="primary" />
+          <Typography variant="h5" component="h1" sx={{ fontWeight: 700 }}>
             Code Stats
-          </h1>
+          </Typography>
           {stats && (
-            <span className="pill-muted">
-              {stats.totalFiles} files · {stats.totalLines.toLocaleString()} lines ·{" "}
-              {formatBytes(stats.totalBytes)}
-            </span>
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`${stats.totalFiles} files · ${stats.totalLines.toLocaleString()} lines · ${formatBytes(stats.totalBytes)}`}
+            />
           )}
-        </div>
+        </Stack>
 
-        <div className="feed-toolbar-right">
-          <div className="mode-segmented" role="group" aria-label="Chart metric">
-            {(
-              [
-                ["lines", "Lines"],
-                ["bytes", "Size"],
-                ["files", "Files"],
-              ] as Array<[MetricMode, string]>
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={`mode-seg-btn ${metric === id ? "mode-seg-btn-active" : ""}`}
-                onClick={() => setMetric(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+          <ToggleButtonGroup
+            exclusive
+            size="small"
+            value={metric}
+            onChange={(_, next) => {
+              if (next) setMetric(next as MetricMode);
+            }}
+            aria-label="Chart metric"
+          >
+            <ToggleButton value="lines" sx={{ textTransform: "none", py: 0.4, px: 1.5 }}>
+              Lines
+            </ToggleButton>
+            <ToggleButton value="bytes" sx={{ textTransform: "none", py: 0.4, px: 1.5 }}>
+              Size
+            </ToggleButton>
+            <ToggleButton value="files" sx={{ textTransform: "none", py: 0.4, px: 1.5 }}>
+              Files
+            </ToggleButton>
+          </ToggleButtonGroup>
 
-          <button className="primary-btn compact-btn" onClick={() => void load()} disabled={loading}>
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-            <span>{loading ? "Scanning..." : "Refresh"}</span>
-          </button>
-        </div>
-      </div>
+          <Button
+            size="small"
+            variant="contained"
+            color="primary"
+            onClick={() => void load()}
+            disabled={loading}
+            startIcon={
+              loading ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon fontSize="small" />
+            }
+          >
+            {loading ? "Scanning..." : "Refresh"}
+          </Button>
+        </Stack>
+      </Stack>
 
       {rows.length === 0 ? (
-        <div className="empty-state-card">
-          <h2>{loading ? "Scanning workspace source files..." : "No source files found"}</h2>
-          <p className="muted-text">{stats?.scannedRoot}</p>
-        </div>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography variant="h6" sx={{ fontWeight: 600 }}>
+            {loading ? "Scanning workspace source files..." : "No source files found"}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {stats?.scannedRoot}
+          </Typography>
+        </Paper>
       ) : (
-        <div className="code-stats-layout">
-          <section className="code-pie-card">
-            <div className="code-pie-wrap">
-              <svg viewBox="0 0 260 260" className="code-pie-svg" role="img" aria-label="Code percentage pie chart">
-                {rows.map((slice) => {
-                  const isActive = hovered === slice.name;
-                  const path = describeArcSlice(130, 130, isActive ? 116 : 108, slice.startAngle, slice.endAngle);
-                  return (
-                    <path
-                      key={slice.name}
-                      d={path}
-                      fill={slice.color}
-                      stroke="#161616"
-                      strokeWidth="2"
-                      className="code-pie-slice"
-                      onMouseEnter={() => setHovered(slice.name)}
-                      onMouseLeave={() => setHovered(null)}
-                    >
-                      <title>{`${slice.name}: ${slice.metricPercent}% (${formatMetric(slice.metricValue)})`}</title>
-                    </path>
-                  );
-                })}
-                {/* Inner circle for crisp donut center readout */}
-                <circle cx="130" cy="130" r="56" fill="#1b1b1b" />
-                {activeItem && (
-                  <>
-                    <text
-                      x="130"
-                      y="124"
-                      textAnchor="middle"
-                      fill="#f1f1f1"
-                      fontSize="24"
-                      fontWeight="700"
-                    >
-                      {activeItem.metricPercent}%
-                    </text>
-                    <text
-                      x="130"
-                      y="144"
-                      textAnchor="middle"
-                      fill="#a1a1a1"
-                      fontSize="12"
-                      fontWeight="600"
-                    >
-                      {activeItem.name}
-                    </text>
-                  </>
-                )}
-              </svg>
-            </div>
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: { xs: "1fr", md: "340px 1fr" },
+            gap: 2,
+          }}
+        >
+          <Paper
+            variant="outlined"
+            sx={{
+              p: 3,
+              bgcolor: "background.card",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 2,
+            }}
+          >
+            <Box
+              component="svg"
+              viewBox="0 0 260 260"
+              role="img"
+              aria-label="Code percentage pie chart"
+              sx={{ width: 240, height: 240, display: "block" }}
+            >
+              {rows.map((slice) => {
+                const isActive = hovered === slice.name;
+                const path = describeArcSlice(
+                  130,
+                  130,
+                  isActive ? 116 : 108,
+                  slice.startAngle,
+                  slice.endAngle,
+                );
+                return (
+                  <path
+                    key={slice.name}
+                    d={path}
+                    fill={slice.color}
+                    stroke={muiTheme.palette.background.paper}
+                    strokeWidth="2"
+                    style={{ cursor: "pointer", transition: "opacity 140ms ease" }}
+                    onMouseEnter={() => setHovered(slice.name)}
+                    onMouseLeave={() => setHovered(null)}
+                  >
+                    <title>{`${slice.name}: ${slice.metricPercent}% (${formatMetric(slice.metricValue)})`}</title>
+                  </path>
+                );
+              })}
+              <circle cx="130" cy="130" r="56" fill={muiTheme.palette.background.default} />
+              {activeItem && (
+                <>
+                  <text
+                    x="130"
+                    y="124"
+                    textAnchor="middle"
+                    fill={muiTheme.palette.text.primary}
+                    fontSize="24"
+                    fontWeight="700"
+                  >
+                    {activeItem.metricPercent}%
+                  </text>
+                  <text
+                    x="130"
+                    y="144"
+                    textAnchor="middle"
+                    fill={muiTheme.palette.text.secondary}
+                    fontSize="12"
+                    fontWeight="600"
+                  >
+                    {activeItem.name}
+                  </text>
+                </>
+              )}
+            </Box>
 
             {activeItem && (
-              <div className="code-pie-caption">
-                <span
-                  className="code-lang-dot"
-                  style={{ backgroundColor: activeItem.color }}
+              <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                <Box
+                  sx={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: "50%",
+                    bgcolor: activeItem.color,
+                  }}
                 />
-                <strong>{activeItem.name}</strong>
-                <span className="muted-text">{formatMetric(activeItem.metricValue)}</span>
-              </div>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {activeItem.name}
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {formatMetric(activeItem.metricValue)}
+                </Typography>
+              </Stack>
             )}
-          </section>
+          </Paper>
 
-          <section className="code-legend-card">
-            <h2>Language Breakdown</h2>
-            <div className="code-legend-list">
+          <Paper variant="outlined" sx={{ p: 2.5, bgcolor: "background.card" }}>
+            <Typography variant="h6" component="h2" sx={{ fontWeight: 700, mb: 2 }}>
+              Language Breakdown
+            </Typography>
+            <Stack spacing={1.25}>
               {rows.map((lang) => (
-                <div
+                <Box
                   key={lang.name}
-                  className={`code-legend-row ${hovered === lang.name ? "code-legend-row-active" : ""}`}
                   onMouseEnter={() => setHovered(lang.name)}
                   onMouseLeave={() => setHovered(null)}
+                  sx={{
+                    p: 1,
+                    borderRadius: 2,
+                    bgcolor: hovered === lang.name ? "action.hover" : "transparent",
+                    transition: "background-color 120ms ease",
+                  }}
                 >
-                  <div className="code-legend-top">
-                    <div className="code-legend-name">
-                      <span
-                        className="code-lang-dot"
-                        style={{ backgroundColor: lang.color }}
-                      />
-                      <span>{lang.name}</span>
-                    </div>
-                    <div className="code-legend-meta mono">
-                      <strong>{lang.metricPercent}%</strong>
-                      <span className="muted-text">{formatMetric(lang.metricValue)}</span>
-                    </div>
-                  </div>
-                  <div className="code-bar-track">
-                    <div
-                      className="code-bar-fill"
-                      style={{
-                        width: `${Math.min(100, lang.metricPercent)}%`,
-                        backgroundColor: lang.color,
-                      }}
-                    />
-                  </div>
-                </div>
+                  <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", mb: 0.75 }}>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                      <Box sx={{ width: 10, height: 10, borderRadius: "50%", bgcolor: lang.color }} />
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                        {lang.name}
+                      </Typography>
+                    </Stack>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "center", fontFamily: FONT_MONO }}>
+                      <Typography variant="body2" sx={{ fontWeight: 700, fontFamily: FONT_MONO }}>
+                        {lang.metricPercent}%
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontFamily: FONT_MONO }}>
+                        {formatMetric(lang.metricValue)}
+                      </Typography>
+                    </Stack>
+                  </Stack>
+                  <LinearProgress
+                    variant="determinate"
+                    value={Math.min(100, lang.metricPercent)}
+                    sx={{
+                      height: 6,
+                      borderRadius: 99,
+                      bgcolor: "action.hover",
+                      "& .MuiLinearProgress-bar": {
+                        borderRadius: 99,
+                        bgcolor: lang.color,
+                      },
+                    }}
+                  />
+                </Box>
               ))}
-            </div>
+            </Stack>
             {stats && (
-              <p className="code-stats-root mono">Scanned: {stats.scannedRoot}</p>
+              <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 2, fontFamily: FONT_MONO }}>
+                Scanned: {stats.scannedRoot}
+              </Typography>
             )}
-          </section>
-        </div>
+          </Paper>
+        </Box>
       )}
-    </div>
+    </Stack>
   );
 }

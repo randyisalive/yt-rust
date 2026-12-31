@@ -1,5 +1,9 @@
 import { useEffect, useRef } from "react";
-import { Loader2 } from "lucide-react";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import CircularProgress from "@mui/material/CircularProgress";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 
 interface InfiniteScrollSentinelProps {
   hasMore: boolean;
@@ -36,17 +40,27 @@ export function InfiniteScrollSentinel({
   if (!hasMore && !loading) return null;
 
   return (
-    <div ref={sentinelRef} className="infinite-sentinel">
+    <Box
+      ref={sentinelRef}
+      sx={{
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+        py: 3,
+      }}
+    >
       {loading ? (
-        <div className="infinite-loading">
-          <Loader2 size={16} className="spin" />
-          <span>Loading more...</span>
-        </div>
+        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", color: "text.secondary" }}>
+          <CircularProgress size={16} color="primary" />
+          <Typography variant="body2" color="text.secondary">
+            Loading more...
+          </Typography>
+        </Stack>
       ) : (
-        <button type="button" className="chip-button load-more-btn" onClick={onLoadMore}>
+        <Button variant="outlined" size="small" onClick={onLoadMore} sx={{ borderRadius: 99 }}>
           {label}
-        </button>
+        </Button>
       )}
-    </div>
+    </Box>
   );
 }

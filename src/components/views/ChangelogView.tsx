@@ -1,6 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
-import { FileText, Search, Tag, X } from "lucide-react";
+import CloseIcon from "@mui/icons-material/Close";
+import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
+import LocalOfferOutlinedIcon from "@mui/icons-material/LocalOfferOutlined";
+import SearchIcon from "@mui/icons-material/Search";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import IconButton from "@mui/material/IconButton";
+import InputAdornment from "@mui/material/InputAdornment";
+import MenuItem from "@mui/material/MenuItem";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import TextField from "@mui/material/TextField";
+import Typography from "@mui/material/Typography";
 import { getChangelog } from "../../lib/ipc";
+import { FONT_MONO } from "../../theme";
 import type { AppInfo } from "../../types/app";
 import { ScrollableBar } from "../ui/ScrollableBar";
 
@@ -52,9 +66,13 @@ function highlightText(text: string, query: string, keyPrefix: string) {
   const lowerQ = q.toLowerCase();
   return parts.map((part, idx) =>
     part.toLowerCase() === lowerQ ? (
-      <mark key={`${keyPrefix}-${idx}`} className="cl-highlight">
+      <Box
+        component="mark"
+        key={`${keyPrefix}-${idx}`}
+        sx={{ bgcolor: "warning.main", color: "#111", px: 0.25, borderRadius: 0.5 }}
+      >
         {part}
-      </mark>
+      </Box>
     ) : (
       part
     ),
@@ -70,7 +88,6 @@ function parseChangelog(markdown: string): ChangelogRelease[] {
     const line = rawLine.trim();
 
     if (line.startsWith("## [")) {
-      // e.g. ## [1.0.3] - 2026-12-24 — Title or ## [Unreleased]
       const match = line.match(/^## \[([^\]]+)\](?:\s*-\s*([^\s—]+))?(?:\s*[—-]\s*(.+))?$/);
       if (!match) continue;
       const [, version, date = "", title = ""] = match;
@@ -121,21 +138,32 @@ function renderInlineMarkdown(text: string, query: string) {
     }
     if (token.startsWith("`") && token.endsWith("`")) {
       return (
-        <code key={idx} className="cl-inline-code">
+        <Box
+          component="code"
+          key={idx}
+          sx={{
+            fontFamily: FONT_MONO,
+            fontSize: "0.88em",
+            px: 0.6,
+            py: 0.1,
+            borderRadius: 1,
+            bgcolor: "action.hover",
+          }}
+        >
           {highlightText(token.slice(1, -1), query, `c-${idx}`)}
-        </code>
+        </Box>
       );
     }
     return <span key={idx}>{highlightText(token, query, `t-${idx}`)}</span>;
   });
 }
 
-function sectionBadgeClass(heading: string): string {
+function sectionBadgeColor(heading: string): "success" | "info" | "error" | "warning" {
   const lower = heading.toLowerCase();
-  if (lower.includes("fix")) return "cl-sec-badge cl-sec-fixed";
-  if (lower.includes("add")) return "cl-sec-badge cl-sec-added";
-  if (lower.includes("remove") || lower.includes("deprecat")) return "cl-sec-badge cl-sec-removed";
-  return "cl-sec-badge";
+  if (lower.includes("fix")) return "info";
+  if (lower.includes("add")) return "success";
+  if (lower.includes("remove") || lower.includes("deprecat")) return "error";
+  return "warning";
 }
 
 export function ChangelogView({ appInfo }: ChangelogViewProps) {
@@ -240,152 +268,204 @@ export function ChangelogView({ appInfo }: ChangelogViewProps) {
   const currentVersion = appInfo?.version ?? "";
 
   return (
-    <div className="content-container">
-      <div className="feed-toolbar">
-        <div className="feed-toolbar-left">
-          <h1>
-            <FileText size={20} style={{ verticalAlign: "text-bottom", marginRight: 8 }} />
+    <Stack spacing={2.5} sx={{ maxWidth: 1080, mx: "auto", width: "100%" }}>
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1.5 }}
+      >
+        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <DescriptionOutlinedIcon color="primary" />
+          <Typography variant="h5" component="h1" sx={{ fontWeight: 700 }}>
             Changelog
-          </h1>
-          <span className="pill-muted">
-            {releasedCount} releases{hasUnreleased ? " + Unreleased" : ""}
-          </span>
-          {currentVersion && (
-            <span className="pill-accent mono">Running v{currentVersion}</span>
-          )}
-        </div>
-
-        <div className="cl-search-wrap">
-          <Search size={14} className="search-icon" />
-          <input
-            className="cl-search-input"
-            placeholder="Search versions, features, fixes..."
-            value={query}
-            aria-label="Search changelog"
-            onChange={(e) => setQuery(e.target.value)}
+          </Typography>
+          <Chip
+            size="small"
+            variant="outlined"
+            label={`${releasedCount} releases${hasUnreleased ? " + Unreleased" : ""}`}
           />
-          {query && (
-            <button
-              type="button"
-              className="cl-clear-search-btn"
-              aria-label="Clear search"
-              onClick={() => setQuery("")}
-            >
-              <X size={13} />
-            </button>
+          {currentVersion && (
+            <Chip
+              size="small"
+              color="primary"
+              label={`Running v${currentVersion}`}
+              sx={{ fontFamily: FONT_MONO }}
+            />
           )}
-        </div>
-      </div>
+        </Stack>
 
-      <div className="cl-controls-bar">
+        <TextField
+          size="small"
+          placeholder="Search versions, features, fixes..."
+          value={query}
+          aria-label="Search changelog"
+          onChange={(e) => setQuery(e.target.value)}
+          sx={{ width: { xs: "100%", sm: 260 }, "& .MuiInputBase-root": { height: 36, fontSize: 13 } }}
+          slotProps={{
+            input: {
+              startAdornment: (
+                <InputAdornment position="start">
+                  <SearchIcon sx={{ fontSize: 16 }} />
+                </InputAdornment>
+              ),
+              endAdornment: query ? (
+                <InputAdornment position="end">
+                  <IconButton size="small" aria-label="Clear search" onClick={() => setQuery("")}>
+                    <CloseIcon sx={{ fontSize: 14 }} />
+                  </IconButton>
+                </InputAdornment>
+              ) : undefined,
+            },
+          }}
+        />
+      </Stack>
+
+      <Stack
+        direction={{ xs: "column", sm: "row" }}
+        spacing={1.5}
+        sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between" }}
+      >
         <ScrollableBar ariaLabel="Filter changelog by category">
           {CATEGORY_OPTIONS.map((opt) => (
-            <button
+            <Chip
               key={opt.id}
-              type="button"
-              className={`chip-button ${category === opt.id ? "chip-active" : ""}`}
+              label={`${opt.label} (${categoryCounts[opt.id]})`}
+              size="small"
+              color={category === opt.id ? "primary" : "default"}
+              variant={category === opt.id ? "filled" : "outlined"}
               onClick={() => setCategory(opt.id)}
-            >
-              <span>{opt.label}</span>
-              <span className="settings-tab-badge">{categoryCounts[opt.id]}</span>
-            </button>
+              sx={{ flexShrink: 0 }}
+            />
           ))}
         </ScrollableBar>
 
-        <select
-          className="settings-select cl-version-select"
+        <TextField
+          select
+          size="small"
           value={selectedVersion}
-          aria-label="Filter changelog by version"
           onChange={(e) => setSelectedVersion(e.target.value)}
+          aria-label="Filter changelog by version"
+          sx={{ minWidth: 190, "& .MuiInputBase-root": { height: 34, fontSize: 13 } }}
         >
-          <option value="all">All versions ({releases.length})</option>
+          <MenuItem value="all">All versions ({releases.length})</MenuItem>
           {releases.map((r) => (
-            <option key={r.version} value={r.version}>
+            <MenuItem key={r.version} value={r.version}>
               {r.isUnreleased ? "Unreleased" : `v${r.version}`}
               {r.date ? ` (${r.date})` : ""}
-            </option>
+            </MenuItem>
           ))}
-        </select>
-      </div>
+        </TextField>
+      </Stack>
 
       {hasActiveFilters && (
-        <div className="cl-filter-summary">
-          <span className="muted-text">
+        <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between" }}>
+          <Typography variant="caption" color="text.secondary">
             Showing {filteredReleases.length} release{filteredReleases.length === 1 ? "" : "s"} ·{" "}
             {matchingItemCount} matching change{matchingItemCount === 1 ? "" : "s"}
-          </span>
-          <button type="button" className="ghost-toolbar-btn" onClick={clearFilters}>
+          </Typography>
+          <Button size="small" color="inherit" onClick={clearFilters}>
             Clear filters
-          </button>
-        </div>
+          </Button>
+        </Stack>
       )}
 
       {filteredReleases.length === 0 ? (
-        <div className="empty-state-card">
-          <h2>No matching releases</h2>
-          <p className="muted-text">Try adjusting your category, version, or search query.</p>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography variant="h6" sx={{ fontWeight: 600, mb: 0.75 }}>
+            No matching releases
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            Try adjusting your category, version, or search query.
+          </Typography>
           {hasActiveFilters && (
-            <button
-              type="button"
-              className="chip-button"
-              style={{ marginTop: 10 }}
-              onClick={clearFilters}
-            >
+            <Button size="small" variant="outlined" sx={{ mt: 2 }} onClick={clearFilters}>
               Clear filters
-            </button>
+            </Button>
           )}
-        </div>
+        </Paper>
       ) : (
-        <div className="cl-timeline">
+        <Stack spacing={2}>
           {filteredReleases.map((release) => {
             const isCurrent = !release.isUnreleased && currentVersion === release.version;
             return (
-              <article
+              <Paper
                 key={release.version}
-                className={`cl-card ${isCurrent ? "cl-card-current" : ""}`}
+                component="article"
+                variant="outlined"
+                sx={{
+                  p: { xs: 2, sm: 2.5 },
+                  bgcolor: "background.card",
+                  borderColor: isCurrent ? "primary.main" : "divider",
+                }}
               >
-                <div className="cl-card-header">
-                  <div className="cl-version-row">
-                    <span className="cl-version-tag mono">
-                      <Tag size={12} />
-                      {release.isUnreleased
-                        ? highlightText("Unreleased", query, `v-${release.version}`)
-                        : highlightText(`v${release.version}`, query, `v-${release.version}`)}
-                    </span>
-                    {release.isUnreleased && <span className="badge badge-in_progress">Upcoming</span>}
-                    {isCurrent && <span className="badge badge-done">Current</span>}
-                    {release.title && (
-                      <h2 className="cl-release-title">
-                        {highlightText(release.title, query, `rt-${release.version}`)}
-                      </h2>
+                <Stack
+                  direction="row"
+                  sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1, mb: 2 }}
+                >
+                  <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+                    <Chip
+                      size="small"
+                      icon={<LocalOfferOutlinedIcon sx={{ fontSize: 13 }} />}
+                      label={
+                        release.isUnreleased
+                          ? highlightText("Unreleased", query, `v-${release.version}`)
+                          : highlightText(`v${release.version}`, query, `v-${release.version}`)
+                      }
+                      sx={{ fontFamily: FONT_MONO, fontWeight: 600 }}
+                    />
+                    {release.isUnreleased && (
+                      <Chip size="small" color="warning" variant="outlined" label="Upcoming" sx={{ height: 22 }} />
                     )}
-                  </div>
+                    {isCurrent && (
+                      <Chip size="small" color="success" variant="outlined" label="Current" sx={{ height: 22 }} />
+                    )}
+                    {release.title && (
+                      <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 700 }}>
+                        {highlightText(release.title, query, `rt-${release.version}`)}
+                      </Typography>
+                    )}
+                  </Stack>
                   {release.date && (
-                    <span className="muted-text mono">
+                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: FONT_MONO }}>
                       {highlightText(release.date, query, `d-${release.version}`)}
-                    </span>
+                    </Typography>
                   )}
-                </div>
+                </Stack>
 
-                <div className="cl-sections">
+                <Stack spacing={1.5}>
                   {release.sections.map((section) => (
-                    <div key={section.heading} className="cl-section">
-                      <span className={sectionBadgeClass(section.heading)}>
-                        {section.heading}
-                      </span>
-                      <ul className="cl-list">
+                    <Box key={section.heading}>
+                      <Chip
+                        size="small"
+                        color={sectionBadgeColor(section.heading)}
+                        variant="outlined"
+                        label={section.heading}
+                        sx={{ height: 22, fontSize: 11, fontWeight: 600, mb: 0.75 }}
+                      />
+                      <Box
+                        component="ul"
+                        sx={{
+                          m: 0,
+                          pl: 2.5,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 0.6,
+                          fontSize: 13.5,
+                          lineHeight: 1.55,
+                          color: "text.primary",
+                        }}
+                      >
                         {section.items.map((item, idx) => (
                           <li key={idx}>{renderInlineMarkdown(item, query)}</li>
                         ))}
-                      </ul>
-                    </div>
+                      </Box>
+                    </Box>
                   ))}
-                </div>
-              </article>
+                </Stack>
+              </Paper>
             );
           })}
-        </div>
+        </Stack>
       )}
-    </div>
+    </Stack>
   );
 }

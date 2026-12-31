@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
-import { Delete, Eye, EyeOff, Lock, Play } from "lucide-react";
+import BackspaceOutlinedIcon from "@mui/icons-material/BackspaceOutlined";
+import LockIcon from "@mui/icons-material/Lock";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import VisibilityIcon from "@mui/icons-material/Visibility";
+import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import IconButton from "@mui/material/IconButton";
+import InputAdornment from "@mui/material/InputAdornment";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import TextField from "@mui/material/TextField";
+import Typography from "@mui/material/Typography";
 import { handleWindowDragDoubleClick, handleWindowDragMouseDown } from "../../lib/windowDrag";
 
 interface LockScreenProps {
@@ -56,123 +68,227 @@ export function LockScreen({ mode, error, unlocking, onUnlock }: LockScreenProps
   const dotCount = Math.max(4, value.length);
 
   return (
-    <div className="lock-screen-overlay" role="dialog" aria-modal="true" aria-label="yt-rust Locked">
-      <div
-        className="lock-screen-dragbar"
+    <Box
+      role="dialog"
+      aria-modal="true"
+      aria-label="yt-rust Locked"
+      sx={{
+        position: "fixed",
+        inset: 0,
+        zIndex: (t) => t.zIndex.modal + 10,
+        bgcolor: "background.default",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        p: 3,
+      }}
+    >
+      <Box
         data-tauri-drag-region
         onMouseDown={handleWindowDragMouseDown}
         onDoubleClick={handleWindowDragDoubleClick}
+        sx={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 36,
+        }}
       />
 
-      <div className="lock-screen-card">
-        <div className="lock-screen-brand">
-          <span className="brand-logo">
-            <Play size={14} fill="currentColor" />
-          </span>
-          <span>yt-rust</span>
-        </div>
+      <Paper
+        variant="outlined"
+        sx={{
+          width: "100%",
+          maxWidth: 380,
+          p: 4,
+          borderRadius: 4,
+          bgcolor: "background.paper",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          textAlign: "center",
+          gap: 1.5,
+        }}
+      >
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
+          <Box
+            sx={{
+              width: 26,
+              height: 20,
+              borderRadius: 1.5,
+              bgcolor: "primary.main",
+              color: "primary.contrastText",
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <PlayArrowIcon sx={{ fontSize: 16 }} />
+          </Box>
+          <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+            yt-rust
+          </Typography>
+        </Stack>
 
-        <div className="lock-screen-icon-ring">
-          <Lock size={22} />
-        </div>
+        <Box
+          sx={{
+            width: 52,
+            height: 52,
+            borderRadius: "50%",
+            bgcolor: "action.hover",
+            display: "grid",
+            placeItems: "center",
+            color: "primary.main",
+            mb: 0.5,
+          }}
+        >
+          <LockIcon />
+        </Box>
 
-        <h1>Locked</h1>
-        <p className="lock-screen-subtitle">
+        <Typography variant="h5" sx={{ fontWeight: 700 }}>
+          Locked
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
           {isPin ? "Enter your PIN to access yt-rust" : "Enter your password to access yt-rust"}
-        </p>
+        </Typography>
 
         {isPin ? (
-          <div className="lock-pin-section">
-            <div className="lock-pin-dots" aria-label={`${value.length} digits entered`}>
+          <Stack spacing={2} sx={{ alignItems: "center", width: "100%" }}>
+            <Stack
+              direction="row"
+              spacing={1.5}
+              aria-label={`${value.length} digits entered`}
+              sx={{ py: 1 }}
+            >
               {Array.from({ length: dotCount }).map((_, idx) => (
-                <span
+                <Box
                   key={idx}
-                  className={`lock-pin-dot ${idx < value.length ? "lock-pin-dot-filled" : ""}`}
+                  sx={{
+                    width: 12,
+                    height: 12,
+                    borderRadius: "50%",
+                    border: 2,
+                    borderColor: idx < value.length ? "primary.main" : "divider",
+                    bgcolor: idx < value.length ? "primary.main" : "transparent",
+                    transition: "all 120ms ease",
+                  }}
                 />
               ))}
-            </div>
+            </Stack>
 
-            {error && <div className="lock-error-text">{error}</div>}
+            {error && (
+              <Typography variant="caption" color="error.main">
+                {error}
+              </Typography>
+            )}
 
-            <div className="lock-keypad">
+            <Box
+              sx={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, 68px)",
+                gap: 1.25,
+                justifyContent: "center",
+              }}
+            >
               {KEYPAD_DIGITS.map((digit) => (
-                <button
+                <Button
                   key={digit}
-                  type="button"
-                  className="lock-key-btn"
+                  variant="outlined"
+                  color="inherit"
                   disabled={unlocking}
                   onClick={() => setValue((prev) => (prev.length < 8 ? prev + digit : prev))}
+                  sx={{ height: 56, borderRadius: 3, fontSize: 18, fontWeight: 600 }}
                 >
                   {digit}
-                </button>
+                </Button>
               ))}
-              <button
-                type="button"
-                className="lock-key-btn lock-key-secondary"
+              <Button
+                variant="text"
+                color="inherit"
                 disabled={unlocking || value.length === 0}
                 onClick={() => setValue((prev) => prev.slice(0, -1))}
                 aria-label="Backspace"
+                sx={{ height: 56, borderRadius: 3 }}
               >
-                <Delete size={18} />
-              </button>
-              <button
-                type="button"
-                className="lock-key-btn"
+                <BackspaceOutlinedIcon fontSize="small" />
+              </Button>
+              <Button
+                variant="outlined"
+                color="inherit"
                 disabled={unlocking}
                 onClick={() => setValue((prev) => (prev.length < 8 ? prev + "0" : prev))}
+                sx={{ height: 56, borderRadius: 3, fontSize: 18, fontWeight: 600 }}
               >
                 0
-              </button>
-              <button
-                type="button"
-                className="lock-key-btn lock-key-submit"
+              </Button>
+              <Button
+                variant="contained"
+                color="primary"
                 disabled={unlocking || value.length < 4}
                 onClick={() => submit(value)}
+                sx={{ height: 56, borderRadius: 3, fontWeight: 700 }}
               >
                 {unlocking ? "…" : "OK"}
-              </button>
-            </div>
-          </div>
+              </Button>
+            </Box>
+          </Stack>
         ) : (
-          <form
-            className="lock-password-form"
+          <Box
+            component="form"
             onSubmit={(e) => {
               e.preventDefault();
               submit(value);
             }}
+            sx={{ width: "100%", display: "flex", flexDirection: "column", gap: 1.5 }}
           >
-            <div className="lock-password-input-wrap">
-              <input
-                type={showPassword ? "text" : "password"}
-                className="settings-input lock-password-input"
-                placeholder="Password"
-                value={value}
-                autoFocus
-                disabled={unlocking}
-                onChange={(e) => setValue(e.target.value)}
-              />
-              <button
-                type="button"
-                className="icon-button-xs lock-eye-btn"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-              >
-                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-              </button>
-            </div>
+            <TextField
+              fullWidth
+              type={showPassword ? "text" : "password"}
+              placeholder="Password"
+              value={value}
+              autoFocus
+              disabled={unlocking}
+              onChange={(e) => setValue(e.target.value)}
+              slotProps={{
+                input: {
+                  endAdornment: (
+                    <InputAdornment position="end">
+                      <IconButton
+                        size="small"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                      >
+                        {showPassword ? (
+                          <VisibilityOffIcon fontSize="small" />
+                        ) : (
+                          <VisibilityIcon fontSize="small" />
+                        )}
+                      </IconButton>
+                    </InputAdornment>
+                  ),
+                },
+              }}
+            />
 
-            {error && <div className="lock-error-text">{error}</div>}
+            {error && (
+              <Typography variant="caption" color="error.main">
+                {error}
+              </Typography>
+            )}
 
-            <button
+            <Button
               type="submit"
-              className="primary-btn lock-unlock-btn"
+              variant="contained"
+              color="primary"
+              size="large"
+              fullWidth
               disabled={unlocking || value.trim().length < 4}
             >
               {unlocking ? "Unlocking…" : "Unlock"}
-            </button>
-          </form>
+            </Button>
+          </Box>
         )}
-      </div>
-    </div>
+      </Paper>
+    </Box>
   );
 }

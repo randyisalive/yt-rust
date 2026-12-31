@@ -1,5 +1,11 @@
 import { useMemo, useState } from "react";
-import { ShieldBan } from "lucide-react";
+import BlockIcon from "@mui/icons-material/Block";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import { filterOutAiVideos } from "../../lib/aiFilter";
 import { filterOutMutedTopics } from "../../lib/topicFilter";
 import type { FeedResponse, VideoSummary } from "../../types/app";
@@ -76,57 +82,81 @@ export function SearchView({
   }, [feed?.videos, hideAiVideos, strictAiKeywords, mutedTopics]);
 
   return (
-    <div className="feed-container">
-      <div className="feed-toolbar">
-        <div className="feed-toolbar-left">
-          <h1>Search: &ldquo;{query}&rdquo;</h1>
-          {statsForNerds && feed && (
-            <span className="pill-muted">{feed.latencyMs.toFixed(0)} ms</span>
-          )}
-        </div>
-      </div>
+    <Stack spacing={2} sx={{ maxWidth: 1680, mx: "auto", width: "100%" }}>
+      <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+        <Typography variant="h5" component="h1" sx={{ fontWeight: 700 }}>
+          Search: &ldquo;{query}&rdquo;
+        </Typography>
+        {statsForNerds && feed && (
+          <Chip size="small" variant="outlined" label={`${feed.latencyMs.toFixed(0)} ms`} sx={{ height: 22 }} />
+        )}
+      </Stack>
 
       <ScrollableBar ariaLabel="Search filters">
         {SEARCH_FILTERS.map((f) => (
-          <button
+          <Chip
             key={f.label}
-            type="button"
-            className={`chip-button ${activeFilterLabel === f.label ? "chip-active" : ""}`}
+            label={f.label}
+            size="small"
+            color={activeFilterLabel === f.label ? "primary" : "default"}
+            variant={activeFilterLabel === f.label ? "filled" : "outlined"}
             onClick={() => {
               setActiveFilterLabel(f.label);
               onFilter(f.params);
             }}
-          >
-            {f.label}
-          </button>
+            sx={{ flexShrink: 0 }}
+          />
         ))}
-        <button
-          type="button"
-          className={`chip-button ai-filter-chip ${hideAiVideos ? "chip-active" : ""}`}
+        <Chip
+          size="small"
+          icon={<BlockIcon sx={{ fontSize: 14 }} />}
+          label={hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}
+          color={hideAiVideos ? "warning" : "default"}
+          variant={hideAiVideos ? "filled" : "outlined"}
           onClick={onToggleHideAi}
-        >
-          <ShieldBan size={13} />
-          <span>{hideAiVideos ? (aiHiddenCount > 0 ? `No AI (${aiHiddenCount})` : "No AI") : "Show AI"}</span>
-        </button>
+          sx={{ flexShrink: 0 }}
+        />
       </ScrollableBar>
 
       {loading && videos.length === 0 ? (
-        <div className="empty-state-card">Searching YouTube...</div>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography variant="body1" color="text.secondary">
+            Searching YouTube...
+          </Typography>
+        </Paper>
       ) : error && videos.length === 0 ? (
-        <div className="empty-state-card">
-          <h2>Search failed</h2>
-          <p className="muted-text">{error}</p>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography variant="h6" sx={{ fontWeight: 600, mb: 0.75 }}>
+            Search failed
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            {error}
+          </Typography>
           {onRetry && (
-            <button type="button" className="primary-btn compact-btn" onClick={onRetry}>
+            <Button variant="contained" color="primary" size="small" onClick={onRetry}>
               Retry
-            </button>
+            </Button>
           )}
-        </div>
+        </Paper>
       ) : videos.length === 0 ? (
-        <div className="empty-state-card">No results found for &ldquo;{query}&rdquo;.</div>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography variant="body1" color="text.secondary">
+            No results found for &ldquo;{query}&rdquo;.
+          </Typography>
+        </Paper>
       ) : (
         <>
-          <div className="video-grid">
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: {
+                xs: "1fr",
+                sm: "repeat(auto-fill, minmax(270px, 1fr))",
+                lg: "repeat(auto-fill, minmax(290px, 1fr))",
+              },
+              gap: { xs: 1.5, sm: 2 },
+            }}
+          >
             {videos.map((video) => (
               <VideoCard
                 key={video.id}
@@ -144,7 +174,7 @@ export function SearchView({
                 hoverPreviewEnabled={hoverPreviewEnabled}
               />
             ))}
-          </div>
+          </Box>
 
           <InfiniteScrollSentinel
             hasMore={Boolean(feed?.continuation)}
@@ -153,6 +183,6 @@ export function SearchView({
           />
         </>
       )}
-    </div>
+    </Stack>
   );
 }

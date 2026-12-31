@@ -1,22 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Activity,
-  BarChart3,
-  ChevronDown,
-  ChevronUp,
-  Download,
-  FileText,
-  History,
-  Home,
-  Library,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PieChart,
-  Play,
-  Settings,
-  TvMinimalPlay,
-  X,
-} from "lucide-react";
+import type { SvgIconComponent } from "@mui/icons-material";
+import BarChartIcon from "@mui/icons-material/BarChart";
+import CloseIcon from "@mui/icons-material/Close";
+import DescriptionIcon from "@mui/icons-material/Description";
+import DownloadIcon from "@mui/icons-material/Download";
+import ExpandLessIcon from "@mui/icons-material/ExpandLess";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import HistoryIcon from "@mui/icons-material/History";
+import HomeIcon from "@mui/icons-material/Home";
+import MenuOpenIcon from "@mui/icons-material/MenuOpen";
+import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
+import PieChartIcon from "@mui/icons-material/PieChart";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import SettingsIcon from "@mui/icons-material/Settings";
+import SubscriptionsIcon from "@mui/icons-material/Subscriptions";
+import VideoLibraryIcon from "@mui/icons-material/VideoLibrary";
+import ViewSidebarOutlinedIcon from "@mui/icons-material/ViewSidebarOutlined";
+import Avatar from "@mui/material/Avatar";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import Divider from "@mui/material/Divider";
+import Drawer from "@mui/material/Drawer";
+import IconButton from "@mui/material/IconButton";
+import List from "@mui/material/List";
+import ListItemButton from "@mui/material/ListItemButton";
+import ListItemIcon from "@mui/material/ListItemIcon";
+import ListItemText from "@mui/material/ListItemText";
+import Stack from "@mui/material/Stack";
+import TextField from "@mui/material/TextField";
+import Tooltip from "@mui/material/Tooltip";
+import Typography from "@mui/material/Typography";
 import { handleWindowDragDoubleClick, handleWindowDragMouseDown } from "../../lib/windowDrag";
 import type { Channel, NavSection } from "../../types/app";
 
@@ -37,26 +51,32 @@ interface SidebarProps {
 export const USER_NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
-  icon: typeof Home;
+  icon: SvgIconComponent;
   pinned?: boolean;
 }> = [
-  { id: "home", label: "Home", icon: Home, pinned: true },
-  { id: "subscriptions", label: "Subscriptions", icon: TvMinimalPlay },
-  { id: "history", label: "History", icon: History },
-  { id: "library", label: "Library", icon: Library },
-  { id: "downloads", label: "Downloads", icon: Download },
-  { id: "user_stats", label: "User Stats", icon: BarChart3 },
-  { id: "settings", label: "Settings", icon: Settings, pinned: true },
+  { id: "home", label: "Home", icon: HomeIcon, pinned: true },
+  { id: "subscriptions", label: "Subscriptions", icon: SubscriptionsIcon },
+  { id: "history", label: "History", icon: HistoryIcon },
+  { id: "library", label: "Library", icon: VideoLibraryIcon },
+  { id: "downloads", label: "Downloads", icon: DownloadIcon },
+  { id: "user_stats", label: "User Stats", icon: BarChartIcon },
+  { id: "settings", label: "Settings", icon: SettingsIcon, pinned: true },
 ];
 
-export const DEV_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
-  { id: "changelog", label: "Changelog", icon: FileText },
-  { id: "code_stats", label: "Code Stats", icon: PieChart },
-  { id: "system", label: "Roadmap & Status", icon: Activity },
+export const DEV_NAV_ITEMS: Array<{
+  id: NavSection;
+  label: string;
+  icon: SvgIconComponent;
+}> = [
+  { id: "changelog", label: "Changelog", icon: DescriptionIcon },
+  { id: "code_stats", label: "Code Stats", icon: PieChartIcon },
+  { id: "system", label: "Roadmap & Status", icon: MonitorHeartIcon },
 ];
 
 const INITIAL_VISIBLE_CHANNELS = 8;
 const CHANNELS_BATCH_SIZE = 30;
+const DRAWER_WIDTH = 232;
+const DRAWER_COLLAPSED_WIDTH = 74;
 
 export function Sidebar({
   activeSection,
@@ -76,7 +96,6 @@ export function Sidebar({
   const [visibleCount, setVisibleCount] = useState(CHANNELS_BATCH_SIZE);
   const scrollRegionRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
-  const showLabels = !collapsed || mobileOpen;
   const isFiltering = channelFilter.trim().length > 0;
 
   const hiddenSet = useMemo(() => new Set(hiddenNavItems), [hiddenNavItems]);
@@ -109,6 +128,7 @@ export function Sidebar({
   const remainingCount = Math.max(0, filteredChannels.length - visibleChannels.length);
 
   useEffect(() => {
+    const showLabels = !collapsed || mobileOpen;
     if (!showLabels || (!channelsExpanded && !isFiltering) || remainingCount <= 0) return;
     const sentinel = loadMoreSentinelRef.current;
     const root = scrollRegionRef.current;
@@ -125,222 +145,444 @@ export function Sidebar({
 
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [showLabels, mobileOpen, channelsExpanded, isFiltering, remainingCount, filteredChannels.length]);
+  }, [collapsed, mobileOpen, channelsExpanded, isFiltering, remainingCount, filteredChannels.length]);
 
-  return (
-    <>
-      {mobileOpen && (
-        <div
-          className="sidebar-mobile-backdrop"
-          onClick={onCloseMobile}
-          aria-hidden="true"
-        />
-      )}
-
-      <aside
-        className={`sidebar ${collapsed ? "sidebar-collapsed" : ""} ${
-          mobileOpen ? "sidebar-mobile-open" : ""
-        }`}
+  const renderContent = (isMobile: boolean) => {
+    const showLabels = isMobile || !collapsed;
+    return (
+      <Box
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          height: "100%",
+          width: "100%",
+          overflow: "hidden",
+        }}
       >
-        <div
+        {/* macOS overlay titlebar drag strip */}
+        <Box
           className="sidebar-drag-strip"
           data-tauri-drag-region
           onMouseDown={handleWindowDragMouseDown}
           onDoubleClick={handleWindowDragDoubleClick}
         />
 
-        <div
-          className="sidebar-brand"
+        <Stack
+          direction={showLabels ? "row" : "column"}
+          spacing={showLabels ? 0.5 : 1}
           data-tauri-drag-region
           onMouseDown={handleWindowDragMouseDown}
           onDoubleClick={handleWindowDragDoubleClick}
+          sx={{
+            alignItems: "center",
+            justifyContent: showLabels ? "space-between" : "center",
+            px: showLabels ? 1.5 : 0.5,
+            py: 1,
+            flexShrink: 0,
+          }}
         >
-          <button
-            className="brand-button"
+          <Button
+            color="inherit"
             onClick={() => {
               onSelectSection("home");
               onCloseMobile();
             }}
             title="yt-rust home"
+            sx={{
+              minWidth: 0,
+              px: showLabels ? 0.75 : 0.5,
+              py: 0.5,
+              gap: 1,
+              borderRadius: 2,
+              justifyContent: showLabels ? "flex-start" : "center",
+            }}
           >
-            <span className="brand-logo" aria-hidden="true">
-              <Play size={14} fill="currentColor" strokeWidth={0} />
-            </span>
-            {showLabels && <span className="brand-name">yt-rust</span>}
-          </button>
+            <Box
+              sx={{
+                width: 26,
+                height: 19,
+                borderRadius: 1.5,
+                bgcolor: "primary.main",
+                color: "primary.contrastText",
+                display: "grid",
+                placeItems: "center",
+                flexShrink: 0,
+              }}
+            >
+              <PlayArrowIcon sx={{ fontSize: 15 }} />
+            </Box>
+            {showLabels && (
+              <Typography variant="subtitle1" noWrap sx={{ fontWeight: 700, letterSpacing: "-0.02em" }}>
+                yt-rust
+              </Typography>
+            )}
+          </Button>
 
-          <button
-            className="icon-button desktop-only-btn"
-            onClick={onToggleCollapse}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
-          </button>
+          {isMobile ? (
+            <IconButton size="small" onClick={onCloseMobile} aria-label="Close navigation menu">
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          ) : (
+            <Tooltip title={collapsed ? "Expand sidebar" : "Collapse sidebar"} placement="right">
+              <IconButton
+                size="small"
+                onClick={onToggleCollapse}
+                aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              >
+                {collapsed ? (
+                  <ViewSidebarOutlinedIcon sx={{ fontSize: 18 }} />
+                ) : (
+                  <MenuOpenIcon sx={{ fontSize: 19 }} />
+                )}
+              </IconButton>
+            </Tooltip>
+          )}
+        </Stack>
 
-          <button
-            className="icon-button mobile-only-btn"
-            onClick={onCloseMobile}
-            aria-label="Close navigation menu"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <div ref={scrollRegionRef} className="sidebar-scroll-region">
-          <nav className="sidebar-nav" aria-label="Main navigation">
+        <Box
+          ref={isMobile ? undefined : scrollRegionRef}
+          sx={{
+            flex: 1,
+            overflowY: "auto",
+            overflowX: "hidden",
+            px: 1,
+            pb: 2,
+          }}
+        >
+          <List component="nav" aria-label="Main navigation" dense disablePadding>
             {visibleUserItems.map(({ id, label, icon: Icon }) => {
               const isActive = activeSection === id;
-              return (
-                <button
+              const btn = (
+                <ListItemButton
                   key={id}
-                  className={`nav-item ${isActive ? "nav-item-active" : ""}`}
+                  selected={isActive}
                   onClick={() => {
                     onSelectSection(id);
                     onCloseMobile();
                   }}
-                  title={label}
+                  sx={{
+                    borderRadius: 2,
+                    mb: 0.25,
+                    minHeight: 38,
+                    px: showLabels ? 1.25 : 0,
+                    justifyContent: showLabels ? "flex-start" : "center",
+                    "&.Mui-selected": {
+                      bgcolor: "action.selected",
+                      color: "text.primary",
+                      "&:hover": { bgcolor: "action.selected" },
+                    },
+                  }}
                 >
-                  <Icon size={18} strokeWidth={isActive ? 2.2 : 1.8} />
-                  {showLabels && <span className="nav-label">{label}</span>}
-                </button>
+                  <ListItemIcon
+                    sx={{
+                      minWidth: showLabels ? 34 : 0,
+                      justifyContent: "center",
+                      color: isActive ? "primary.main" : "text.secondary",
+                    }}
+                  >
+                    <Icon sx={{ fontSize: 20 }} />
+                  </ListItemIcon>
+                  {showLabels && (
+                    <ListItemText
+                      primary={label}
+                      slotProps={{
+                        primary: {
+                          variant: "body2",
+                          noWrap: true,
+                          sx: { fontWeight: isActive ? 600 : 500 },
+                        },
+                      }}
+                    />
+                  )}
+                </ListItemButton>
+              );
+
+              return showLabels ? (
+                btn
+              ) : (
+                <Tooltip key={id} title={label} placement="right">
+                  {btn}
+                </Tooltip>
               );
             })}
+          </List>
 
-            {visibleDevItems.length > 0 && (
-              <div className="sidebar-dev-section">
-                {showLabels ? (
-                  <div className="sidebar-section-header sidebar-group-header">
-                    <span>Developer</span>
-                  </div>
-                ) : (
-                  <div className="sidebar-group-divider" aria-hidden="true" />
-                )}
+          {visibleDevItems.length > 0 && (
+            <Box sx={{ mt: 1 }}>
+              <Divider sx={{ my: 1 }} />
+              {showLabels && (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{
+                    fontWeight: 600,
+                    px: 1.25,
+                    pb: 0.5,
+                    display: "block",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  Developer
+                </Typography>
+              )}
+              <List dense disablePadding>
                 {visibleDevItems.map(({ id, label, icon: Icon }) => {
                   const isActive = activeSection === id;
-                  return (
-                    <button
+                  const btn = (
+                    <ListItemButton
                       key={id}
-                      className={`nav-item ${isActive ? "nav-item-active" : ""}`}
+                      selected={isActive}
                       onClick={() => {
                         onSelectSection(id);
                         onCloseMobile();
                       }}
-                      title={label}
+                      sx={{
+                        borderRadius: 2,
+                        mb: 0.25,
+                        minHeight: 36,
+                        px: showLabels ? 1.25 : 0,
+                        justifyContent: showLabels ? "flex-start" : "center",
+                      }}
                     >
-                      <Icon size={18} strokeWidth={isActive ? 2.2 : 1.8} />
-                      {showLabels && <span className="nav-label">{label}</span>}
-                    </button>
+                      <ListItemIcon
+                        sx={{
+                          minWidth: showLabels ? 34 : 0,
+                          justifyContent: "center",
+                          color: isActive ? "primary.main" : "text.secondary",
+                        }}
+                      >
+                        <Icon sx={{ fontSize: 19 }} />
+                      </ListItemIcon>
+                      {showLabels && (
+                        <ListItemText
+                          primary={label}
+                          slotProps={{
+                            primary: {
+                              variant: "body2",
+                              noWrap: true,
+                              sx: { fontWeight: isActive ? 600 : 500 },
+                            },
+                          }}
+                        />
+                      )}
+                    </ListItemButton>
+                  );
+                  return showLabels ? (
+                    btn
+                  ) : (
+                    <Tooltip key={id} title={label} placement="right">
+                      {btn}
+                    </Tooltip>
                   );
                 })}
-              </div>
-            )}
-          </nav>
+              </List>
+            </Box>
+          )}
 
           {showLabels && channels.length > 0 && (
-            <div className="sidebar-channels">
-              <div className="sidebar-section-header">
-                <span>Subscriptions ({channels.length})</span>
-              </div>
-              <input
-                className="sidebar-filter-input"
+            <Box sx={{ mt: 1.5 }}>
+              <Divider sx={{ mb: 1.25 }} />
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{
+                  fontWeight: 600,
+                  px: 1.25,
+                  pb: 0.75,
+                  display: "block",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.04em",
+                }}
+              >
+                Subscriptions ({channels.length})
+              </Typography>
+              <TextField
+                size="small"
+                fullWidth
                 placeholder="Filter channels..."
                 value={channelFilter}
                 onChange={(e) => setChannelFilter(e.target.value)}
+                sx={{
+                  mb: 0.75,
+                  "& .MuiInputBase-root": {
+                    borderRadius: 2,
+                    fontSize: 12.5,
+                    height: 32,
+                  },
+                }}
               />
-              <div className="sidebar-channels-list">
+              <List dense disablePadding>
                 {visibleChannels.map((ch) => {
                   const isCurrentChannel =
                     activeSection === "channel" && activeChannelId === ch.id;
                   return (
-                    <button
+                    <ListItemButton
                       key={ch.id}
-                      className={`sidebar-channel-item ${
-                        isCurrentChannel ? "sidebar-channel-item-active" : ""
-                      }`}
+                      selected={isCurrentChannel}
                       onClick={() => {
                         onOpenChannel(ch.id);
                         onCloseMobile();
                       }}
                       title={ch.title}
+                      sx={{ borderRadius: 2, mb: 0.25, px: 1, minHeight: 34 }}
                     >
-                      {ch.avatarUrl ? (
-                        <img
-                          src={ch.avatarUrl}
+                      <ListItemIcon sx={{ minWidth: 32 }}>
+                        <Avatar
+                          src={ch.avatarUrl ?? undefined}
                           alt={ch.title}
-                          className="sidebar-ch-avatar"
-                          loading="lazy"
-                          decoding="async"
+                          sx={{ width: 22, height: 22, fontSize: 11 }}
+                        >
+                          {ch.title.slice(0, 1).toUpperCase()}
+                        </Avatar>
+                      </ListItemIcon>
+                      <ListItemText
+                        primary={ch.title}
+                        slotProps={{
+                          primary: {
+                            variant: "body2",
+                            noWrap: true,
+                            sx: {
+                              fontSize: 13,
+                              fontWeight: isCurrentChannel ? 600 : 400,
+                            },
+                          },
+                        }}
+                      />
+                      {ch.isLive ? (
+                        <Chip
+                          size="small"
+                          label="LIVE"
+                          color="primary"
+                          sx={{ height: 18, fontSize: 9.5, fontWeight: 700, "& .MuiChip-label": { px: 0.75 } }}
                         />
                       ) : (
-                        <span className="sidebar-ch-avatar video-avatar-fallback">
-                          {ch.title.slice(0, 1).toUpperCase()}
-                        </span>
+                        ch.hasNewContent && (
+                          <Box
+                            sx={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: "50%",
+                              bgcolor: "info.main",
+                              flexShrink: 0,
+                              ml: 0.5,
+                            }}
+                          />
+                        )
                       )}
-                      <span className="sidebar-ch-name">{ch.title}</span>
-                      {ch.isLive ? (
-                        <span className="live-dot-sm">LIVE</span>
-                      ) : (
-                        ch.hasNewContent && <span className="new-content-dot" />
-                      )}
-                    </button>
+                    </ListItemButton>
                   );
                 })}
 
                 {isFiltering && filteredChannels.length === 0 && (
-                  <div className="sidebar-channels-empty">No matching channels</div>
+                  <Typography variant="caption" color="text.secondary" sx={{ px: 1.25, py: 1, display: "block" }}>
+                    No matching channels
+                  </Typography>
                 )}
 
                 {!isFiltering && !channelsExpanded && remainingCount > 0 && (
-                  <button
-                    type="button"
-                    className="sidebar-channel-item sidebar-channels-toggle"
+                  <ListItemButton
                     onClick={() => {
                       setChannelsExpanded(true);
                       setVisibleCount(CHANNELS_BATCH_SIZE);
                     }}
+                    sx={{ borderRadius: 2, px: 1, minHeight: 34 }}
                   >
-                    <ChevronDown size={15} />
-                    <span>Show {remainingCount} more</span>
-                  </button>
+                    <ListItemIcon sx={{ minWidth: 32, color: "text.secondary" }}>
+                      <ExpandMoreIcon fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText
+                      primary={`Show ${remainingCount} more`}
+                      slotProps={{ primary: { variant: "body2", color: "text.secondary", sx: { fontSize: 12.5 } } }}
+                    />
+                  </ListItemButton>
                 )}
 
                 {(channelsExpanded || isFiltering) && remainingCount > 0 && (
-                  <div ref={loadMoreSentinelRef} className="sidebar-channels-sentinel">
-                    <button
-                      type="button"
-                      className="sidebar-channels-load-btn"
+                  <Box ref={isMobile ? undefined : loadMoreSentinelRef} sx={{ px: 0.5, py: 0.5 }}>
+                    <Button
+                      size="small"
+                      fullWidth
+                      color="inherit"
                       onClick={() =>
                         setVisibleCount((prev) =>
                           Math.min(prev + CHANNELS_BATCH_SIZE, filteredChannels.length),
                         )
                       }
+                      sx={{ fontSize: 11.5, color: "text.secondary" }}
                     >
                       Showing {visibleChannels.length} of {filteredChannels.length} · Load more
-                    </button>
-                  </div>
+                    </Button>
+                  </Box>
                 )}
 
                 {!isFiltering &&
                   channelsExpanded &&
                   filteredChannels.length > INITIAL_VISIBLE_CHANNELS && (
-                    <button
-                      type="button"
-                      className="sidebar-channel-item sidebar-channels-toggle"
+                    <ListItemButton
                       onClick={() => {
                         setChannelsExpanded(false);
                         setVisibleCount(CHANNELS_BATCH_SIZE);
                       }}
+                      sx={{ borderRadius: 2, px: 1, minHeight: 34 }}
                     >
-                      <ChevronUp size={15} />
-                      <span>Show less</span>
-                    </button>
+                      <ListItemIcon sx={{ minWidth: 32, color: "text.secondary" }}>
+                        <ExpandLessIcon fontSize="small" />
+                      </ListItemIcon>
+                      <ListItemText
+                        primary="Show less"
+                        slotProps={{ primary: { variant: "body2", color: "text.secondary", sx: { fontSize: 12.5 } } }}
+                      />
+                    </ListItemButton>
                   )}
-              </div>
-            </div>
+              </List>
+            </Box>
           )}
-        </div>
-      </aside>
+        </Box>
+      </Box>
+    );
+  };
+
+  return (
+    <>
+      {/* Mobile temporary drawer */}
+      <Drawer
+        variant="temporary"
+        open={mobileOpen}
+        onClose={onCloseMobile}
+        ModalProps={{ keepMounted: true }}
+        sx={{
+          display: { xs: "block", md: "none" },
+          "& .MuiDrawer-paper": {
+            width: DRAWER_WIDTH,
+            maxWidth: "82vw",
+            bgcolor: "background.paper",
+            borderRight: 1,
+            borderColor: "divider",
+          },
+        }}
+      >
+        {renderContent(true)}
+      </Drawer>
+
+      {/* Desktop collapsible sidebar */}
+      <Box
+        component="aside"
+        className={`sidebar ${collapsed ? "sidebar-collapsed" : ""}`}
+        sx={{
+          display: { xs: "none", md: "flex" },
+          flexDirection: "column",
+          width: collapsed ? DRAWER_COLLAPSED_WIDTH : DRAWER_WIDTH,
+          flexShrink: 0,
+          borderRight: 1,
+          borderColor: "divider",
+          bgcolor: "background.elevated",
+          transition: "width 160ms ease",
+          p: 0,
+        }}
+      >
+        {renderContent(false)}
+      </Box>
     </>
   );
 }

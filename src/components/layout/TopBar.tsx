@@ -1,23 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  Check,
-  ChevronDown,
-  Clock,
-  Crown,
-  Info,
-  Lock,
-  LogOut,
-  Menu,
-  Play,
-  RefreshCw,
-  Search,
-  Trash2,
-  User,
-  UserPlus,
-  X,
-} from "lucide-react";
+import AccessTimeIcon from "@mui/icons-material/AccessTime";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import CheckIcon from "@mui/icons-material/Check";
+import CloseIcon from "@mui/icons-material/Close";
+import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
+import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import InstallDesktopOutlinedIcon from "@mui/icons-material/InstallDesktopOutlined";
+import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
+import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import LogoutIcon from "@mui/icons-material/Logout";
+import MenuIcon from "@mui/icons-material/Menu";
+import PersonIcon from "@mui/icons-material/Person";
+import PersonAddOutlinedIcon from "@mui/icons-material/PersonAddOutlined";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import SearchIcon from "@mui/icons-material/Search";
+import WorkspacePremiumIcon from "@mui/icons-material/WorkspacePremium";
+import AppBar from "@mui/material/AppBar";
+import Avatar from "@mui/material/Avatar";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import Divider from "@mui/material/Divider";
+import IconButton from "@mui/material/IconButton";
+import InputBase from "@mui/material/InputBase";
+import ListItemIcon from "@mui/material/ListItemIcon";
+import ListItemText from "@mui/material/ListItemText";
+import Menu from "@mui/material/Menu";
+import MenuItem from "@mui/material/MenuItem";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import { useColorScheme } from "@mui/material/styles";
+import Toolbar from "@mui/material/Toolbar";
+import Tooltip from "@mui/material/Tooltip";
+import Typography from "@mui/material/Typography";
 import { getSearchSuggestions } from "../../lib/ipc";
+import { canInstallPwa, promptPwaInstall, subscribePwaInstall } from "../../lib/pwa";
 import { handleWindowDragDoubleClick, handleWindowDragMouseDown } from "../../lib/windowDrag";
 import type { Account, AppInfo } from "../../types/app";
 
@@ -82,14 +102,18 @@ export function TopBar({
   lockEnabled = false,
   onLockNow,
 }: TopBarProps) {
+  const { mode, systemMode, setMode } = useColorScheme();
+  const effectiveMode = mode === "system" ? systemMode : mode;
+  const isDark = effectiveMode !== "light";
+
   const [query, setQuery] = useState("");
   const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [focused, setFocused] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const [accountAnchorEl, setAccountAnchorEl] = useState<HTMLElement | null>(null);
+  const accountMenuOpen = Boolean(accountAnchorEl);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -97,25 +121,6 @@ export function TopBar({
     const raf = window.requestAnimationFrame(() => searchInputRef.current?.focus());
     return () => window.cancelAnimationFrame(raf);
   }, [mobileSearchOpen]);
-
-  // Close account switcher dropdown on outside click / Escape.
-  useEffect(() => {
-    if (!accountMenuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
-        setAccountMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAccountMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [accountMenuOpen]);
 
   // Live YouTube search recommendations (debounced to save network & CPU).
   useEffect(() => {
@@ -198,394 +203,582 @@ export function TopBar({
     saveSearchHistory([]);
   };
 
+  const toggleThemeMode = () => {
+    setMode(isDark ? "light" : "dark");
+  };
+
+  const [pwaInstallable, setPwaInstallable] = useState(() => canInstallPwa());
+  useEffect(() => subscribePwaInstall(() => setPwaInstallable(canInstallPwa())), []);
+
   const showDropdown = focused && combinedItems.length > 0;
   const savedAccounts = accounts.length > 0 ? accounts : account ? [account] : [];
 
   return (
-    <header
-      className={`topbar ${mobileSearchOpen ? "topbar-mobile-search" : ""}`}
+    <AppBar
+      position="sticky"
+      color="transparent"
+      className="topbar"
       data-tauri-drag-region
       onMouseDown={handleWindowDragMouseDown}
       onDoubleClick={handleWindowDragDoubleClick}
+      sx={{
+        bgcolor: "background.paper",
+        borderBottom: 1,
+        borderColor: "divider",
+        color: "text.primary",
+        zIndex: (t) => t.zIndex.appBar,
+        flexShrink: 0,
+      }}
     >
-      <div className="topbar-left">
-        <button
-          type="button"
-          className="icon-button mobile-only-btn"
-          onClick={onOpenMobileMenu}
-          aria-label="Open menu and subscriptions"
-        >
-          <Menu size={19} />
-        </button>
+      <Toolbar
+        variant="dense"
+        sx={{
+          minHeight: 56,
+          px: { xs: 1, md: 2 },
+          gap: { xs: 0.75, md: 2 },
+          justifyContent: "space-between",
+        }}
+      >
+        {/* Left: mobile menu + brand */}
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", display: { xs: "flex", md: "none" } }}>
+          <IconButton onClick={onOpenMobileMenu} aria-label="Open menu and subscriptions" size="small">
+            <MenuIcon fontSize="small" />
+          </IconButton>
 
-        {mobileSearchOpen ? (
-          <button
-            type="button"
-            className="icon-button mobile-only-btn"
-            onClick={() => setMobileSearchOpen(false)}
-            aria-label="Close search"
-          >
-            <ArrowLeft size={18} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="mobile-brand-btn mobile-only-btn"
-            onClick={onGoHome}
-            aria-label="yt-rust Home"
-          >
-            <span className="brand-logo">
-              <Play size={13} fill="currentColor" />
-            </span>
-            <span className="mobile-brand-name">yt-rust</span>
-          </button>
-        )}
-      </div>
+          {mobileSearchOpen ? (
+            <IconButton onClick={() => setMobileSearchOpen(false)} aria-label="Close search" size="small">
+              <ArrowBackIcon fontSize="small" />
+            </IconButton>
+          ) : (
+            <Button
+              color="inherit"
+              onClick={onGoHome}
+              aria-label="yt-rust Home"
+              sx={{ minWidth: 0, px: 0.5, gap: 0.75 }}
+            >
+              <Box
+                sx={{
+                  width: 24,
+                  height: 17,
+                  borderRadius: 1,
+                  bgcolor: "primary.main",
+                  color: "primary.contrastText",
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <PlayArrowIcon sx={{ fontSize: 14 }} />
+              </Box>
+              <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700 }}>
+                yt-rust
+              </Typography>
+            </Button>
+          )}
+        </Stack>
 
-      <div className="search-container">
-        <form
-          className="search-wrap"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const picked = activeIndex >= 0 ? combinedItems[activeIndex]?.text : null;
-            submitSearch(picked ?? query);
+        {/* Center: Search bar + live suggestions */}
+        <Box
+          className="search-container"
+          sx={{
+            position: "relative",
+            flex: 1,
+            maxWidth: 620,
+            display: { xs: mobileSearchOpen ? "block" : "none", md: "block" },
           }}
         >
-          <Search size={16} className="search-icon" />
-          <input
-            ref={searchInputRef}
-            className="search-input"
-            type="text"
-            placeholder="Search YouTube..."
-            value={query}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            onChange={(e) => setQuery(e.target.value)}
-            onFocus={() => setFocused(true)}
-            onBlur={() => window.setTimeout(() => setFocused(false), 160)}
-            onKeyDown={(e) => {
-              if (!showDropdown) return;
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setActiveIndex((prev) => (prev + 1) % combinedItems.length);
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setActiveIndex((prev) => (prev <= 0 ? combinedItems.length - 1 : prev - 1));
-              } else if (e.key === "Escape") {
-                setFocused(false);
-                setActiveIndex(-1);
-              }
+          <Paper
+            component="form"
+            variant="outlined"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const picked = activeIndex >= 0 ? combinedItems[activeIndex]?.text : null;
+              submitSearch(picked ?? query);
             }}
-          />
-          {query && (
-            <button
-              type="button"
-              className="icon-button-xs"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                setQuery("");
-                setSuggestions([]);
-              }}
-              aria-label="Clear search"
-            >
-              <X size={13} />
-            </button>
-          )}
-          <button
-            type="button"
-            className="search-kbd"
-            onClick={onOpenPalette}
-            title="Open Command Palette (Cmd+K)"
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              height: 38,
+              px: 1.25,
+              gap: 0.75,
+              borderRadius: 99,
+              bgcolor: "background.default",
+              borderColor: focused ? "primary.main" : "divider",
+              transition: "border-color 140ms ease",
+            }}
           >
-            ⌘K
-          </button>
-        </form>
-
-        {showDropdown && (
-          <div className="suggestions-dropdown" role="listbox" aria-label="Search suggestions">
-            {matchingHistory.length > 0 && (
-              <>
-                <div className="suggestions-section-header">
-                  <span>Recent searches</span>
-                  <button
-                    type="button"
-                    className="suggestions-clear-btn"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      clearHistory();
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
-                {matchingHistory.map((item, idx) => (
-                  <div
-                    key={`h-${item}`}
-                    className={`suggestion-item ${activeIndex === idx ? "suggestion-item-active" : ""}`}
-                    role="option"
-                    aria-selected={activeIndex === idx}
-                  >
-                    <button
-                      type="button"
-                      className="suggestion-main-btn"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        submitSearch(item);
-                      }}
-                    >
-                      <Clock size={13} className="search-icon" />
-                      <span>{item}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="suggestion-remove-btn"
-                      title="Remove from search history"
-                      aria-label={`Remove ${item}`}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        removeHistoryItem(item);
-                      }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                ))}
-              </>
+            <SearchIcon sx={{ fontSize: 18, color: "text.secondary", flexShrink: 0 }} />
+            <InputBase
+              inputRef={searchInputRef}
+              placeholder="Search YouTube..."
+              value={query}
+              fullWidth
+              inputProps={{
+                autoComplete: "off",
+                autoCorrect: "off",
+                autoCapitalize: "off",
+                spellCheck: false,
+                "aria-label": "Search YouTube",
+              }}
+              onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => window.setTimeout(() => setFocused(false), 160)}
+              onKeyDown={(e) => {
+                if (!showDropdown) return;
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveIndex((prev) => (prev + 1) % combinedItems.length);
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveIndex((prev) => (prev <= 0 ? combinedItems.length - 1 : prev - 1));
+                } else if (e.key === "Escape") {
+                  setFocused(false);
+                  setActiveIndex(-1);
+                }
+              }}
+              sx={{ fontSize: 14 }}
+            />
+            {query && (
+              <IconButton
+                size="small"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setQuery("");
+                  setSuggestions([]);
+                }}
+                aria-label="Clear search"
+                sx={{ p: 0.35 }}
+              >
+                <CloseIcon sx={{ fontSize: 15 }} />
+              </IconButton>
             )}
+            <Chip
+              label="⌘K"
+              size="small"
+              onClick={onOpenPalette}
+              title="Open Command Palette (Cmd+K)"
+              sx={{
+                display: { xs: "none", sm: "inline-flex" },
+                height: 22,
+                fontSize: 11,
+                borderRadius: 1.5,
+                cursor: "pointer",
+              }}
+            />
+          </Paper>
 
-            {filteredSuggestions.length > 0 && (
-              <>
-                {matchingHistory.length > 0 && (
-                  <div className="suggestions-section-header">
-                    <span>Suggestions</span>
-                  </div>
-                )}
-                {filteredSuggestions.map((s, idx) => {
-                  const combinedIdx = matchingHistory.length + idx;
-                  return (
-                    <div
-                      key={`s-${s}`}
-                      className={`suggestion-item ${activeIndex === combinedIdx ? "suggestion-item-active" : ""}`}
-                      role="option"
-                      aria-selected={activeIndex === combinedIdx}
+          {showDropdown && (
+            <Paper
+              className="suggestions-dropdown"
+              role="listbox"
+              aria-label="Search suggestions"
+              elevation={8}
+              sx={{
+                position: "absolute",
+                top: "calc(100% + 6px)",
+                left: 0,
+                right: 0,
+                zIndex: (t) => t.zIndex.modal,
+                border: 1,
+                borderColor: "divider",
+                borderRadius: 3,
+                overflow: "hidden",
+                maxHeight: 400,
+                overflowY: "auto",
+                py: 0.75,
+                bgcolor: "background.paper",
+              }}
+            >
+              {matchingHistory.length > 0 && (
+                <>
+                  <Stack
+                    direction="row"
+                    sx={{ alignItems: "center", justifyContent: "space-between", px: 1.75, py: 0.5 }}
+                  >
+                    <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                      Recent searches
+                    </Typography>
+                    <Button
+                      size="small"
+                      sx={{ minWidth: 0, py: 0, px: 0.75, fontSize: 11.5 }}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        clearHistory();
+                      }}
                     >
-                      <button
-                        type="button"
-                        className="suggestion-main-btn"
+                      Clear
+                    </Button>
+                  </Stack>
+                  {matchingHistory.map((item, idx) => (
+                    <Stack
+                      key={`h-${item}`}
+                      direction="row"
+                      role="option"
+                      aria-selected={activeIndex === idx}
+                      sx={{
+                        alignItems: "center",
+                        px: 0.75,
+                        bgcolor: activeIndex === idx ? "action.hover" : "transparent",
+                        "&:hover": { bgcolor: "action.hover" },
+                      }}
+                    >
+                      <Button
+                        fullWidth
+                        color="inherit"
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          submitSearch(s);
+                          submitSearch(item);
+                        }}
+                        startIcon={<AccessTimeIcon sx={{ fontSize: 16, color: "text.secondary" }} />}
+                        sx={{ justifyContent: "flex-start", fontWeight: 400, py: 0.65, px: 1 }}
+                      >
+                        <Typography variant="body2" noWrap>
+                          {item}
+                        </Typography>
+                      </Button>
+                      <IconButton
+                        size="small"
+                        title="Remove from search history"
+                        aria-label={`Remove ${item}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          removeHistoryItem(item);
                         }}
                       >
-                        <Search size={13} className="search-icon" />
-                        <span>{s}</span>
-                      </button>
-                    </div>
-                  );
-                })}
-              </>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div className="topbar-actions">
-        <button
-          type="button"
-          className="icon-button mobile-search-trigger"
-          onClick={() => setMobileSearchOpen(true)}
-          aria-label="Search YouTube"
-        >
-          <Search size={18} />
-        </button>
-
-        {account ? (
-          <div className="account-switcher-wrap" ref={accountMenuRef}>
-            <button
-              type="button"
-              className="account-pill account-pill-btn"
-              aria-haspopup="menu"
-              aria-expanded={accountMenuOpen}
-              onClick={() => setAccountMenuOpen((v) => !v)}
-              title="Switch account or manage profile"
-            >
-              {account.avatarUrl ? (
-                <img
-                  className="account-avatar"
-                  src={account.avatarUrl}
-                  alt={account.displayName}
-                  decoding="async"
-                />
-              ) : (
-                <span className="account-avatar account-avatar-fallback">
-                  <User size={13} />
-                </span>
+                        <CloseIcon sx={{ fontSize: 14 }} />
+                      </IconButton>
+                    </Stack>
+                  ))}
+                </>
               )}
-              <span className="account-name">{account.displayName}</span>
-              {account.isLocal && (
-                <span className="local-badge" title="Local account (stored on device)">
-                  Local
-                </span>
-              )}
-              {account.isPremium && (
-                <span className="premium-badge" title="YouTube Premium detected">
-                  <Crown size={11} />
-                  <span className="premium-badge-text">Premium</span>
-                </span>
-              )}
-              {savedAccounts.length > 1 && (
-                <span className="account-count-pill">{savedAccounts.length}</span>
-              )}
-              <ChevronDown size={13} className="account-chevron" />
-            </button>
 
-            {accountMenuOpen && (
-              <div className="account-dropdown" role="menu" aria-label="Accounts">
-                <div className="account-dropdown-header">
-                  <span>Accounts ({savedAccounts.length})</span>
-                </div>
-
-                <div className="account-dropdown-list">
-                  {savedAccounts.map((acc) => {
-                    const isActive = acc.id === account.id;
+              {filteredSuggestions.length > 0 && (
+                <>
+                  {matchingHistory.length > 0 && (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ fontWeight: 600, px: 1.75, pt: 1, pb: 0.5, display: "block" }}
+                    >
+                      Suggestions
+                    </Typography>
+                  )}
+                  {filteredSuggestions.map((s, idx) => {
+                    const combinedIdx = matchingHistory.length + idx;
                     return (
-                      <div
-                        key={acc.id}
-                        className={`account-dropdown-item ${isActive ? "account-dropdown-item-active" : ""}`}
+                      <Box
+                        key={`s-${s}`}
+                        role="option"
+                        aria-selected={activeIndex === combinedIdx}
+                        sx={{
+                          px: 0.75,
+                          bgcolor: activeIndex === combinedIdx ? "action.hover" : "transparent",
+                          "&:hover": { bgcolor: "action.hover" },
+                        }}
                       >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="account-dropdown-main"
-                          onClick={() => {
-                            setAccountMenuOpen(false);
-                            if (!isActive) onSwitchAccount(acc.id);
+                        <Button
+                          fullWidth
+                          color="inherit"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            submitSearch(s);
                           }}
+                          startIcon={<SearchIcon sx={{ fontSize: 16, color: "text.secondary" }} />}
+                          sx={{ justifyContent: "flex-start", fontWeight: 400, py: 0.65, px: 1 }}
                         >
-                          {acc.avatarUrl ? (
-                            <img src={acc.avatarUrl} alt={acc.displayName} className="account-avatar" />
-                          ) : (
-                            <span className="account-avatar account-avatar-fallback">
-                              <User size={13} />
-                            </span>
-                          )}
-                          <span className="account-dropdown-meta">
-                            <span className="account-dropdown-name">
-                              {acc.displayName}
-                              {acc.isLocal && <span className="local-badge">Local</span>}
-                              {acc.isPremium && (
-                                <Crown size={11} className="account-premium-inline" />
-                              )}
-                            </span>
-                            <span className="account-dropdown-handle">{acc.handle ?? acc.id}</span>
-                          </span>
-                          {isActive && <Check size={14} className="text-green" />}
-                        </button>
-                        {savedAccounts.length > 1 && (
-                          <button
-                            type="button"
-                            className="suggestion-remove-btn"
-                            title={`Remove ${acc.displayName}`}
-                            aria-label={`Remove ${acc.displayName}`}
-                            onClick={() => {
-                              setAccountMenuOpen(false);
-                              onRemoveAccount(acc.id);
-                            }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        )}
-                      </div>
+                          <Typography variant="body2" noWrap>
+                            {s}
+                          </Typography>
+                        </Button>
+                      </Box>
                     );
                   })}
-                </div>
+                </>
+              )}
+            </Paper>
+          )}
+        </Box>
 
-                <div className="account-dropdown-divider" />
+        {/* Right: Actions */}
+        <Stack
+          direction="row"
+          spacing={0.75}
+          sx={{ alignItems: "center", display: { xs: mobileSearchOpen ? "none" : "flex", md: "flex" } }}
+        >
+          <IconButton
+            size="small"
+            onClick={() => setMobileSearchOpen(true)}
+            aria-label="Search YouTube"
+            sx={{ display: { xs: "inline-flex", md: "none" } }}
+          >
+            <SearchIcon fontSize="small" />
+          </IconButton>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="video-action-item"
+          <Tooltip title={isDark ? "Switch to Light mode" : "Switch to Dark mode"}>
+            <IconButton
+              size="small"
+              onClick={toggleThemeMode}
+              aria-label={isDark ? "Switch to Light mode" : "Switch to Dark mode"}
+            >
+              {isDark ? (
+                <LightModeOutlinedIcon fontSize="small" />
+              ) : (
+                <DarkModeOutlinedIcon fontSize="small" />
+              )}
+            </IconButton>
+          </Tooltip>
+
+          {pwaInstallable && (
+            <Tooltip title="Install yt-rust app">
+              <IconButton
+                size="small"
+                color="primary"
+                onClick={() => void promptPwaInstall()}
+                aria-label="Install yt-rust app"
+              >
+                <InstallDesktopOutlinedIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
+
+          {account ? (
+            <>
+              <Button
+                className="account-pill"
+                variant="outlined"
+                color="inherit"
+                size="small"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                onClick={(e) => setAccountAnchorEl(e.currentTarget)}
+                title="Switch account or manage profile"
+                endIcon={<ExpandMoreIcon sx={{ fontSize: 16 }} />}
+                sx={{
+                  borderRadius: 99,
+                  borderColor: "divider",
+                  pl: 0.6,
+                  pr: 1,
+                  py: 0.35,
+                  gap: 0.75,
+                  minWidth: 0,
+                  maxWidth: 260,
+                }}
+              >
+                <Avatar
+                  src={account.avatarUrl ?? undefined}
+                  alt={account.displayName}
+                  sx={{ width: 24, height: 24, fontSize: 12 }}
+                >
+                  <PersonIcon sx={{ fontSize: 15 }} />
+                </Avatar>
+                <Typography
+                  variant="body2"
+                  noWrap
+                  sx={{ fontWeight: 600, display: { xs: "none", sm: "inline" }, maxWidth: 120 }}
+                >
+                  {account.displayName}
+                </Typography>
+                {account.isLocal && (
+                  <Chip
+                    size="small"
+                    label="Local"
+                    sx={{
+                      display: { xs: "none", sm: "inline-flex" },
+                      height: 18,
+                      fontSize: 10,
+                      "& .MuiChip-label": { px: 0.6 },
+                    }}
+                  />
+                )}
+                {account.isPremium && (
+                  <Chip
+                    size="small"
+                    color="warning"
+                    icon={<WorkspacePremiumIcon sx={{ fontSize: 12 }} />}
+                    label="Premium"
+                    sx={{
+                      display: { xs: "none", lg: "inline-flex" },
+                      height: 18,
+                      fontSize: 10,
+                      "& .MuiChip-label": { px: 0.6 },
+                    }}
+                  />
+                )}
+                {savedAccounts.length > 1 && (
+                  <Chip
+                    size="small"
+                    label={savedAccounts.length}
+                    sx={{ height: 18, fontSize: 10, minWidth: 18, "& .MuiChip-label": { px: 0.6 } }}
+                  />
+                )}
+              </Button>
+
+              <Menu
+                anchorEl={accountAnchorEl}
+                open={accountMenuOpen}
+                onClose={() => setAccountAnchorEl(null)}
+                slotProps={{ paper: { sx: { width: 280, mt: 0.75 } } }}
+              >
+                <Box sx={{ px: 2, py: 0.75 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                    Accounts ({savedAccounts.length})
+                  </Typography>
+                </Box>
+
+                {savedAccounts.map((acc) => {
+                  const isActive = acc.id === account.id;
+                  return (
+                    <MenuItem
+                      key={acc.id}
+                      selected={isActive}
+                      onClick={() => {
+                        setAccountAnchorEl(null);
+                        if (!isActive) onSwitchAccount(acc.id);
+                      }}
+                      sx={{ gap: 1, pr: savedAccounts.length > 1 ? 0.5 : 2 }}
+                    >
+                      <Avatar
+                        src={acc.avatarUrl ?? undefined}
+                        alt={acc.displayName}
+                        sx={{ width: 28, height: 28 }}
+                      >
+                        <PersonIcon sx={{ fontSize: 16 }} />
+                      </Avatar>
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
+                          <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>
+                            {acc.displayName}
+                          </Typography>
+                          {acc.isLocal && (
+                            <Chip
+                              size="small"
+                              label="Local"
+                              sx={{ height: 16, fontSize: 9.5, "& .MuiChip-label": { px: 0.5 } }}
+                            />
+                          )}
+                          {acc.isPremium && (
+                            <WorkspacePremiumIcon sx={{ fontSize: 14, color: "warning.main" }} />
+                          )}
+                        </Stack>
+                        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
+                          {acc.handle ?? acc.id}
+                        </Typography>
+                      </Box>
+                      {isActive && <CheckIcon fontSize="small" color="success" />}
+                      {savedAccounts.length > 1 && (
+                        <IconButton
+                          size="small"
+                          title={`Remove ${acc.displayName}`}
+                          aria-label={`Remove ${acc.displayName}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAccountAnchorEl(null);
+                            onRemoveAccount(acc.id);
+                          }}
+                        >
+                          <DeleteOutlinedIcon sx={{ fontSize: 16 }} />
+                        </IconButton>
+                      )}
+                    </MenuItem>
+                  );
+                })}
+
+                <Divider sx={{ my: 0.5 }} />
+
+                <MenuItem
                   onClick={() => {
-                    setAccountMenuOpen(false);
+                    setAccountAnchorEl(null);
                     onCreateLocalAccount();
                   }}
                 >
-                  <UserPlus size={14} />
-                  <span>Create local account</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="video-action-item"
+                  <ListItemIcon>
+                    <PersonAddOutlinedIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Create local account</ListItemText>
+                </MenuItem>
+
+                <MenuItem
                   onClick={() => {
-                    setAccountMenuOpen(false);
+                    setAccountAnchorEl(null);
                     onAddAccount();
                   }}
                 >
-                  <UserPlus size={14} />
-                  <span>Add Google account</span>
-                </button>
+                  <ListItemIcon>
+                    <PersonAddOutlinedIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Add Google account</ListItemText>
+                </MenuItem>
+
                 {!account.isLocal && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="video-action-item"
+                  <MenuItem
                     onClick={() => {
-                      setAccountMenuOpen(false);
+                      setAccountAnchorEl(null);
                       onRefreshAccount();
                     }}
                   >
-                    <RefreshCw size={14} />
-                    <span>Refresh profile &amp; Premium</span>
-                  </button>
+                    <ListItemIcon>
+                      <RefreshIcon fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>Refresh profile &amp; Premium</ListItemText>
+                  </MenuItem>
                 )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="video-action-item video-action-danger"
+
+                <MenuItem
                   onClick={() => {
-                    setAccountMenuOpen(false);
+                    setAccountAnchorEl(null);
                     onSignOut();
                   }}
+                  sx={{ color: "error.main" }}
                 >
-                  <LogOut size={14} />
-                  <span>Sign out of all accounts</span>
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          <button className="chip-button" onClick={onOpenSignIn}>
-            <User size={14} />
-            <span className="signin-btn-label">Sign in</span>
-          </button>
-        )}
+                  <ListItemIcon sx={{ color: "error.main" }}>
+                    <LogoutIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Sign out of all accounts</ListItemText>
+                </MenuItem>
+              </Menu>
+            </>
+          ) : (
+            <Button
+              variant="outlined"
+              color="inherit"
+              size="small"
+              onClick={onOpenSignIn}
+              startIcon={<PersonIcon fontSize="small" />}
+              sx={{ borderRadius: 99, borderColor: "divider" }}
+            >
+              Sign in
+            </Button>
+          )}
 
-        {lockEnabled && onLockNow && (
-          <button
-            type="button"
-            className="icon-button"
-            onClick={onLockNow}
-            title="Lock yt-rust"
-            aria-label="Lock yt-rust"
-          >
-            <Lock size={16} />
-          </button>
-        )}
+          {lockEnabled && onLockNow && (
+            <Tooltip title="Lock yt-rust">
+              <IconButton size="small" onClick={onLockNow} aria-label="Lock yt-rust">
+                <LockOutlinedIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
 
-        <button
-          className="icon-button topbar-info-btn"
-          onClick={onOpenAbout}
-          title="About & Build Info"
-          aria-label="About & Build Info"
-        >
-          <Info size={18} />
-          <span className="topbar-ver">{appInfo ? `v${appInfo.version}` : "v0.8.12"}</span>
-        </button>
-      </div>
-    </header>
+          <Tooltip title="About & Build Info">
+            <Button
+              color="inherit"
+              size="small"
+              onClick={onOpenAbout}
+              aria-label="About & Build Info"
+              startIcon={<InfoOutlinedIcon fontSize="small" />}
+              sx={{
+                borderRadius: 99,
+                minWidth: 0,
+                px: 1,
+                color: "text.secondary",
+                fontSize: 12,
+              }}
+            >
+              <Box component="span" sx={{ display: { xs: "none", sm: "inline" } }}>
+                {appInfo ? `v${appInfo.version}` : "v0.9.1"}
+              </Box>
+            </Button>
+          </Tooltip>
+        </Stack>
+      </Toolbar>
+    </AppBar>
   );
 }

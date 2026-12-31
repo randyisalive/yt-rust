@@ -1,4 +1,24 @@
-import { Bookmark, Clock, HardDrive, Heart, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import AccessTimeOutlinedIcon from "@mui/icons-material/AccessTimeOutlined";
+import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
+import BookmarkIcon from "@mui/icons-material/Bookmark";
+import BookmarkBorderOutlinedIcon from "@mui/icons-material/BookmarkBorderOutlined";
+import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
+import FavoriteBorderOutlinedIcon from "@mui/icons-material/FavoriteBorderOutlined";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
+import IconButton from "@mui/material/IconButton";
+import LinearProgress from "@mui/material/LinearProgress";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Tooltip from "@mui/material/Tooltip";
+import Typography from "@mui/material/Typography";
+import { FONT_MONO } from "../../theme";
 import type { CachedVideoEntry, FeedResponse, SmartCacheStatus, VideoSummary } from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 import { ScrollableBar } from "../ui/ScrollableBar";
@@ -63,6 +83,13 @@ function cachedEntryToVideoSummary(entry: CachedVideoEntry): VideoSummary {
     percentWatched: 0,
     updatedAt: entry.completedAt ?? entry.createdAt,
   };
+}
+
+function statusChipColor(status: CachedVideoEntry["status"]): "success" | "info" | "error" | "default" {
+  if (status === "ready") return "success";
+  if (status === "downloading") return "info";
+  if (status === "failed") return "error";
+  return "default";
 }
 
 export function LibraryView({
@@ -132,250 +159,338 @@ export function LibraryView({
   };
 
   return (
-    <div className="feed-container">
-      <div className="feed-toolbar">
-        <div className="feed-toolbar-left">
-          <h1>Library</h1>
-        </div>
+    <Stack spacing={2} sx={{ maxWidth: 1680, mx: "auto", width: "100%" }}>
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1.5 }}
+      >
+        <Typography variant="h5" component="h1" sx={{ fontWeight: 700 }}>
+          Library
+        </Typography>
 
-        <div className="feed-toolbar-actions">
+        <Stack direction="row" spacing={1}>
           {(activePlaylist === "CACHE" ? cacheItems.length > 0 : videos.length > 0) && (
-            <button
-              type="button"
-              className="ghost-toolbar-btn player-back-btn"
+            <Button
+              size="small"
+              variant="outlined"
+              color="inherit"
+              startIcon={<PlayArrowIcon fontSize="small" />}
               onClick={() => playLibraryAt(0)}
             >
-              <Play size={14} />
-              <span>Play All</span>
-            </button>
+              Play All
+            </Button>
           )}
-          <button className="primary-btn compact-btn" onClick={onRefresh} disabled={loading}>
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
+          <Button
+            size="small"
+            variant="contained"
+            color="primary"
+            onClick={onRefresh}
+            disabled={loading}
+            startIcon={
+              loading ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon fontSize="small" />
+            }
+          >
+            Refresh
+          </Button>
+        </Stack>
+      </Stack>
 
       <ScrollableBar ariaLabel="Library playlists">
-        <button
-          type="button"
-          className={`chip-button ${activePlaylist === "WTW" ? "chip-active" : ""}`}
+        <Chip
+          icon={
+            activePlaylist === "WTW" ? (
+              <BookmarkIcon sx={{ fontSize: 16 }} />
+            ) : (
+              <BookmarkBorderOutlinedIcon sx={{ fontSize: 16 }} />
+            )
+          }
+          label={`Want to Watch (${wantToWatchVideos.length})`}
+          size="small"
+          color={activePlaylist === "WTW" ? "primary" : "default"}
+          variant={activePlaylist === "WTW" ? "filled" : "outlined"}
           onClick={() => onChangePlaylist("WTW")}
-        >
-          <Bookmark size={14} fill={activePlaylist === "WTW" ? "currentColor" : "none"} />
-          <span>Want to Watch ({wantToWatchVideos.length})</span>
-        </button>
-        <button
-          type="button"
-          className={`chip-button ${activePlaylist === "CACHE" ? "chip-active" : ""}`}
+          sx={{ flexShrink: 0 }}
+        />
+        <Chip
+          icon={<StorageOutlinedIcon sx={{ fontSize: 16 }} />}
+          label={`Smart Downloads (${smartCacheStatus?.readyCount ?? 0})`}
+          size="small"
+          color={activePlaylist === "CACHE" ? "primary" : "default"}
+          variant={activePlaylist === "CACHE" ? "filled" : "outlined"}
           onClick={() => onChangePlaylist("CACHE")}
-        >
-          <HardDrive size={14} />
-          <span>Smart Downloads ({smartCacheStatus?.readyCount ?? 0})</span>
-        </button>
-        <button
-          type="button"
-          className={`chip-button ${activePlaylist === "WL" ? "chip-active" : ""}`}
+          sx={{ flexShrink: 0 }}
+        />
+        <Chip
+          icon={<AccessTimeOutlinedIcon sx={{ fontSize: 16 }} />}
+          label="Watch Later"
+          size="small"
+          color={activePlaylist === "WL" ? "primary" : "default"}
+          variant={activePlaylist === "WL" ? "filled" : "outlined"}
           onClick={() => onChangePlaylist("WL")}
-        >
-          <Clock size={14} />
-          <span>Watch Later</span>
-        </button>
-        <button
-          type="button"
-          className={`chip-button ${activePlaylist === "LL" ? "chip-active" : ""}`}
+          sx={{ flexShrink: 0 }}
+        />
+        <Chip
+          icon={<FavoriteBorderOutlinedIcon sx={{ fontSize: 16 }} />}
+          label="Liked Videos"
+          size="small"
+          color={activePlaylist === "LL" ? "primary" : "default"}
+          variant={activePlaylist === "LL" ? "filled" : "outlined"}
           onClick={() => onChangePlaylist("LL")}
-        >
-          <Heart size={14} />
-          <span>Liked Videos</span>
-        </button>
+          sx={{ flexShrink: 0 }}
+        />
       </ScrollableBar>
 
       {activePlaylist === "CACHE" ? (
-        <div className="smart-cache-panel">
-          <div className="smart-cache-summary-card">
-            <div className="smart-cache-summary-top">
-              <div>
-                <h2>
-                  <HardDrive size={16} />
-                  Smart Downloads
-                </h2>
-                <p className="muted-text">
+        <Stack spacing={2}>
+          <Paper variant="outlined" sx={{ p: 2, bgcolor: "background.card", display: "flex", flexDirection: "column", gap: 1.25 }}>
+            <Stack
+              direction={{ xs: "column", md: "row" }}
+              spacing={1.5}
+              sx={{ alignItems: { xs: "flex-start", md: "center" }, justifyContent: "space-between" }}
+            >
+              <Box>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", mb: 0.25 }}>
+                  <StorageOutlinedIcon fontSize="small" color="primary" />
+                  <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                    Smart Downloads
+                  </Typography>
+                </Stack>
+                <Typography variant="caption" color="text.secondary">
                   {smartCacheStatus?.readyCount ?? 0} ready ·{" "}
                   {smartCacheStatus?.downloadingCount ?? 0} downloading ·{" "}
                   {formatBytes(usedBytes)} / {formatBytes(maxBytes)} used
                   {smartCacheStatus?.ffmpegAvailable
                     ? " · ffmpeg ready (720p/1080p)"
                     : " · progressive MP4 mode (install ffmpeg for 720p/1080p)"}
-                </p>
-              </div>
-              <div className="smart-cache-summary-actions">
-                <button
-                  type="button"
-                  className="primary-btn compact-btn"
+                </Typography>
+              </Box>
+              <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="primary"
                   disabled={runningSmartDownload}
+                  startIcon={
+                    runningSmartDownload ? (
+                      <CircularProgress size={14} color="inherit" />
+                    ) : (
+                      <AutoAwesomeOutlinedIcon fontSize="small" />
+                    )
+                  }
                   onClick={onRunSmartDownload}
                 >
-                  <Sparkles size={13} className={runningSmartDownload ? "spin" : ""} />
-                  <span>{runningSmartDownload ? "Selecting…" : "Run AI Smart Download"}</span>
-                </button>
+                  {runningSmartDownload ? "Selecting…" : "Run AI Smart Download"}
+                </Button>
                 {cacheItems.length > 0 && (
-                  <button
-                    type="button"
-                    className="ghost-toolbar-btn settings-danger-btn"
+                  <Button
+                    size="small"
+                    color="error"
+                    startIcon={<DeleteOutlinedIcon fontSize="small" />}
                     onClick={onClearCachedVideos}
                   >
-                    <Trash2 size={13} />
-                    <span>Clear All</span>
-                  </button>
+                    Clear All
+                  </Button>
                 )}
-              </div>
-            </div>
+              </Stack>
+            </Stack>
 
-            <div className="smart-cache-storage-track">
-              <div className="smart-cache-storage-fill" style={{ width: `${usagePct}%` }} />
-            </div>
+            <LinearProgress variant="determinate" value={usagePct} sx={{ height: 6, borderRadius: 99 }} />
 
-            {smartDownloadMessage && (
-              <div className="smart-cache-status-msg">{smartDownloadMessage}</div>
-            )}
-          </div>
+            {smartDownloadMessage && <Alert severity="info" sx={{ py: 0.25 }}>{smartDownloadMessage}</Alert>}
+          </Paper>
 
           {cacheItems.length === 0 ? (
-            <div className="empty-state-card">
-              <h2>No cached videos yet</h2>
-              <p className="muted-text">
+            <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+              <Typography variant="h6" sx={{ fontWeight: 600, mb: 0.75 }}>
+                No cached videos yet
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
                 Configure your AI 9router endpoint in <strong>Settings → Smart Video Cache</strong>{" "}
                 and click <strong>Run AI Smart Download</strong>, or use{" "}
                 <strong>Download to Local Cache</strong> on any video card.
-              </p>
-            </div>
+              </Typography>
+            </Paper>
           ) : (
-            <div className="cached-video-list">
+            <Stack spacing={1.25}>
               {cacheItems.map((item, idx) => {
                 const isReady = item.status === "ready";
                 const isDownloading = item.status === "downloading" || item.status === "queued";
                 return (
-                  <article key={item.videoId} className="cached-video-row">
-                    <div
-                      className="cached-video-thumb-wrap"
+                  <Paper
+                    key={item.videoId}
+                    variant="outlined"
+                    sx={{
+                      p: 1.25,
+                      bgcolor: "background.card",
+                      display: "flex",
+                      flexDirection: { xs: "column", sm: "row" },
+                      gap: 1.5,
+                      alignItems: { xs: "stretch", sm: "center" },
+                    }}
+                  >
+                    <Box
                       role="button"
                       tabIndex={0}
                       onClick={() => playLibraryAt(idx)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          playLibraryAt(idx);
-                        }
+                        if (e.key === "Enter" || e.key === " ") playLibraryAt(idx);
+                      }}
+                      sx={{
+                        position: "relative",
+                        width: { xs: "100%", sm: 176 },
+                        aspectRatio: "16 / 9",
+                        borderRadius: 2,
+                        overflow: "hidden",
+                        bgcolor: "action.hover",
+                        flexShrink: 0,
+                        cursor: "pointer",
                       }}
                     >
-                      {item.thumbnailUrl ? (
-                        <img
+                      {item.thumbnailUrl && (
+                        <Box
+                          component="img"
                           src={item.thumbnailUrl}
                           alt={item.title}
-                          className="cached-video-thumb"
                           loading="lazy"
+                          sx={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                         />
-                      ) : (
-                        <div className="cached-video-thumb video-thumb-placeholder" />
                       )}
                       {item.durationText && (
-                        <span className="video-duration">{item.durationText}</span>
+                        <Box
+                          component="span"
+                          sx={{
+                            position: "absolute",
+                            bottom: 5,
+                            right: 5,
+                            px: 0.65,
+                            py: 0.15,
+                            borderRadius: 1,
+                            bgcolor: "rgba(0,0,0,0.82)",
+                            color: "#fff",
+                            fontSize: 11,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {item.durationText}
+                        </Box>
                       )}
-                    </div>
+                    </Box>
 
-                    <div className="cached-video-info">
-                      <div className="cached-video-title-row">
-                        <h3>{item.title}</h3>
-                        <span className={`cached-status-pill cached-status-${item.status}`}>
-                          {item.status === "ready"
-                            ? "Ready"
-                            : item.status === "downloading"
-                              ? `Downloading ${item.progressPercent}%`
-                              : item.status === "failed"
-                                ? "Failed"
-                                : "Queued"}
-                        </span>
-                      </div>
+                    <Stack spacing={0.5} sx={{ flex: 1, minWidth: 0 }}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start", justifyContent: "space-between" }}>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                          {item.title}
+                        </Typography>
+                        <Chip
+                          size="small"
+                          color={statusChipColor(item.status)}
+                          variant="outlined"
+                          label={
+                            isReady
+                              ? "Ready"
+                              : item.status === "downloading"
+                                ? `Downloading ${item.progressPercent}%`
+                                : item.status === "failed"
+                                  ? "Failed"
+                                  : "Queued"
+                          }
+                          sx={{ height: 20, fontSize: 11, flexShrink: 0 }}
+                        />
+                      </Stack>
 
-                      <div className="cached-video-meta">
-                        {item.channelTitle && <span>{item.channelTitle}</span>}
+                      <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap", color: "text.secondary" }}>
+                        {item.channelTitle && <Typography variant="caption">{item.channelTitle}</Typography>}
                         {item.publishedText && (
-                          <span className="video-uploaded-time">
-                            <Clock size={11} />
-                            {item.publishedText}
-                          </span>
+                          <Stack direction="row" spacing={0.35} sx={{ alignItems: "center" }}>
+                            <AccessTimeOutlinedIcon sx={{ fontSize: 12 }} />
+                            <Typography variant="caption">{item.publishedText}</Typography>
+                          </Stack>
                         )}
                         {item.qualityLabel && (
-                          <span className="updater-meta-badge">{item.qualityLabel}</span>
+                          <Chip size="small" label={item.qualityLabel} sx={{ height: 18, fontSize: 10.5 }} />
                         )}
                         {item.fileSizeBytes > 0 && (
-                          <span className="mono">{formatBytes(item.fileSizeBytes)}</span>
+                          <Typography variant="caption" sx={{ fontFamily: FONT_MONO }}>
+                            {formatBytes(item.fileSizeBytes)}
+                          </Typography>
                         )}
-                      </div>
+                      </Stack>
 
                       {item.aiSelected && item.aiReason && (
-                        <div className="cached-ai-reason">
-                          <Sparkles size={12} />
-                          <span>9router: {item.aiReason}</span>
-                        </div>
+                        <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", color: "info.main" }}>
+                          <AutoAwesomeOutlinedIcon sx={{ fontSize: 13 }} />
+                          <Typography variant="caption">9router: {item.aiReason}</Typography>
+                        </Stack>
                       )}
 
                       {isDownloading && (
-                        <div className="smart-cache-storage-track cached-item-progress">
-                          <div
-                            className="smart-cache-storage-fill"
-                            style={{ width: `${Math.max(4, item.progressPercent)}%` }}
-                          />
-                        </div>
+                        <LinearProgress
+                          variant="determinate"
+                          value={Math.max(4, item.progressPercent)}
+                          sx={{ height: 5, borderRadius: 99 }}
+                        />
                       )}
 
                       {item.status === "failed" && item.errorMessage && (
-                        <div className="update-error-text">{item.errorMessage}</div>
+                        <Typography variant="caption" color="error.main">
+                          {item.errorMessage}
+                        </Typography>
                       )}
-                    </div>
+                    </Stack>
 
-                    <div className="cached-video-actions">
-                      <button
-                        type="button"
-                        className={isReady ? "primary-btn compact-btn" : "ghost-toolbar-btn"}
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", flexShrink: 0 }}>
+                      <Button
+                        size="small"
+                        variant={isReady ? "contained" : "outlined"}
+                        color={isReady ? "primary" : "inherit"}
+                        startIcon={<PlayArrowIcon fontSize="small" />}
                         onClick={() => playLibraryAt(idx)}
                       >
-                        <Play size={13} />
-                        <span>{isReady ? "Play Offline" : "Watch Online"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        title="Delete cached video"
-                        aria-label={`Delete ${item.title}`}
-                        onClick={() => onDeleteCachedVideo(item.videoId)}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </article>
+                        {isReady ? "Play Offline" : "Watch Online"}
+                      </Button>
+                      <Tooltip title="Delete cached video">
+                        <IconButton
+                          size="small"
+                          aria-label={`Delete ${item.title}`}
+                          onClick={() => onDeleteCachedVideo(item.videoId)}
+                        >
+                          <DeleteOutlinedIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    </Stack>
+                  </Paper>
                 );
               })}
-            </div>
+            </Stack>
           )}
-        </div>
+        </Stack>
       ) : videos.length === 0 ? (
-        <div className="empty-state-card">
-          <h2>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: "center", bgcolor: "background.card" }}>
+          <Typography variant="h6" sx={{ fontWeight: 600, mb: 0.75 }}>
             {loading
               ? "Loading playlist..."
               : activePlaylist === "WTW"
                 ? "No videos tagged Want to Watch yet"
                 : "No videos in this playlist yet"}
-          </h2>
+          </Typography>
           {activePlaylist === "WTW" && (
-            <p className="muted-text">
+            <Typography variant="body2" color="text.secondary">
               Click the bookmark icon on any video card or inside the player to save it here.
-            </p>
+            </Typography>
           )}
-        </div>
+        </Paper>
       ) : (
-        <div className="video-grid">
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: {
+              xs: "1fr",
+              sm: "repeat(auto-fill, minmax(270px, 1fr))",
+              lg: "repeat(auto-fill, minmax(290px, 1fr))",
+            },
+            gap: { xs: 1.5, sm: 2 },
+          }}
+        >
           {videos.map((video, idx) => (
             <VideoCard
               key={video.id}
@@ -393,8 +508,8 @@ export function LibraryView({
               hoverPreviewEnabled={hoverPreviewEnabled}
             />
           ))}
-        </div>
+        </Box>
       )}
-    </div>
+    </Stack>
   );
 }

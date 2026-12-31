@@ -1,5 +1,19 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, Play, X } from "lucide-react";
+import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
+import CloseIcon from "@mui/icons-material/Close";
+import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Checkbox from "@mui/material/Checkbox";
+import Dialog from "@mui/material/Dialog";
+import DialogActions from "@mui/material/DialogActions";
+import DialogContent from "@mui/material/DialogContent";
+import DialogTitle from "@mui/material/DialogTitle";
+import FormControlLabel from "@mui/material/FormControlLabel";
+import IconButton from "@mui/material/IconButton";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import type { VideoSummary } from "../../types/app";
 
 interface SwitchVideoModalProps {
@@ -24,75 +38,138 @@ export function SwitchVideoModal({
   useEffect(() => {
     if (!currentVideo || !nextVideo) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
       if (e.key === "Enter") onConfirm(dontAskAgain);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentVideo, nextVideo, onCancel, onConfirm, dontAskAgain]);
+  }, [currentVideo, nextVideo, onConfirm, dontAskAgain]);
 
-  if (!currentVideo || !nextVideo) return null;
+  const open = Boolean(currentVideo && nextVideo);
 
   return (
-    <div className="modal-backdrop" onClick={onCancel} role="dialog" aria-modal="true">
-      <div className="switch-modal-panel" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div>
-            <h2>Switch to a new video?</h2>
-            <p className="muted-text">
+    <Dialog open={open} onClose={onCancel} fullWidth maxWidth="sm">
+      {currentVideo && nextVideo && (
+        <>
+          <DialogTitle sx={{ pr: 6 }}>
+            <Typography variant="h6" component="span" sx={{ fontWeight: 700, display: "block" }}>
+              Switch to a new video?
+            </Typography>
+            <Typography variant="body2" color="text.secondary" component="span">
               Playing this video will replace what you&apos;re currently watching.
-            </p>
-          </div>
-          <button className="icon-button" onClick={onCancel} aria-label="Close">
-            <X size={18} />
-          </button>
-        </div>
+            </Typography>
+            <IconButton
+              onClick={onCancel}
+              aria-label="Close"
+              size="small"
+              sx={{ position: "absolute", right: 12, top: 12 }}
+            >
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          </DialogTitle>
 
-        <div className="switch-compare">
-          <div className="switch-card">
-            <span className="switch-label">Currently playing</span>
-            {currentVideo.thumbnailUrl && (
-              <img src={currentVideo.thumbnailUrl} alt={currentVideo.title} className="switch-thumb" />
-            )}
-            <div className="switch-title">{currentVideo.title}</div>
-            <div className="switch-channel">{currentVideo.channelTitle ?? "YouTube"}</div>
-          </div>
+          <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            <Stack
+              direction={{ xs: "column", sm: "row" }}
+              spacing={1.5}
+              sx={{ alignItems: "center" }}
+            >
+              <Paper variant="outlined" sx={{ flex: 1, p: 1.25, width: "100%", bgcolor: "background.default" }}>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: "block", mb: 0.75, fontWeight: 600, textTransform: "uppercase" }}
+                >
+                  Currently playing
+                </Typography>
+                {currentVideo.thumbnailUrl && (
+                  <Box
+                    component="img"
+                    src={currentVideo.thumbnailUrl}
+                    alt={currentVideo.title}
+                    sx={{ width: "100%", aspectRatio: "16 / 9", objectFit: "cover", borderRadius: 1.5, mb: 1 }}
+                  />
+                )}
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  {currentVideo.title}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {currentVideo.channelTitle ?? "YouTube"}
+                </Typography>
+              </Paper>
 
-          <ArrowRight size={20} className="switch-arrow" />
+              <ArrowForwardIcon
+                sx={{
+                  color: "text.secondary",
+                  transform: { xs: "rotate(90deg)", sm: "none" },
+                  flexShrink: 0,
+                }}
+              />
 
-          <div className="switch-card switch-card-next">
-            <span className="switch-label switch-label-accent">Selected video</span>
-            {nextVideo.thumbnailUrl && (
-              <img src={nextVideo.thumbnailUrl} alt={nextVideo.title} className="switch-thumb" />
-            )}
-            <div className="switch-title">{nextVideo.title}</div>
-            <div className="switch-channel">{nextVideo.channelTitle ?? "YouTube"}</div>
-          </div>
-        </div>
+              <Paper
+                variant="outlined"
+                sx={{
+                  flex: 1,
+                  p: 1.25,
+                  width: "100%",
+                  borderColor: "primary.main",
+                  bgcolor: "background.default",
+                }}
+              >
+                <Typography
+                  variant="caption"
+                  color="primary.main"
+                  sx={{ display: "block", mb: 0.75, fontWeight: 700, textTransform: "uppercase" }}
+                >
+                  Selected video
+                </Typography>
+                {nextVideo.thumbnailUrl && (
+                  <Box
+                    component="img"
+                    src={nextVideo.thumbnailUrl}
+                    alt={nextVideo.title}
+                    sx={{ width: "100%", aspectRatio: "16 / 9", objectFit: "cover", borderRadius: 1.5, mb: 1 }}
+                  />
+                )}
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  {nextVideo.title}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {nextVideo.channelTitle ?? "YouTube"}
+                </Typography>
+              </Paper>
+            </Stack>
 
-        <label className="switch-remember">
-          <input
-            type="checkbox"
-            checked={dontAskAgain}
-            onChange={(e) => setDontAskAgain(e.target.checked)}
-          />
-          <span>Don&apos;t ask again (can be changed in Settings)</span>
-        </label>
+            <FormControlLabel
+              control={
+                <Checkbox
+                  checked={dontAskAgain}
+                  onChange={(e) => setDontAskAgain(e.target.checked)}
+                  size="small"
+                />
+              }
+              label={
+                <Typography variant="body2" color="text.secondary">
+                  Don&apos;t ask again (can be changed in Settings)
+                </Typography>
+              }
+            />
+          </DialogContent>
 
-        <div className="switch-actions">
-          <button type="button" className="ghost-toolbar-btn" onClick={onCancel}>
-            Keep Watching
-          </button>
-          <button
-            type="button"
-            className="primary-btn"
-            onClick={() => onConfirm(dontAskAgain)}
-          >
-            <Play size={14} fill="currentColor" strokeWidth={0} />
-            <span>Play New Video</span>
-          </button>
-        </div>
-      </div>
-    </div>
+          <DialogActions sx={{ px: 3, pb: 2 }}>
+            <Button color="inherit" onClick={onCancel}>
+              Keep Watching
+            </Button>
+            <Button
+              variant="contained"
+              color="primary"
+              startIcon={<PlayArrowIcon fontSize="small" />}
+              onClick={() => onConfirm(dontAskAgain)}
+            >
+              Play New Video
+            </Button>
+          </DialogActions>
+        </>
+      )}
+    </Dialog>
   );
 }

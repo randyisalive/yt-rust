@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Maximize2, X } from "lucide-react";
+import CloseIcon from "@mui/icons-material/Close";
+import OpenInFullIcon from "@mui/icons-material/OpenInFull";
+import Box from "@mui/material/Box";
+import IconButton from "@mui/material/IconButton";
+import Stack from "@mui/material/Stack";
+import Tooltip from "@mui/material/Tooltip";
+import Typography from "@mui/material/Typography";
 import { closeNativePip, getPipState, onPipLoad, updatePipTime } from "../../lib/ipc";
 import type { PipPayload } from "../../types/app";
 
@@ -108,51 +114,98 @@ export function PipWindowApp() {
   };
 
   return (
-    <div className="pip-window-shell">
-      <div
-        className="pip-window-chrome"
+    <Box
+      sx={{
+        position: "relative",
+        width: "100vw",
+        height: "100vh",
+        borderRadius: 3,
+        overflow: "hidden",
+        bgcolor: "#000",
+        border: "1px solid rgba(255, 255, 255, 0.16)",
+        "&:hover .pip-chrome": { opacity: 1 },
+      }}
+    >
+      <Stack
+        direction="row"
+        className="pip-chrome"
         data-tauri-drag-region
         onDoubleClick={handleReturn}
+        sx={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          zIndex: 10,
+          alignItems: "center",
+          justifyContent: "space-between",
+          px: 1.25,
+          py: 0.75,
+          background: "linear-gradient(to bottom, rgba(0,0,0,0.78), rgba(0,0,0,0))",
+          opacity: 0,
+          transition: "opacity 160ms ease",
+        }}
       >
-        <span className="pip-window-title" data-tauri-drag-region title={pip?.title ?? ""}>
+        <Typography
+          variant="caption"
+          noWrap
+          data-tauri-drag-region
+          title={pip?.title ?? ""}
+          sx={{ color: "#fff", fontWeight: 600, maxWidth: "75%" }}
+        >
           {pip?.title ?? "Picture-in-Picture"}
-        </span>
-        <div className="pip-window-actions">
-          <button
-            type="button"
-            className="pip-window-btn"
-            onClick={handleReturn}
-            title="Return to yt-rust (Esc)"
-            aria-label="Return to main window"
-          >
-            <Maximize2 size={13} />
-          </button>
-          <button
-            type="button"
-            className="pip-window-btn pip-window-btn-close"
-            onClick={handleClose}
-            title="Close Picture-in-Picture"
-            aria-label="Close Picture-in-Picture"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      </div>
+        </Typography>
+        <Stack direction="row" spacing={0.5}>
+          <Tooltip title="Return to yt-rust (Esc)">
+            <IconButton
+              size="small"
+              onClick={handleReturn}
+              aria-label="Return to main window"
+              sx={{ color: "#fff", bgcolor: "rgba(0,0,0,0.45)", "&:hover": { bgcolor: "rgba(0,0,0,0.72)" } }}
+            >
+              <OpenInFullIcon sx={{ fontSize: 14 }} />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title="Close Picture-in-Picture">
+            <IconButton
+              size="small"
+              onClick={handleClose}
+              aria-label="Close Picture-in-Picture"
+              sx={{ color: "#fff", bgcolor: "rgba(0,0,0,0.45)", "&:hover": { bgcolor: "primary.main" } }}
+            >
+              <CloseIcon sx={{ fontSize: 15 }} />
+            </IconButton>
+          </Tooltip>
+        </Stack>
+      </Stack>
 
       {pip ? (
-        <iframe
+        <Box
+          component="iframe"
           key={pip.embedUrl}
           ref={iframeRef}
-          className="pip-window-iframe"
           src={pip.embedUrl}
           title={pip.title}
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
           allowFullScreen
           referrerPolicy="strict-origin-when-cross-origin"
+          sx={{ width: "100%", height: "100%", border: 0, display: "block", bgcolor: "#000" }}
         />
       ) : (
-        <div className="pip-window-loading">Starting Picture-in-Picture…</div>
+        <Box
+          sx={{
+            width: "100%",
+            height: "100%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: "rgba(255,255,255,0.72)",
+            fontSize: 13,
+          }}
+        >
+          Starting Picture-in-Picture…
+        </Box>
       )}
-    </div>
+    </Box>
   );
 }
