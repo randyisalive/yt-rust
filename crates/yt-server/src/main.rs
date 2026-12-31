@@ -525,14 +525,14 @@ async fn main() {
         .route("/data/import", post(data_import_handler))
         .route("/data/reset", post(data_reset_handler));
 
-    let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
+    let spa_router = build_static_router(&static_dir);
     let log_dir_display = state.log_dir.display().to_string();
 
     let app = Router::new()
         .nest("/api", api)
         .route("/embed/{id}", get(embed_handler))
         .route("/stream/{token}", get(stream_passthrough_handler))
-        .fallback_service(spa)
+        .merge(spa_router)
         .layer(middleware::from_fn_with_state(state.clone(), access_lock_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), bandwidth_middleware))
         .layer(CorsLayer::permissive())
@@ -2401,10 +2401,80 @@ async fn data_reset_handler(State(state): State<ServerState>) -> Response {
     }
 }
 
+async fn serve_static_asset_with_headers(
+    path: PathBuf,
+    content_type: &'static str,
+    cache_control: &'static str,
+) -> Response {
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, cache_control),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Not Found").into_response(),
+    }
+}
+
+fn build_static_router<S>(static_dir: &std::path::Path) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let manifest_path = static_dir.join("manifest.webmanifest");
+    let sw_path = static_dir.join("sw.js");
+    let assets_dir = ServeDir::new(static_dir.join("assets"));
+    let icons_dir = ServeDir::new(static_dir.join("icons"));
+    let spa = ServeDir::new(static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
+
+    Router::new()
+        .route(
+            "/manifest.webmanifest",
+            get(move || {
+                let path = manifest_path.clone();
+                async move {
+                    serve_static_asset_with_headers(path, "application/manifest+json", "no-cache")
+                        .await
+                }
+            }),
+        )
+        .route(
+            "/sw.js",
+            get(move || {
+                let path = sw_path.clone();
+                async move {
+                    serve_static_asset_with_headers(
+                        path,
+                        "text/javascript; charset=utf-8",
+                        "no-cache",
+                    )
+                    .await
+                }
+            }),
+        )
+        .nest_service("/assets", assets_dir)
+        .nest_service("/icons", icons_dir)
+        .fallback_service(spa)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::open_rolling_log_appender;
+    use super::{build_static_router, open_rolling_log_appender};
+    use axum::Router;
     use std::path::PathBuf;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn raw_get(addr: std::net::SocketAddr, path: &str) -> String {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        resp
+    }
 
     #[test]
     fn falls_back_when_preferred_log_dir_is_unwritable() {
@@ -2418,5 +2488,44 @@ mod tests {
         assert!(appender.is_some());
 
         let _ = std::fs::remove_dir_all(&temp_data);
+    }
+
+    #[tokio::test]
+    async fn pwa_static_assets_use_expected_headers_and_no_spa_fallback() {
+        let temp_dist =
+            std::env::temp_dir().join(format!("yt-rust-static-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dist);
+        std::fs::create_dir_all(temp_dist.join("icons")).unwrap();
+        std::fs::write(temp_dist.join("index.html"), "<html>spa</html>").unwrap();
+        std::fs::write(temp_dist.join("manifest.webmanifest"), r#"{"name":"yt-rust"}"#).unwrap();
+        std::fs::write(temp_dist.join("sw.js"), "self.addEventListener('fetch', () => {});").unwrap();
+
+        let app: Router<()> = build_static_router(&temp_dist);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let manifest = raw_get(addr, "/manifest.webmanifest").await;
+        assert!(manifest.starts_with("HTTP/1.1 200 OK"), "{manifest}");
+        assert!(manifest.to_lowercase().contains("content-type: application/manifest+json"), "{manifest}");
+        assert!(manifest.to_lowercase().contains("cache-control: no-cache"), "{manifest}");
+
+        let sw = raw_get(addr, "/sw.js").await;
+        assert!(sw.starts_with("HTTP/1.1 200 OK"), "{sw}");
+        assert!(sw.to_lowercase().contains("content-type: text/javascript; charset=utf-8"), "{sw}");
+        assert!(sw.to_lowercase().contains("cache-control: no-cache"), "{sw}");
+
+        let missing_icon = raw_get(addr, "/icons/missing.png").await;
+        assert!(missing_icon.starts_with("HTTP/1.1 404 Not Found"), "{missing_icon}");
+        assert!(!missing_icon.contains("<html>spa</html>"), "{missing_icon}");
+
+        let spa_route = raw_get(addr, "/subscriptions").await;
+        assert!(spa_route.starts_with("HTTP/1.1 200 OK"), "{spa_route}");
+        assert!(spa_route.contains("<html>spa</html>"), "{spa_route}");
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&temp_dist);
     }
 }
