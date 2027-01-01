@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=yt-rust
+Comment=Desktop YouTube client powered by Rust and Tauri v2
+Exec=yt-rust
+Icon=yt-rust
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;
+StartupWMClass=yt-rust
+Keywords=youtube;video;streaming;

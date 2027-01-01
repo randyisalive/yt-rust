@@ -1,0 +1,73 @@
+# Maintainer: randyisalive
+pkgname=yt-rust
+pkgver=0.9.1
+pkgrel=1
+pkgdesc='Fast desktop YouTube client powered by Rust, Tauri v2, and React'
+arch=('x86_64' 'aarch64')
+url='https://github.com/randyisalive/yt-rust'
+license=('MIT')
+depends=(
+  'cairo'
+  'desktop-file-utils'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libsecret'
+  'libsoup3'
+  'pango'
+  'webkit2gtk-4.1'
+)
+makedepends=(
+  'cargo'
+  'git'
+  'librsvg'
+  'nodejs'
+  'npm'
+  'openssl'
+  'pkgconf'
+)
+optdepends=(
+  'libayatana-appindicator: system tray icon support'
+  'gnome-keyring: Secret Service backend for GNOME/GTK desktops'
+  'kwallet: Secret Service backend for KDE Plasma'
+  'gst-plugins-good: additional GStreamer codecs for WebKit media playback'
+  'gst-plugins-bad: additional GStreamer codecs for WebKit media playback'
+  'gst-libav: FFmpeg-based GStreamer codecs for H.264/AAC playback'
+)
+options=('!lto')
+source=(
+  "${pkgname}::git+${url}.git#tag=v${pkgver}"
+  'yt-rust.desktop'
+)
+sha256sums=(
+  'SKIP'
+  'edc1c46ce0b0ef2e4f2c3714b71d41b66edf604d2c0a3679f30c8c943995f0e7'
+)
+
+prepare() {
+  cd "$pkgname"
+  export CARGO_HOME="$srcdir/.cargo"
+  export npm_config_cache="$srcdir/.npm"
+  npm ci --no-audit --no-fund
+  cargo fetch --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export CARGO_HOME="$srcdir/.cargo"
+  export CARGO_TARGET_DIR=target
+  export npm_config_cache="$srcdir/.npm"
+  npm run tauri build -- --no-bundle
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "$srcdir/yt-rust.desktop" "$pkgdir/usr/share/applications/yt-rust.desktop"
+  install -Dm644 "src-tauri/icons/32x32.png" "$pkgdir/usr/share/icons/hicolor/32x32/apps/$pkgname.png"
+  install -Dm644 "src-tauri/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/$pkgname.png"
+  install -Dm644 "src-tauri/icons/128x128@2x.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/$pkgname.png"
+  install -Dm644 "src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/$pkgname.png"
+}

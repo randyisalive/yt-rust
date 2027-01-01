@@ -1,0 +1,5 @@
+src/
+pkg/
+yt-rust/
+*.pkg.tar.*
+*.tar.gz

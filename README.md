@@ -30,6 +30,17 @@ cargo clippy --workspace --all-targets
 
 > On macOS with Homebrew `rustup`, add `/opt/homebrew/opt/rustup/bin` to your `PATH` before running `cargo` or `npm run tauri dev`.
 
+## Arch Linux Installation (`packaging/arch/`)
+
+Install `yt-rust` as a native package on Arch Linux (or Arch-based distros like CachyOS / EndeavourOS) using `makepkg`:
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
+See [packaging/arch/README.md](./packaging/arch/README.md) for installed paths, updates, optional dependencies (tray icon, Secret Service keyring, GStreamer codecs), and uninstalling.
+
 ## Docker Compose Deployment (Self-Hosted Server)
 
 Deploy `yt-rust` as a lightweight headless Rust + React web server (`crates/yt-server`) with built-in bandwidth monitoring and multi-account support:
