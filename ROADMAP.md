@@ -25,10 +25,14 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v0.1.0** | Foundation & Versioning | Tauri v2 + Rust workspace + React TS + in-app version badge | `[x]` | `v0.1.0` |
 | **v0.2.0** | 1-Click Google Onboarding | Simple Google Sign-In, OS Keychain storage, Premium detection | `[x]` | `v0.2.0` |
 | **v0.3.0** | Rust InnerTube & Cache | HTTP/2 InnerTube client + SQLite Stale-While-Revalidate cache | `[x]` | `v0.3.0` |
+| **v0.3.1** | macOS Sign-In Cookie Fix | Main-thread `WKWebView` cookie reads, broader cookie matching, diagnostic logging | `[x]` | `v0.3.1` |
 | **v0.4.0** | Fast Player & Premium | Local Rust stream proxy, MSE player, `1080p Premium` & 4K streams | `[x]` | `v0.4.0` |
 | **v0.5.0** | Subscriptions & Channels | Account subscriptions feed, sidebar channels, channel tabs | `[x]` | `v0.5.0` |
 | **v0.6.0** | Watch History & Channel Progress | Account history, per-channel watched filters, two-way watch sync | `[x]` | `v0.6.0` |
-| **v0.7.0** | Search, Playlists & Queue | Instant search, Watch Later / Liked playlists, `Cmd+K` palette | `[x]` | `v0.7.0` |
+| **v0.7.0** | Search, Playlists & Queue | Instant search, Watch Later / Liked playlists, `Cmd+K` palette, pre-1.0 CI/CD & updater baseline | `[x]` | `v0.7.0` |
+| **v0.7.1** | macOS Playback Fix | Multi-client fallback (`ANDROID` → `IOS` → `WEB`), H.264/AAC priority, normalized proxy headers | `[x]` | `v0.7.1` |
+| **v0.7.2** | Playback 403 & Feed Parsing | Default Premium Player, 1 MiB Range clamping, full `lockupViewModel` parser | `[x]` | `v0.7.2` |
+| **v0.7.3** | In-App Changelog Page | Compile-time embedded `CHANGELOG.md` viewer with live search & badges | `[x]` | `v0.7.3` |
 | **v0.8.0** | Speed & UI/UX Multitasking | Hover prefetch, mini-player, universal PiP, scrollable navbars, mobile UX, infinite scroll, Home `For You` / `Selected Subscriptions` modes | `[x]` | `v0.8.0` |
 | **v0.8.1** | macOS Native App Support | Native macOS window chrome, AppKit menus, media keys / Now Playing, `.icns` + Universal `.dmg`, code signing & notarization | `[x]` | `v0.8.1` |
 | **v0.8.2** | Keychain & Error 153 Fix | Zero-prompt local session store and localhost `/embed` wrapper eliminating YouTube Error 153 | `[x]` | `v0.8.2` |
@@ -42,8 +46,15 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v0.8.10** | Mini-Player Scale, Search History & Resource Log | Half-scale Mini-Player YouTube controls, search history + recommendation autocomplete, `React.memo` low-resource optimization & `resources.log` | `[x]` | `v0.8.10` |
 | **v0.8.11** | Root Logs & Remove Rust Proxy Player | Write `yt-rust.log` & `resources.log` to `<repo-root>/logs/`, remove dual-element Rust Proxy video player mode | `[x]` | `v0.8.11` |
 | **v0.8.12** | Card Menu UX, Multi-Account, Bandwidth & Docker | Labeled `⋮` action menus, switchable 2+ accounts, toggleable Stats for nerds (off by default), expand auto-scroll, bandwidth monitoring & Docker Compose server | `[x]` | `v0.8.12` |
-| **v0.9.0** | Updater & Resilience | Auto-updater polish, release QA & InnerTube client resilience | `[ ]` | `v0.9.0` |
-| **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation | `[ ]` | `v1.0.0` |
+| **v0.8.13** | Signed Auto-Update & Stability Fixes | Ed25519-signed macOS auto-updater, Error 150 `localhost` fix, Docker startup/OOM/`libdbus` fixes, mobile player & Developer mode | `[x]` | `v0.8.13` |
+| **v0.8.14** | Native PiP & Updater Diagnostics | Native always-on-top macOS PiP window (`⌘⇧P`) and GitHub auto-updater status checker | `[x]` | `v0.8.14` |
+| **v0.8.15** | Automated Cloud Releases | Auto-release on `main` version bumps with version-sync checks & `npm run bump` | `[x]` | `v0.8.15` |
+| **v0.8.17** | Smart Downloads, Lock, Data Transfer & Tabs | 9router AI Smart Downloads (`yt-dlp`/`ffmpeg`/403 bypass), PIN/password lock, import/export, tabbed Settings, infinite watch recs & filterable Changelog | `[x]` | `v0.8.17` |
+| **v0.8.18** | Channel & AI Playlists & Reset | Creator playlists tab, 9router AI Channel Playlists, and transactional Reset Local Data | `[x]` | `v0.8.18` |
+| **v0.9.0** | Playlist Playback & Player Overhaul | Continuous playlist queue, Prev/Next, Share, collapsible Collection menu, search error handling & channel name self-healing | `[x]` | `v0.9.0` |
+| **v0.9.1** | Video Card Context Menu Fix | `document.body` portal menu with viewport-aware flip/clamp & `--z-popover` layering | `[x]` | `v0.9.1` |
+| **Unreleased** | Local For You Ranking Engine | `LocalFeedSignals`, `rank_local_candidates`, rotating sub sampling, 4 clean seeds, 120s `yt-server` SWR & `/next` WEB headers | `[~]` | `Unreleased` |
+| **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation & final QA sign-off | `[ ]` | `v1.0.0` |
 
 ---
 
@@ -98,9 +109,9 @@ To ensure progress and app versions are always visible in code, Git, and the run
 3. **Compile-Time Build Metadata (`build.rs`)**:
    - Rust's `build.rs` embeds `CARGO_PKG_VERSION`, short Git commit hash, build profile (`debug`/`release`), and build date into the binary.
    - Exposed via Tauri command `get_app_info()` and rendered in:
-     - Bottom-left sidebar version pill (e.g., `v0.6.0 (f83c91a)`).
+     - Top bar / **About yt-rust** modal (sidebar version pill was removed in `v0.9.0`).
      - Onboarding screen footer.
-     - `Settings -> About & Changelog` modal.
+     - `Settings -> Updates` / `About & Changelog` modal.
 4. **Changelog Discipline**:
    - Maintain `CHANGELOG.md` following [Keep a Changelog](https://keepachangelog.com/) with every tagged version.
 
@@ -135,7 +146,7 @@ To ensure progress and app versions are always visible in code, Git, and the run
   - Account display name, channel handle, and avatar.
   - **YouTube Premium membership status** (`is_premium` boolean + Premium branding badge in top bar).
 - [x] Support 1-click **Sign Out** (wipes OS Keychain + clears user tables in SQLite).
-- [ ] Account switching (Brand Accounts picker).
+- [x] Account switching (multi-account switcher for 2+ Google accounts shipped in `v0.8.12`).
 - **Exit Criteria**: Cold-launching the app as a new user requires only clicking "Continue with Google" and completing Google login; relaunching skips onboarding instantaneously with Premium badge detected.
 
 ---
@@ -165,8 +176,8 @@ To ensure progress and app versions are always visible in code, Git, and the run
 - [x] Build localhost Rust HTTP Range proxy (`127.0.0.1:<port>`):
   - Proxies media chunks over pooled HTTP/2 connections to `*.googlevideo.com` with strict SSRF host validation to bypass CORS and enable instant seeking.
 - [x] Build custom React + TypeScript player around native `<video>` (+ companion adaptive audio sync):
-  - Quality selector (explicitly labeling `1080p Premium`), playback speed (`0.25x`–`4x`), captions/subtitles, Theater mode, Fullscreen, and native Picture-in-Picture (PiP).
-  - Keyboard shortcuts (`J`/`K`/`L`, `F`, `T`, `M`, `,`/`.`, `0`–`9`).
+  - Quality selector (explicitly labeling `1080p Premium`), playback speed (`0.25x`–`4x`), captions/subtitles, Theater mode *(later removed in `v0.9.0`)*, Fullscreen, and native Picture-in-Picture (PiP).
+  - Keyboard shortcuts (`J`/`K`/`L`, `F`, `T` *(removed in `v0.9.0`)*, `M`, `,`/`.`, `0`–`9`).
 - **Exit Criteria**: Clicking a video begins playback in <350ms at full Premium quality without ads or YouTube iframe overhead.
 
 ---
@@ -213,7 +224,7 @@ To ensure progress and app versions are always visible in code, Git, and the run
 - [x] Instant search bar with low-latency autocomplete suggestions and rich filters (Upload date, Duration).
 - [x] Account Library integration: **Watch Later (`WL`)** and **Liked Videos (`LL`)**.
 - [x] Like / Dislike mutations synced to Google account.
-- [x] Comments drawer (lazy-loaded on demand when toggled in player).
+- [x] Comments drawer (lazy-loaded on demand when toggled in player; toggle button removed from player UI in `v0.8.17`, backend endpoints retained).
 - [x] Global `Cmd+K` / `Ctrl+K` Command Palette to search videos, jump to subscribed channels, navigate views, or check app version.
 - **Exit Criteria**: Users can search, queue videos, manage Watch Later / Likes, and navigate entirely via keyboard.
 
@@ -230,14 +241,37 @@ To ensure progress and app versions are always visible in code, Git, and the run
 
 ---
 
-### `v0.9.0` — Auto-Updater, Resilience & Beta Hardening (Planned)
-> **Goal**: Seamless version upgrades and self-healing against YouTube InnerTube changes.
+### `v0.9.0` — Playlist Playback, Player UX Overhaul & Channel Name Fix
+> **Goal**: Ship continuous playlist playback, streamline player controls, harden search errors, and self-heal placeholder channel names. *(Auto-updater shipped across `v0.8.13`–`v0.8.15`.)*
 
-- [x] Update checker command (`check_for_updates`) comparing SemVer against latest GitHub Releases + button in `AboutModal`.
+- [x] Update checker command (`check_for_updates`), signed Ed25519 macOS auto-updater (`v0.8.13`), status diagnostics panel (`v0.8.14`), and automated cloud releases (`v0.8.15`).
 - [x] Dynamic InnerTube client context config (`ClientConfig` struct & SQLite `meta` key/value storage).
 - [x] Offline/degraded network handling (banner + browse cached Subscriptions, Home & Watch History from SQLite WAL).
-- [ ] Final release QA & InnerTube resilience pass.
-- **Exit Criteria**: App cleanly upgrades from `v0.8.9` -> `v0.9.0` -> `v1.0.0` and preserves session + cache migrations smoothly.
+- [x] **Playlist Playback & Queue**: Continuous playback with **Playlist Queue Panel** (track index, thumbnails, durations, AI 9router reasons, **Shuffle**, **Clear Queue**, click-to-jump) wired to Creator Playlists, AI Channel Playlists, and Library tabs (**Want to Watch**, **Smart Downloads**, **Watch Later**, **Liked Videos**).
+- [x] **Player Controls Overhaul**: Added **Prev / Next** buttons (`Shift+P` / `Shift+N` + media keys), **Share** button with clipboard/Web Share fallback, and animated collapsible **Collection** button group (**Cache Video**, **Want to Watch**, **Report AI**, **Don't Recommend**, **Flag Channel AI**).
+- [x] **Cleanup**: Removed Theater mode (`T` shortcut & `.player-theater`) and bottom sidebar version pill.
+- [x] **Search Error Handling**: Standard `WEB` headers on unauthenticated searches, HTTP status & HTML rate-limit checks, and error UI with **Retry** button.
+- [x] **Channel Name Self-Healing**: Expanded `parse_channel_metadata`, guarded SQL upserts against placeholder `"Channel"` titles, and added automatic backfill on guide/channel fetches.
+
+---
+
+### `v0.9.1` — Video Card Context Menu Fix
+> **Goal**: Keep video card action menus unclipped and inside the viewport on every screen size.
+
+- [x] Render card `…` context menu (`.video-action-menu`) in a `document.body` portal so scroll containers, `contain`, and `content-visibility: auto` never clip it.
+- [x] Add viewport-aware positioning (`useLayoutEffect` + scroll/resize tracking) that flips upward near the bottom edge, clamps height with scrolling on short screens, and dismisses when scrolled out of view.
+- [x] Add `--z-popover: 90` stacking layer and stop click/keydown propagation inside the portaled menu.
+
+---
+
+### `Unreleased` — Local Account For You Scoring & Ranking Engine
+> **Goal**: Bring personalized, diversity-aware ranking and matching SWR behavior to local accounts across desktop and `yt-server`.
+
+- [x] **`LocalFeedSignals` (`crates/yt-core`)**: Aggregate watch history (14-day recency-decayed, completion-weighted), likes/dislikes, Want to Watch, local subscriptions, muted topics, AI flags, and top-80 weighted title keywords.
+- [x] **`rank_local_candidates` & Greedy Diversity Pass**: Score by source prior, multi-source consensus, channel affinity/subscription bonus, title keywords, `published_text` recency decay, watch state (`+8` in progress, `-35` watched), and format tuning (`+2` long-form, `-3` Shorts), preventing single-channel dominance.
+- [x] **`select_subscription_sample`**: Prioritize live/new-content and high-affinity channels with 2 hourly rotating exploration slots when subscribed to >6 channels.
+- [x] **Pipeline & Parity**: Pull related videos from up to 4 clean seeds, exclude disliked/muted/AI-flagged items (honoring `user_ai_report == -1`), filter/re-rank continuation pages, unify seed helpers, and add 120s SWR background refresh to `yt-server`'s `home_feed_handler`.
+- [x] **Unauthenticated `/next` Headers**: Add standard `WEB` headers to unauthenticated `/youtubei/v1/next` calls for improved recommendation reliability.
 
 ---
 
@@ -247,9 +281,9 @@ To ensure progress and app versions are always visible in code, Git, and the run
 - [x] SQLite schema & `watch_progress` persistence tests passing.
 - [x] GitHub Actions CI/CD matrix (`.github/workflows/release.yml`) triggered on `git tag v*`:
   - Runs `cargo clippy`, `cargo test`, `tsc --noEmit`, and `npm run build`.
-  - Builds macOS, Windows, and Linux artifacts via `tauri-apps/tauri-action`.
+  - Builds macOS, Windows, and Linux artifacts via `tauri-apps/tauri-action` (plus guaranteed universal `.dmg` upload & automated `main` version-bump releases from `v0.8.15`/`v0.8.17`).
 - [x] Complete `README.md` and `CHANGELOG.md`.
-- [ ] Final `v1.0.0` release sign-off.
+- [ ] InnerTube resilience & final `v1.0.0` release sign-off.
 - **Exit Criteria**: Tagged `v1.0.0` release published with one-click installer, 1-click Google login, Premium playback, Subscriptions, and synced Watch History.
 
 ---
@@ -309,6 +343,53 @@ To ensure progress and app versions are always visible in code, Git, and the run
 - [ ] **macOS Gestures & Native Notifications**:
   - Trackpad two-finger swipe Back/Forward navigation and optional native macOS notifications for live streams / new uploads from Selected Subscriptions (future polish).
 - **Exit Criteria**: `yt-rust.app` installs cleanly from a Universal `.dmg` into `/Applications`, launches with native macOS Overlay titlebar & AppKit menus, responds to MacBook/AirPods media keys & Dock reopen, and passes Gatekeeper notarization.
+
+---
+
+### `v0.8.12` — Card Menu UX, Multi-Account, Bandwidth Monitor & Docker Compose
+- [x] **Multi-Account Switcher (2+ Google Accounts)**: `MultiAccountSessionStore` (`sessions.json` with `0600` perms & legacy migration), SQLite multi-account support, `TopBar` switcher dropdown, and `ImportCookiesModal.tsx` for Docker/web mode.
+- [x] **Toggleable "Stats for nerds"**: Defaults to `false`, hiding latency badges unless enabled in Settings.
+- [x] **Bandwidth Monitoring (SQLite schema v7)**: Lock-free `BandwidthTracker`, hourly rollups (`bandwidth_hourly`), `logs/bandwidth.log`, and live dashboard in **User & Server Stats**.
+- [x] **Docker Compose Self-Hosted Server (`crates/yt-server`)**: Headless `axum` server (`/api/*`, `/embed/{id}`, `/stream/{token}`, static SPA), multi-stage `Dockerfile`, `docker-compose.yml`, and dual Tauri/REST bridge in `src/lib/ipc.ts`.
+- [x] **Card Action Menu & Expand Auto-Scroll**: Labeled `⋮` action menu on `VideoCard` and scroll-to-top when expanding from Mini-Player.
+
+---
+
+### `v0.8.13` — Signed macOS Auto-Update Pipeline & Stability Fixes
+- [x] **Signed macOS Auto-Update Pipeline**: `tauri-plugin-updater` with Ed25519 signing via GitHub Releases, background launch checks, live progress banner, and **Check for Updates…** menu item.
+- [x] **Error 150 Fix**: Switched embed wrapper origin/listener to `http://localhost:{port}` (with IPv6 `[::1]` fallback) instead of `127.0.0.1`.
+- [x] **Docker & Headless Fixes**: Fallback log dir handling, reduced release build memory (`LTO=false`, `CODEGEN_UNITS=4`, `JOBS=2`), and optional `keyring` feature for headless Linux builds.
+- [x] **Mobile Player & Developer Mode**: Scrollable action bars, sticky mobile player, centered collapsed sidebar icons, toggleable Developer mode pages, and unified z-index layering.
+- [x] Reverted experimental light-theme redesign back to the dark UI.
+
+---
+
+### `v0.8.14` — Native macOS Picture-in-Picture & Auto-Updater Status Checker
+- [x] **Native Always-on-Top PiP Window (`⌘⇧P`)**: Floating macOS PiP window (`PipWindowApp.tsx`, `commands/pip.rs`) with timestamp handoff back to the main player.
+- [x] **GitHub Auto-Updater Status Checker**: Live diagnostics (`UpdaterStatusPanel.tsx`) checking updater plugin, `latest.json`, and release assets from **About** and **Settings**.
+
+---
+
+### `v0.8.15` — Automated Cloud Releases on `main` Version Bumps
+- [x] **GitHub Actions Auto-Release**: Added `check-release` job validating `Cargo.toml`, `package.json`, and `src-tauri/tauri.conf.json` version sync to auto-build, sign, and publish universal macOS releases on `main`.
+- [x] Exposed `npm run bump` and updated `scripts/bump-version.sh` to sync `package-lock.json` and strip leading `v`.
+
+---
+
+### `v0.8.17` — Smart Downloads (9router), Access Lock, Data Transfer & Tabbed Settings
+- [x] **Smart Video Caching & Smart Downloads Page**: OpenAI-compatible AI **9router** integration, pure-Rust downloader with `ffmpeg` muxing (all qualities incl. `360p`), `ANDROID_VR` → `IOS` → `ANDROID` → `WEB` failover + `yt-dlp` fallback, Range chunk fallback, SQLite schema v9 `cached_videos`, offline `Range` streaming, and dedicated **Smart Downloads** page (`DownloadsView.tsx`).
+- [x] **Import / Export YouTube Data**: Full `yt-rust` JSON backup export/import, Takeout `subscriptions.csv` export, and auto-detecting importer (`.json`, `subscriptions.csv`, `watch-history.json`) with **Merge** / **Replace** modes.
+- [x] **PIN / Password Access Lock**: Optional 4–8 digit PIN or password lock (`access_lock.rs`, `LockScreen.tsx`) with salted SHA-256 KDF, cooldown, auto-lock, and `YT_ACCESS_PIN` / `YT_ACCESS_PASSWORD` Docker env vars.
+- [x] **Tabbed Settings & UX Polish**: 6 persisted Settings tabs, infinite scroll for watch recommendations, uploaded time display on `VideoCard`, filterable/searchable in-app **Changelog** page displaying `[Unreleased]`, guaranteed `.dmg` release asset upload, and removed Comments toggle button from player UI.
+- [x] **Fixes**: `yt-dlp` output filename mismatch, system-language 9router explanations, button alignment in Smart Downloads, async `cache_video_now` reactor fix, and channel detail metadata/avatar parsing.
+
+---
+
+### `v0.8.18` — Channel Creator Playlists, AI Channel Playlists & Reset Local Data
+- [x] **Channel Creator Playlists**: Parse creator playlists (`gridPlaylistRenderer`, `playlistRenderer`, `lockupViewModel`), card grid with continuation/dedup, and in-channel drill-down playback.
+- [x] **AI Channel Playlists via 9router**: Generate custom-prompt playlists in the system language, persisted per channel in SQLite `meta` (`ai_playlists:{channel_id}`), with `AI` badges, delete controls, and selection reasons.
+- [x] **Reset Local Account Data**: Transactional reset under **Settings → Interface & Storage** with inline confirmation (`POST /api/data/reset` & `reset_local_account_data`).
+- [x] **Fix**: Prevented channel **Playlists** tab responses from overwriting `FeedKind::ChannelVideos` cache.
 
 ---
 

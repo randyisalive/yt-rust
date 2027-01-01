@@ -2,7 +2,7 @@
   "expo": {
     "name": "yt-rust",
     "slug": "yt-rust-mobile",
-    "version": "0.8.12",
+    "version": "0.9.1",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#0f0f0f",

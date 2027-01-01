@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { Bookmark, Check, MoreVertical, Radio } from "lucide-react-native";
+import { Bookmark, Check, Clock, HardDriveDownload, MoreVertical, Radio } from "lucide-react-native";
 import { formatViewCount } from "../lib/filters";
 import { colors, radius, spacing } from "../theme";
 import type { VideoSummary } from "../types/api";
@@ -8,6 +8,7 @@ import type { VideoSummary } from "../types/api";
 interface VideoCardProps {
   video: VideoSummary;
   isWantToWatch?: boolean;
+  cacheStatus?: string | null;
   onSelect: (video: VideoSummary) => void;
   onOpenChannel?: (channelId: string) => void;
   onOpenMenu?: (video: VideoSummary) => void;
@@ -16,13 +17,16 @@ interface VideoCardProps {
 export const VideoCard = memo(function VideoCard({
   video,
   isWantToWatch = false,
+  cacheStatus = null,
   onSelect,
   onOpenChannel,
   onOpenMenu,
 }: VideoCardProps) {
   const isWatched = video.percentWatched >= 85;
   const views = formatViewCount(video.viewCountText);
-  const metaParts = [video.channelTitle, views, video.publishedText].filter(Boolean);
+  const metaParts = [video.channelTitle, views].filter(Boolean);
+  const isCachedReady = cacheStatus === "ready";
+  const isCaching = cacheStatus === "queued" || cacheStatus === "downloading";
 
   return (
     <Pressable
@@ -47,6 +51,21 @@ export const VideoCard = memo(function VideoCard({
           <View style={styles.savedBadge}>
             <Bookmark size={10} color={colors.white} fill={colors.white} />
             <Text style={styles.savedText}>Saved</Text>
+          </View>
+        )}
+
+        {(isCachedReady || isCaching) && (
+          <View
+            style={[
+              styles.cachedBadge,
+              isCaching && styles.cachingBadge,
+              (isWatched || isWantToWatch) && { top: 30 },
+            ]}
+          >
+            <HardDriveDownload size={10} color={isCachedReady ? colors.green : colors.blueText} />
+            <Text style={[styles.cachedText, isCaching && { color: colors.blueText }]}>
+              {isCachedReady ? "Cached" : "Caching…"}
+            </Text>
           </View>
         )}
 
@@ -106,6 +125,14 @@ export const VideoCard = memo(function VideoCard({
               {metaParts.join(" · ")}
             </Text>
           )}
+          {video.publishedText ? (
+            <View style={styles.publishedRow}>
+              <Clock size={11} color={colors.textSubtle} />
+              <Text style={styles.publishedText} numberOfLines={1}>
+                {video.publishedText}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         {onOpenMenu && (
@@ -177,6 +204,36 @@ const styles = StyleSheet.create({
     color: colors.white,
     fontSize: 10,
     fontWeight: "700",
+  },
+  cachedBadge: {
+    position: "absolute",
+    left: 8,
+    top: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: "rgba(0,0,0,0.82)",
+  },
+  cachingBadge: {
+    backgroundColor: "rgba(23,37,84,0.9)",
+  },
+  cachedText: {
+    color: colors.green,
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  publishedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 2,
+  },
+  publishedText: {
+    color: colors.textSubtle,
+    fontSize: 11.5,
   },
   aiBadge: {
     position: "absolute",

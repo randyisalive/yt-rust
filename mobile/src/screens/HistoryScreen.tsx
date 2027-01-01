@@ -17,6 +17,7 @@ interface HistoryScreenProps {
   groups: HistoryGroup[];
   loading: boolean;
   wantToWatchIds: Set<string>;
+  cacheStatusMap?: Map<string, string>;
   extraBottomPadding: number;
   onRefresh: () => void;
   onSelectVideo: (video: VideoSummary) => void;
@@ -28,6 +29,7 @@ export function HistoryScreen({
   groups,
   loading,
   wantToWatchIds,
+  cacheStatusMap,
   extraBottomPadding,
   onRefresh,
   onSelectVideo,
@@ -60,6 +62,7 @@ export function HistoryScreen({
         <VideoCard
           video={item}
           isWantToWatch={wantToWatchIds.has(item.id)}
+          cacheStatus={cacheStatusMap?.get(item.id) ?? null}
           onSelect={onSelectVideo}
           onOpenChannel={onOpenChannel}
           onOpenMenu={onOpenVideoMenu}

@@ -1,17 +1,26 @@
 import type {
+  AccessLockStatus,
+  AiChannelPlaylist,
   AiCheckResult,
   AppInfo,
   AuthState,
   BandwidthStats,
+  CachedVideoEntry,
   Channel,
   ChannelPageResponse,
   CommentItem,
+  DataImportSummary,
+  DataResetSummary,
   FeedResponse,
   FlaggedAiChannel,
   HealthResponse,
   HistoryGroup,
   MutedTopic,
   PlaybackStreamSet,
+  RouterTestResult,
+  SmartCacheConfig,
+  SmartCacheStatus,
+  SmartDownloadRunResult,
   UserStats,
   VideoSummary,
   WatchProgress,
@@ -30,9 +39,11 @@ const REQUEST_TIMEOUT_MS = 15_000;
 
 export class YtServerClient {
   readonly baseUrl: string;
+  private readonly onLocked?: () => void;
 
-  constructor(baseUrl: string) {
+  constructor(baseUrl: string, onLocked?: () => void) {
     this.baseUrl = normalizeServerUrl(baseUrl);
+    this.onLocked = onLocked;
   }
 
   private async request<T>(
@@ -45,6 +56,7 @@ export class YtServerClient {
     try {
       const res = await fetch(`${this.baseUrl}${path}`, {
         ...options,
+        credentials: "include",
         headers: {
           Accept: "application/json",
           ...(options.body ? { "Content-Type": "application/json" } : {}),
@@ -53,7 +65,13 @@ export class YtServerClient {
         signal: controller.signal,
       });
       if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          locked?: boolean;
+        };
+        if (res.status === 401 && (body.locked || body.error === "LOCKED")) {
+          this.onLocked?.();
+        }
         throw new Error(body.error || `Server returned HTTP ${res.status}`);
       }
       return (await res.json()) as T;
@@ -85,6 +103,9 @@ export class YtServerClient {
   embedUrl(videoId: string, startSeconds = 0): string {
     const start = startSeconds > 5 ? `?start=${Math.floor(startSeconds)}` : "";
     return `${this.baseUrl}/embed/${encodeURIComponent(videoId)}${start}`;
+  }
+  cachedVideoUrl(videoId: string): string {
+    return `${this.baseUrl}/api/smart_cache/stream/${encodeURIComponent(videoId)}`;
   }
 
   // Health & App Info
@@ -154,6 +175,29 @@ export class YtServerClient {
       subscribe,
     });
   }
+  generateAiChannelPlaylist(params: {
+    channelId: string;
+    channelTitle?: string;
+    prompt?: string | null;
+    language?: string | null;
+  }): Promise<AiChannelPlaylist> {
+    return this.post<AiChannelPlaylist>(
+      `/api/channel/${encodeURIComponent(params.channelId)}/ai_playlist`,
+      {
+        channelTitle: params.channelTitle ?? null,
+        prompt: params.prompt ?? null,
+        language: params.language ?? null,
+      },
+    );
+  }
+  deleteAiChannelPlaylist(
+    channelId: string,
+    playlistId: string,
+  ): Promise<AiChannelPlaylist[]> {
+    return this.del<AiChannelPlaylist[]>(
+      `/api/channel/${encodeURIComponent(channelId)}/ai_playlist/${encodeURIComponent(playlistId)}`,
+    );
+  }
 
   // Watch History & Progress
   getHistory(): Promise<HistoryGroup[]> {
@@ -222,8 +266,25 @@ export class YtServerClient {
   getComments(videoId: string): Promise<CommentItem[]> {
     return this.get<CommentItem[]>(`/api/comments/${encodeURIComponent(videoId)}`);
   }
-  getRecommendations(videoId: string): Promise<VideoSummary[]> {
-    return this.get<VideoSummary[]>(`/api/recommendations/${encodeURIComponent(videoId)}`);
+  async getRecommendations(
+    videoId: string,
+    continuation?: string | null,
+  ): Promise<FeedResponse> {
+    const qs = continuation ? `?continuation=${encodeURIComponent(continuation)}` : "";
+    const res = await this.get<FeedResponse | VideoSummary[]>(
+      `/api/recommendations/${encodeURIComponent(videoId)}${qs}`,
+    );
+    if (Array.isArray(res)) {
+      return {
+        videos: res,
+        continuation: null,
+        source: "network",
+        isStale: false,
+        fetchedAt: Date.now(),
+        latencyMs: 0,
+      };
+    }
+    return res;
   }
   getWantToWatch(): Promise<VideoSummary[]> {
     return this.get<VideoSummary[]>("/api/want_to_watch");
@@ -292,5 +353,83 @@ export class YtServerClient {
   }
   clearCache(): Promise<void> {
     return this.post("/api/clear_cache").then(() => undefined);
+  }
+
+  // Smart Video Cache (AI 9router)
+  getSmartCacheStatus(): Promise<SmartCacheStatus> {
+    return this.get<SmartCacheStatus>("/api/smart_cache/status");
+  }
+  saveSmartCacheConfig(config: SmartCacheConfig): Promise<SmartCacheConfig> {
+    return this.post<SmartCacheConfig>("/api/smart_cache/config", config);
+  }
+  test9Router(config?: SmartCacheConfig): Promise<RouterTestResult> {
+    return this.post<RouterTestResult>("/api/smart_cache/test_router", config);
+  }
+  runSmartDownload(language?: string | null): Promise<SmartDownloadRunResult> {
+    return this.post<SmartDownloadRunResult>("/api/smart_cache/run", {
+      language: language ?? null,
+    });
+  }
+  cacheVideoNow(video: VideoSummary): Promise<CachedVideoEntry> {
+    return this.post<CachedVideoEntry>("/api/smart_cache/download", { video });
+  }
+  deleteCachedVideo(videoId: string): Promise<SmartCacheStatus> {
+    return this.del<SmartCacheStatus>(`/api/smart_cache/${encodeURIComponent(videoId)}`);
+  }
+  clearSmartCache(): Promise<SmartCacheStatus> {
+    return this.post<SmartCacheStatus>("/api/smart_cache/clear");
+  }
+
+  // Access Lock (PIN / Password)
+  getLockStatus(): Promise<AccessLockStatus> {
+    return this.get<AccessLockStatus>("/api/lock/status");
+  }
+  unlockLock(secret: string): Promise<AccessLockStatus> {
+    return this.post<AccessLockStatus>("/api/lock/unlock", { secret });
+  }
+  lockNow(): Promise<AccessLockStatus> {
+    return this.post<AccessLockStatus>("/api/lock/lock");
+  }
+  configureLock(params: {
+    currentSecret?: string | null;
+    newSecret: string;
+    mode: "pin" | "password";
+    autoLockMinutes: number;
+  }): Promise<AccessLockStatus> {
+    return this.post<AccessLockStatus>("/api/lock/configure", {
+      currentSecret: params.currentSecret ?? null,
+      newSecret: params.newSecret,
+      mode: params.mode,
+      autoLockMinutes: params.autoLockMinutes,
+    });
+  }
+  disableLock(currentSecret?: string | null): Promise<AccessLockStatus> {
+    return this.post<AccessLockStatus>("/api/lock/disable", {
+      currentSecret: currentSecret ?? null,
+    });
+  }
+
+  // Import / Export / Reset Data
+  exportData(preferences?: Record<string, unknown> | null): Promise<unknown> {
+    return this.post<unknown>("/api/data/export", { preferences: preferences ?? null });
+  }
+  async exportSubscriptionsCsv(): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/api/data/export_subscriptions_csv`, {
+      credentials: "include",
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string; locked?: boolean };
+      if (res.status === 401 && (body.locked || body.error === "LOCKED")) {
+        this.onLocked?.();
+      }
+      throw new Error(body.error || `Server returned HTTP ${res.status}`);
+    }
+    return res.text();
+  }
+  importData(content: string, mode: "merge" | "replace" = "merge"): Promise<DataImportSummary> {
+    return this.post<DataImportSummary>("/api/data/import", { content, mode });
+  }
+  resetLocalData(): Promise<DataResetSummary> {
+    return this.post<DataResetSummary>("/api/data/reset");
   }
 }

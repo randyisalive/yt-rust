@@ -1,19 +1,23 @@
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { ChevronDown, Crown, Play, Search, User } from "lucide-react-native";
+import { ChevronDown, Crown, Lock, Play, Search, User } from "lucide-react-native";
 import { colors, radius, spacing } from "../theme";
 import type { Account } from "../types/api";
 
 interface TopBarProps {
   account: Account | null;
+  lockEnabled?: boolean;
   onPressBrand: () => void;
   onOpenSearch: () => void;
+  onLockNow?: () => void;
   onOpenAccountSwitcher: () => void;
 }
 
 export function TopBar({
   account,
+  lockEnabled = false,
   onPressBrand,
   onOpenSearch,
+  onLockNow,
   onOpenAccountSwitcher,
 }: TopBarProps) {
   return (
@@ -33,6 +37,16 @@ export function TopBar({
         >
           <Search size={20} color={colors.text} />
         </Pressable>
+
+        {lockEnabled && onLockNow && (
+          <Pressable
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+            onPress={onLockNow}
+            accessibilityLabel="Lock app"
+          >
+            <Lock size={18} color={colors.textMuted} />
+          </Pressable>
+        )}
 
         <Pressable
           style={({ pressed }) => [styles.accountPill, pressed && styles.pressed]}

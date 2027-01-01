@@ -18,6 +18,7 @@ import {
   Crown,
   Eye,
   EyeOff,
+  HardDriveDownload,
   KeyRound,
   LogOut,
   Server,
@@ -38,10 +39,12 @@ import type { Account, VideoSummary } from "../types/api";
 interface VideoActionSheetProps {
   video: VideoSummary | null;
   isWantToWatch: boolean;
+  cacheStatus?: string | null;
   canRemoveFromHistory?: boolean;
   onClose: () => void;
   onToggleWantToWatch: (video: VideoSummary, want: boolean) => void;
   onToggleWatched: (video: VideoSummary, watched: boolean) => void;
+  onToggleCacheVideo?: (video: VideoSummary, isCached: boolean) => void;
   onOpenChannel?: (channelId: string) => void;
   onMuteTopic: (video: VideoSummary) => void;
   onReportAi: (video: VideoSummary, report: -1 | 1) => void;
@@ -51,10 +54,12 @@ interface VideoActionSheetProps {
 export function VideoActionSheet({
   video,
   isWantToWatch,
+  cacheStatus = null,
   canRemoveFromHistory = false,
   onClose,
   onToggleWantToWatch,
   onToggleWatched,
+  onToggleCacheVideo,
   onOpenChannel,
   onMuteTopic,
   onReportAi,
@@ -62,6 +67,7 @@ export function VideoActionSheet({
 }: VideoActionSheetProps) {
   if (!video) return null;
   const isWatched = video.percentWatched >= 85;
+  const isCached = cacheStatus === "ready" || cacheStatus === "queued" || cacheStatus === "downloading";
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
@@ -94,6 +100,29 @@ export function VideoActionSheet({
                 {isWantToWatch ? "Remove from Want to Watch" : "Save to Want to Watch"}
               </Text>
             </Pressable>
+
+            {onToggleCacheVideo && (
+              <Pressable
+                style={({ pressed }) => [styles.sheetItem, pressed && styles.pressed]}
+                onPress={() => {
+                  onClose();
+                  onToggleCacheVideo(video, isCached);
+                }}
+              >
+                <HardDriveDownload
+                  size={18}
+                  color={isCached ? colors.accentText : colors.green}
+                />
+                <Text
+                  style={[
+                    styles.sheetItemText,
+                    { color: isCached ? colors.accentText : colors.text },
+                  ]}
+                >
+                  {isCached ? "Remove from Local Cache" : "Download to Local Cache"}
+                </Text>
+              </Pressable>
+            )}
 
             <Pressable
               style={({ pressed }) => [styles.sheetItem, pressed && styles.pressed]}

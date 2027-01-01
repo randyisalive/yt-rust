@@ -39,6 +39,7 @@ interface HomeScreenProps {
   hideShortsDefault: boolean;
   mutedTopics: string[];
   wantToWatchIds: Set<string>;
+  cacheStatusMap?: Map<string, string>;
   extraBottomPadding: number;
   onToggleHideAi: () => void;
   onRefresh: () => void;
@@ -65,6 +66,7 @@ export function HomeScreen({
   hideShortsDefault,
   mutedTopics,
   wantToWatchIds,
+  cacheStatusMap,
   extraBottomPadding,
   onToggleHideAi,
   onRefresh,
@@ -249,6 +251,7 @@ export function HomeScreen({
         <VideoCard
           video={item}
           isWantToWatch={wantToWatchIds.has(item.id)}
+          cacheStatus={cacheStatusMap?.get(item.id) ?? null}
           onSelect={onSelectVideo}
           onOpenChannel={onOpenChannel}
           onOpenMenu={onOpenVideoMenu}

@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "rea
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { BarChart3, History, Home, Library, TvMinimalPlay } from "lucide-react-native";
+import { LockScreen } from "./src/components/LockScreen";
 import {
   AccountSwitcherModal,
   CreateLocalAccountModal,
@@ -35,6 +36,8 @@ import { SubscriptionsScreen } from "./src/screens/SubscriptionsScreen";
 import { colors } from "./src/theme";
 import {
   DEFAULT_MOBILE_PREFS,
+  type AccessLockStatus,
+  type ActivePlaylistQueue,
   type AuthState,
   type BandwidthStats,
   type Channel,
@@ -47,6 +50,7 @@ import {
   type MobilePrefs,
   type MutedTopic,
   type PlaybackStreamSet,
+  type SmartCacheStatus,
   type TabId,
   type UserStats,
   type VideoSummary,
@@ -115,10 +119,27 @@ function YtRustMobileShell() {
   const [userStats, setUserStats] = useState<UserStats | null>(null);
   const [bandwidth, setBandwidth] = useState<BandwidthStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
+  const [settingsSubTab, setSettingsSubTab] = useState<"stats" | "settings">("stats");
 
-  // Persistent Player state
+  // Access Lock
+  const [lockStatus, setLockStatus] = useState<AccessLockStatus>({
+    enabled: false,
+    unlocked: true,
+    mode: "pin",
+    autoLockMinutes: 0,
+    envManaged: false,
+  });
+  const [unlocking, setUnlocking] = useState(false);
+  const [lockError, setLockError] = useState<string | null>(null);
+
+  // Smart Downloads (AI 9router)
+  const [smartCache, setSmartCache] = useState<SmartCacheStatus | null>(null);
+  const [runningAiDownload, setRunningAiDownload] = useState(false);
+
+  // Persistent Player state & Playlist Queue
   const [activeVideo, setActiveVideo] = useState<VideoSummary | null>(null);
   const [playerMode, setPlayerMode] = useState<"full" | "mini">("full");
+  const [preferOffline, setPreferOffline] = useState(false);
   const [streamSet, setStreamSet] = useState<PlaybackStreamSet | null>(null);
   const [playerLoading, setPlayerLoading] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
@@ -127,7 +148,10 @@ function YtRustMobileShell() {
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [recommendations, setRecommendations] = useState<VideoSummary[]>([]);
+  const [recsContinuation, setRecsContinuation] = useState<string | null>(null);
   const [recsLoading, setRecsLoading] = useState(false);
+  const [activeQueue, setActiveQueue] = useState<ActivePlaylistQueue | null>(null);
+  const [backStack, setBackStack] = useState<VideoSummary[]>([]);
 
   // Modals
   const [menuVideo, setMenuVideo] = useState<VideoSummary | null>(null);
@@ -139,9 +163,24 @@ function YtRustMobileShell() {
   const [cookieImporting, setCookieImporting] = useState(false);
   const [cookieError, setCookieError] = useState<string | null>(null);
   const [pendingSwitchVideo, setPendingSwitchVideo] = useState<VideoSummary | null>(null);
+  const [pendingSwitchOffline, setPendingSwitchOffline] = useState<boolean | undefined>(undefined);
 
-  const client = useMemo(() => (serverUrl ? new YtServerClient(serverUrl) : null), [serverUrl]);
+  const handleServerLocked = useCallback(() => {
+    setLockStatus((prev) => ({ ...prev, enabled: true, unlocked: false }));
+  }, []);
+
+  const client = useMemo(
+    () => (serverUrl ? new YtServerClient(serverUrl, handleServerLocked) : null),
+    [serverUrl, handleServerLocked],
+  );
   const mutedTopicStrings = useMemo(() => mutedTopics.map((t) => t.topic), [mutedTopics]);
+  const cacheStatusMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of smartCache?.items ?? []) {
+      map.set(item.videoId, item.status);
+    }
+    return map;
+  }, [smartCache?.items]);
 
   const updatePrefs = useCallback((patch: Partial<MobilePrefs>) => {
     setPrefs((prev) => {
@@ -200,7 +239,7 @@ function YtRustMobileShell() {
       setHomeLoading(true);
       setHomeError(null);
       try {
-        const [home, channels, wtwIds, wtwList, topics] = await Promise.all([
+        const [home, channels, wtwIds, wtwList, topics, sc] = await Promise.all([
           api.getHomeFeed(force).catch((e) => {
             setHomeError(e instanceof Error ? e.message : String(e));
             return null;
@@ -209,6 +248,7 @@ function YtRustMobileShell() {
           api.getWantToWatchIds().catch(() => [] as string[]),
           api.getWantToWatch().catch(() => [] as VideoSummary[]),
           api.listMutedTopics().catch(() => [] as MutedTopic[]),
+          api.getSmartCacheStatus().catch(() => null),
         ]);
         if (home) {
           setHomeFeed(home);
@@ -218,6 +258,7 @@ function YtRustMobileShell() {
         setWantToWatchIds(new Set(wtwIds));
         setWantToWatchVideos(wtwList);
         setMutedTopics(topics);
+        if (sc) setSmartCache(sc);
       } finally {
         setHomeLoading(false);
       }
@@ -230,12 +271,26 @@ function YtRustMobileShell() {
       setConnecting(true);
       setConnectError(null);
       try {
-        const api = new YtServerClient(rawUrl);
+        const api = new YtServerClient(rawUrl, handleServerLocked);
         await api.health();
-        const auth = await api.getAuth();
+        const lock = await api.getLockStatus().catch(
+          (): AccessLockStatus => ({
+            enabled: false,
+            unlocked: true,
+            mode: "pin",
+            autoLockMinutes: 0,
+            envManaged: false,
+          }),
+        );
         setServerUrl(api.baseUrl);
         setServerDraft(api.baseUrl);
         await saveServerUrl(api.baseUrl);
+        setLockStatus(lock);
+        setLockError(null);
+        if (lock.enabled && !lock.unlocked) {
+          return;
+        }
+        const auth = await api.getAuth();
         setAuthState(auth);
         if (auth.isAuthenticated) {
           await hydrateAccountData(api, false);
@@ -248,8 +303,20 @@ function YtRustMobileShell() {
         setConnecting(false);
       }
     },
-    [hydrateAccountData],
+    [handleServerLocked, hydrateAccountData],
   );
+
+  // Poll Smart Cache while downloads are active
+  useEffect(() => {
+    if (!client || !smartCache || smartCache.downloadingCount === 0) return;
+    const timer = setInterval(() => {
+      void client
+        .getSmartCacheStatus()
+        .then(setSmartCache)
+        .catch(() => {});
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [client, smartCache?.downloadingCount]);
 
   // Initial app bootstrap from AsyncStorage
   useEffect(() => {
@@ -319,6 +386,9 @@ function YtRustMobileShell() {
           const list = await client.getWantToWatch();
           setWantToWatchVideos(list);
           setWantToWatchIds(new Set(list.map((v) => v.id)));
+        } else if (tab === "DOWNLOADS") {
+          const sc = await client.getSmartCacheStatus();
+          setSmartCache(sc);
         } else {
           const feed = await client.getLibraryPlaylist(tab);
           setLibraryFeed(feed);
@@ -334,12 +404,16 @@ function YtRustMobileShell() {
     if (!client) return;
     setStatsLoading(true);
     try {
-      const [u, b] = await Promise.all([
+      const [u, b, sc, lock] = await Promise.all([
         client.getUserStats(),
         client.getBandwidthStats(),
+        client.getSmartCacheStatus().catch(() => null),
+        client.getLockStatus().catch(() => null),
       ]);
       setUserStats(u);
       setBandwidth(b);
+      if (sc) setSmartCache(sc);
+      if (lock) setLockStatus(lock);
     } finally {
       setStatsLoading(false);
     }
@@ -408,10 +482,22 @@ function YtRustMobileShell() {
   }, [recommendations, homeFeed?.videos, subsFeed?.videos, activeVideo?.id, prefs.hideAiVideos, prefs.strictAiKeywords, mutedTopicStrings]);
 
   const openVideoNow = useCallback(
-    async (video: VideoSummary) => {
+    async (
+      video: VideoSummary,
+      opts?: { preferOffline?: boolean; pushHistory?: boolean },
+    ) => {
       if (!client) return;
       setPlayerMode("full");
+      if (typeof opts?.preferOffline === "boolean") {
+        setPreferOffline(opts.preferOffline);
+      } else {
+        setPreferOffline(cacheStatusMap.get(video.id) === "ready");
+      }
       if (activeVideo?.id === video.id && streamSet) return;
+
+      if (opts?.pushHistory !== false && activeVideo && activeVideo.id !== video.id) {
+        setBackStack((prev) => [...prev.slice(-19), activeVideo]);
+      }
 
       setActiveVideo(video);
       setStreamSet(null);
@@ -419,6 +505,7 @@ function YtRustMobileShell() {
       setComments([]);
       setCommentsOpen(false);
       setRecommendations([]);
+      setRecsContinuation(null);
       setRating("INDIFFERENT");
       setResumeSeconds(0);
       setPlayerLoading(true);
@@ -431,10 +518,12 @@ function YtRustMobileShell() {
         .catch(() => {});
       void client
         .getRecommendations(video.id)
-        .then((recs) => {
-          setRecommendations(recs);
-          scanAiBatch(client, recs);
+        .then((feed) => {
+          setRecommendations(feed.videos);
+          setRecsContinuation(feed.continuation);
+          scanAiBatch(client, feed.videos);
         })
+        .catch(() => {})
         .finally(() => setRecsLoading(false));
 
       try {
@@ -450,19 +539,121 @@ function YtRustMobileShell() {
         setPlayerLoading(false);
       }
     },
-    [client, activeVideo?.id, streamSet, prefs.autoResume, scanAiBatch],
+    [client, activeVideo, streamSet, prefs.autoResume, scanAiBatch, cacheStatusMap],
   );
 
   const handleSelectVideo = useCallback(
-    (video: VideoSummary) => {
+    (video: VideoSummary, offline?: boolean) => {
       if (activeVideo && activeVideo.id !== video.id && prefs.confirmBeforeSwitchVideo) {
         setPendingSwitchVideo(video);
+        setPendingSwitchOffline(offline);
         return;
       }
-      void openVideoNow(video);
+      setActiveQueue(null);
+      void openVideoNow(video, { preferOffline: offline });
     },
     [activeVideo, prefs.confirmBeforeSwitchVideo, openVideoNow],
   );
+
+  const handlePlayQueue = useCallback(
+    (queue: ActivePlaylistQueue, offline?: boolean) => {
+      const target = queue.items[queue.index];
+      if (!target) return;
+      setActiveQueue(queue);
+      void openVideoNow(target, { preferOffline: offline });
+    },
+    [openVideoNow],
+  );
+
+  const handlePrevVideo = useCallback(() => {
+    if (activeQueue && activeQueue.index > 0) {
+      const nextIdx = activeQueue.index - 1;
+      const target = activeQueue.items[nextIdx];
+      if (target) {
+        setActiveQueue({ ...activeQueue, index: nextIdx });
+        void openVideoNow(target, { pushHistory: false });
+      }
+      return;
+    }
+    if (backStack.length > 0) {
+      const prev = backStack[backStack.length - 1];
+      setBackStack((s) => s.slice(0, -1));
+      if (prev) void openVideoNow(prev, { pushHistory: false });
+    }
+  }, [activeQueue, backStack, openVideoNow]);
+
+  const handleNextVideo = useCallback(() => {
+    if (activeQueue && activeQueue.index + 1 < activeQueue.items.length) {
+      const nextIdx = activeQueue.index + 1;
+      const target = activeQueue.items[nextIdx];
+      if (target) {
+        setActiveQueue({ ...activeQueue, index: nextIdx });
+        void openVideoNow(target, { pushHistory: false });
+      }
+      return;
+    }
+    const nextRec = filteredRecommendations[0];
+    if (nextRec) {
+      void openVideoNow(nextRec);
+    }
+  }, [activeQueue, filteredRecommendations, openVideoNow]);
+
+  const handleLoadMoreRecs = useCallback(() => {
+    if (!client || !activeVideo || !recsContinuation || recsLoading) return;
+    const vid = activeVideo.id;
+    setRecsLoading(true);
+    void client
+      .getRecommendations(vid, recsContinuation)
+      .then((feed) => {
+        if (activeVideo.id !== vid) return;
+        setRecommendations((prev) => {
+          const seen = new Set(prev.map((v) => v.id));
+          return [...prev, ...feed.videos.filter((v) => !seen.has(v.id))];
+        });
+        setRecsContinuation(feed.continuation);
+        scanAiBatch(client, feed.videos);
+      })
+      .catch(() => {})
+      .finally(() => setRecsLoading(false));
+  }, [client, activeVideo, recsContinuation, recsLoading, scanAiBatch]);
+
+  const handleToggleCacheVideo = useCallback(
+    (video: VideoSummary, isCached: boolean) => {
+      if (!client) return;
+      if (isCached) {
+        void client
+          .deleteCachedVideo(video.id)
+          .then(setSmartCache)
+          .catch((err) =>
+            Alert.alert("Cache Error", err instanceof Error ? err.message : String(err)),
+          );
+      } else {
+        void client
+          .cacheVideoNow(video)
+          .then(() => client.getSmartCacheStatus().then(setSmartCache))
+          .catch((err) =>
+            Alert.alert("Download Error", err instanceof Error ? err.message : String(err)),
+          );
+      }
+    },
+    [client],
+  );
+
+  const handleRunSmartDownload = useCallback(() => {
+    if (!client || runningAiDownload) return;
+    setRunningAiDownload(true);
+    void client
+      .runSmartDownload()
+      .then(async (res) => {
+        const sc = await client.getSmartCacheStatus();
+        setSmartCache(sc);
+        Alert.alert("AI Smart Downloads", res.message);
+      })
+      .catch((err) =>
+        Alert.alert("Smart Download Error", err instanceof Error ? err.message : String(err)),
+      )
+      .finally(() => setRunningAiDownload(false));
+  }, [client, runningAiDownload]);
 
   const openChannel = useCallback(
     async (channelId: string, tab = "videos") => {
@@ -709,6 +900,50 @@ function YtRustMobileShell() {
     );
   }
 
+  if (serverUrl && client && lockStatus.enabled && !lockStatus.unlocked) {
+    return (
+      <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
+        <LockScreen
+          mode={lockStatus.mode}
+          serverUrl={serverUrl}
+          unlocking={unlocking}
+          error={lockError}
+          onUnlock={async (secret) => {
+            setUnlocking(true);
+            setLockError(null);
+            try {
+              const st = await client.unlockLock(secret);
+              setLockStatus(st);
+              const auth = await client.getAuth();
+              setAuthState(auth);
+              if (auth.isAuthenticated) {
+                await hydrateAccountData(client, false);
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "Unlock failed";
+              setLockError(msg);
+              throw err;
+            } finally {
+              setUnlocking(false);
+            }
+          }}
+          onChangeServer={() => {
+            setServerUrl(null);
+            setLockStatus({
+              enabled: false,
+              unlocked: true,
+              mode: "pin",
+              autoLockMinutes: 0,
+              envManaged: false,
+            });
+            setLockError(null);
+            setConnectError(null);
+          }}
+        />
+      </SafeAreaView>
+    );
+  }
+
   if (!serverUrl || !client || !authState.isAuthenticated) {
     return (
       <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
@@ -759,8 +994,12 @@ function YtRustMobileShell() {
         {!searchOpen && !channelPage && (
           <TopBar
             account={authState.account}
+            lockEnabled={lockStatus.enabled}
             onPressBrand={() => handleSelectTab("home")}
             onOpenSearch={() => setSearchOpen(true)}
+            onLockNow={() => {
+              void client.lockNow().then(setLockStatus).catch(() => {});
+            }}
             onOpenAccountSwitcher={() => setSwitcherOpen(true)}
           />
         )}
@@ -773,6 +1012,7 @@ function YtRustMobileShell() {
               strictAiKeywords={prefs.strictAiKeywords}
               mutedTopics={mutedTopicStrings}
               wantToWatchIds={wantToWatchIds}
+              cacheStatusMap={cacheStatusMap}
               extraBottomPadding={extraBottomPadding}
               onToggleHideAi={() => updatePrefs({ hideAiVideos: !prefs.hideAiVideos })}
               onBack={() => setSearchOpen(false)}
@@ -782,6 +1022,7 @@ function YtRustMobileShell() {
             />
           ) : channelPage ? (
             <ChannelScreen
+              client={client}
               page={channelPage}
               loading={channelLoading}
               loadingMore={loadingMoreChannel}
@@ -789,6 +1030,7 @@ function YtRustMobileShell() {
               strictAiKeywords={prefs.strictAiKeywords}
               mutedTopics={mutedTopicStrings}
               wantToWatchIds={wantToWatchIds}
+              cacheStatusMap={cacheStatusMap}
               extraBottomPadding={extraBottomPadding}
               onToggleHideAi={() => updatePrefs({ hideAiVideos: !prefs.hideAiVideos })}
               onBack={() => setChannelPage(null)}
@@ -821,7 +1063,11 @@ function YtRustMobileShell() {
                   .finally(() => setLoadingMoreChannel(false));
               }}
               onSelectVideo={handleSelectVideo}
+              onPlayQueue={(q) => handlePlayQueue(q)}
               onOpenVideoMenu={setMenuVideo}
+              onUpdateAiPlaylists={(list) =>
+                setChannelPage((prev) => (prev ? { ...prev, aiPlaylists: list } : prev))
+              }
             />
           ) : activeTab === "home" ? (
             <HomeScreen
@@ -850,6 +1096,7 @@ function YtRustMobileShell() {
               hideShortsDefault={prefs.hideShortsDefault}
               mutedTopics={mutedTopicStrings}
               wantToWatchIds={wantToWatchIds}
+              cacheStatusMap={cacheStatusMap}
               extraBottomPadding={extraBottomPadding}
               onToggleHideAi={() => updatePrefs({ hideAiVideos: !prefs.hideAiVideos })}
               onRefresh={() => {
@@ -908,6 +1155,7 @@ function YtRustMobileShell() {
               strictAiKeywords={prefs.strictAiKeywords}
               mutedTopics={mutedTopicStrings}
               wantToWatchIds={wantToWatchIds}
+              cacheStatusMap={cacheStatusMap}
               extraBottomPadding={extraBottomPadding}
               onToggleHideAi={() => updatePrefs({ hideAiVideos: !prefs.hideAiVideos })}
               onRefresh={() => void fetchSubs(true)}
@@ -937,6 +1185,7 @@ function YtRustMobileShell() {
               groups={historyGroups}
               loading={historyLoading}
               wantToWatchIds={wantToWatchIds}
+              cacheStatusMap={cacheStatusMap}
               extraBottomPadding={extraBottomPadding}
               onRefresh={() => void fetchHistory()}
               onSelectVideo={handleSelectVideo}
@@ -949,23 +1198,44 @@ function YtRustMobileShell() {
               wantToWatchVideos={wantToWatchVideos}
               wantToWatchIds={wantToWatchIds}
               playlistFeed={libraryFeed}
+              smartCache={smartCache}
+              cacheStatusMap={cacheStatusMap}
               loading={libraryLoading}
+              runningAiDownload={runningAiDownload}
               extraBottomPadding={extraBottomPadding}
               onChangeTab={(t) => void fetchLibrary(t)}
               onRefresh={() => void fetchLibrary(libraryTab)}
               onSelectVideo={handleSelectVideo}
+              onPlayQueue={handlePlayQueue}
               onOpenChannel={(id) => void openChannel(id)}
               onOpenVideoMenu={setMenuVideo}
+              onRunSmartDownload={handleRunSmartDownload}
+              onRetryDownload={(v) => handleToggleCacheVideo(v, false)}
+              onDeleteDownload={(id) => {
+                void client.deleteCachedVideo(id).then(setSmartCache);
+              }}
+              onClearDownloads={() => {
+                void client.clearSmartCache().then(setSmartCache);
+              }}
+              onOpenSettings={() => {
+                setSettingsSubTab("settings");
+                setActiveTab("stats");
+                void fetchStats();
+              }}
             />
           ) : (
             <StatsAndSettingsScreen
+              client={client}
               serverUrl={serverUrl}
               stats={userStats}
               bandwidth={bandwidth}
+              lockStatus={lockStatus}
+              smartCache={smartCache}
               loading={statsLoading}
               prefs={prefs}
               mutedTopics={mutedTopics}
               extraBottomPadding={extraBottomPadding}
+              initialSubTab={settingsSubTab}
               onRefresh={() => void fetchStats()}
               onResetBandwidth={() => {
                 void client.resetBandwidthStats().then(setBandwidth);
@@ -982,6 +1252,12 @@ function YtRustMobileShell() {
               }}
               onClearServerCache={async () => {
                 await client.clearCache();
+                await hydrateAccountData(client, true);
+              }}
+              onLockStatusChange={setLockStatus}
+              onSmartCacheUpdated={setSmartCache}
+              onDataChanged={async () => {
+                resetAccountCaches();
                 await hydrateAccountData(client, true);
               }}
               onOpenChannel={(id) => void openChannel(id)}
@@ -1020,6 +1296,13 @@ function YtRustMobileShell() {
             mode={playerMode}
             video={activeVideo}
             embedUrl={client.embedUrl(activeVideo.id, resumeSeconds)}
+            cachedStreamUrl={
+              cacheStatusMap.get(activeVideo.id) === "ready"
+                ? client.cachedVideoUrl(activeVideo.id)
+                : null
+            }
+            cacheStatus={cacheStatusMap.get(activeVideo.id) ?? null}
+            preferOffline={preferOffline}
             streamSet={streamSet}
             loading={playerLoading}
             error={playerError}
@@ -1029,14 +1312,57 @@ function YtRustMobileShell() {
             commentsOpen={commentsOpen}
             recommendations={filteredRecommendations}
             recsLoading={recsLoading}
+            recsHasMore={Boolean(recsContinuation)}
+            queue={activeQueue}
+            canPrev={
+              Boolean(activeQueue && activeQueue.index > 0) || backStack.length > 0
+            }
+            canNext={
+              Boolean(activeQueue && activeQueue.index + 1 < activeQueue.items.length) ||
+              filteredRecommendations.length > 0
+            }
             bottomInsetOffset={TAB_BAR_HEIGHT + Math.max(insets.bottom, 6) - insets.bottom}
             wantToWatchIds={wantToWatchIds}
+            cacheStatusMap={cacheStatusMap}
             onMinimize={() => setPlayerMode("mini")}
             onExpand={() => setPlayerMode("full")}
             onClose={() => {
               setActiveVideo(null);
               setStreamSet(null);
+              setActiveQueue(null);
             }}
+            onPrev={handlePrevVideo}
+            onNext={handleNextVideo}
+            onEnded={() => {
+              if (activeQueue && activeQueue.index + 1 < activeQueue.items.length) {
+                handleNextVideo();
+              }
+            }}
+            onJumpQueue={(idx) => {
+              if (!activeQueue) return;
+              const target = activeQueue.items[idx];
+              if (!target) return;
+              setActiveQueue({ ...activeQueue, index: idx });
+              void openVideoNow(target, { pushHistory: false });
+            }}
+            onShuffleQueue={() => {
+              if (!activeQueue || activeQueue.items.length < 2) return;
+              const current = activeQueue.items[activeQueue.index];
+              const rest = activeQueue.items.filter((_, i) => i !== activeQueue.index);
+              for (let i = rest.length - 1; i > 0; i -= 1) {
+                const j = Math.floor(Math.random() * (i + 1));
+                const tmp = rest[i];
+                rest[i] = rest[j];
+                rest[j] = tmp;
+              }
+              setActiveQueue({
+                ...activeQueue,
+                items: current ? [current, ...rest] : rest,
+                index: 0,
+              });
+            }}
+            onClearQueue={() => setActiveQueue(null)}
+            onToggleOffline={setPreferOffline}
             onOpenChannel={(id) => void openChannel(id)}
             onRate={(r) => {
               setRating(r);
@@ -1050,6 +1376,7 @@ function YtRustMobileShell() {
               }
             }}
             onToggleWantToWatch={(v, want) => void handleToggleWantToWatch(v, want)}
+            onToggleCacheVideo={handleToggleCacheVideo}
             onReportAi={(v, report) => void handleReportAi(v, report)}
             onMuteTopic={handleMuteTopic}
             onFlagChannelAi={(chId, chTitle) => {
@@ -1072,6 +1399,7 @@ function YtRustMobileShell() {
             }}
             onSelectVideo={handleSelectVideo}
             onOpenVideoMenu={setMenuVideo}
+            onLoadMoreRecs={handleLoadMoreRecs}
             onReportProgress={handleReportProgress}
           />
         )}
@@ -1081,10 +1409,12 @@ function YtRustMobileShell() {
       <VideoActionSheet
         video={menuVideo}
         isWantToWatch={menuVideo ? wantToWatchIds.has(menuVideo.id) : false}
+        cacheStatus={menuVideo ? (cacheStatusMap.get(menuVideo.id) ?? null) : null}
         canRemoveFromHistory={activeTab === "history"}
         onClose={() => setMenuVideo(null)}
         onToggleWantToWatch={(v, w) => void handleToggleWantToWatch(v, w)}
         onToggleWatched={(v, w) => void handleToggleWatched(v, w)}
+        onToggleCacheVideo={handleToggleCacheVideo}
         onOpenChannel={(id) => void openChannel(id)}
         onMuteTopic={handleMuteTopic}
         onReportAi={(v, r) => void handleReportAi(v, r)}
@@ -1141,12 +1471,20 @@ function YtRustMobileShell() {
       <SwitchVideoModal
         currentVideo={pendingSwitchVideo ? activeVideo : null}
         nextVideo={pendingSwitchVideo}
-        onCancel={() => setPendingSwitchVideo(null)}
+        onCancel={() => {
+          setPendingSwitchVideo(null);
+          setPendingSwitchOffline(undefined);
+        }}
         onConfirm={(dontAsk) => {
           const next = pendingSwitchVideo;
+          const offline = pendingSwitchOffline;
           setPendingSwitchVideo(null);
+          setPendingSwitchOffline(undefined);
           if (dontAsk) updatePrefs({ confirmBeforeSwitchVideo: false });
-          if (next) void openVideoNow(next);
+          if (next) {
+            setActiveQueue(null);
+            void openVideoNow(next, { preferOffline: offline });
+          }
         }}
       />
     </SafeAreaView>

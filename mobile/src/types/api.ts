@@ -55,6 +55,41 @@ export interface VideoSummary {
   updatedAt: number;
 }
 
+export interface PlaylistSummary {
+  id: string;
+  title: string;
+  thumbnailUrl: string | null;
+  videoCountText: string | null;
+  channelId: string | null;
+  channelTitle: string | null;
+  updatedText: string | null;
+}
+
+export interface AiPlaylistItem {
+  video: VideoSummary;
+  reason: string;
+}
+
+export interface AiChannelPlaylist {
+  id: string;
+  channelId: string;
+  channelTitle: string;
+  title: string;
+  description: string;
+  prompt: string | null;
+  createdAt: number;
+  items: AiPlaylistItem[];
+}
+
+export interface ActivePlaylistQueue {
+  id: string;
+  title: string;
+  source: "creator" | "ai" | "library";
+  items: VideoSummary[];
+  index: number;
+  reasons?: Record<string, string>;
+}
+
 export type FeedSource = "memory" | "sqlite" | "network" | "empty";
 
 export interface FeedResponse {
@@ -106,6 +141,8 @@ export interface Channel {
 export interface ChannelPageResponse {
   channel: Channel;
   videos: VideoSummary[];
+  playlists?: PlaylistSummary[];
+  aiPlaylists?: AiChannelPlaylist[];
   continuation: string | null;
   tab: string;
   watchedCount: number;
@@ -225,9 +262,112 @@ export interface BandwidthStats {
   logFilePath: string | null;
 }
 
+export interface SmartCacheConfig {
+  enabled: boolean;
+  routerBaseUrl: string;
+  routerApiKey: string;
+  routerModel: string;
+  customPrompt: string;
+  maxCachedVideos: number;
+  maxStorageMb: number;
+  maxQuality: "360p" | "720p" | "1080p" | string;
+  maxDurationMinutes: number;
+  sourceFeed: "home" | "subscriptions" | "want_to_watch" | "all" | string;
+  autoDownloadOnLaunch: boolean;
+  autoIntervalHours: number;
+  autoEvictWatched: boolean;
+}
+
+export interface CachedVideoEntry {
+  videoId: string;
+  title: string;
+  channelId: string | null;
+  channelTitle: string | null;
+  thumbnailUrl: string | null;
+  durationSeconds: number | null;
+  durationText: string | null;
+  viewCountText: string | null;
+  publishedText: string | null;
+  filePath: string;
+  mimeType: string;
+  qualityLabel: string | null;
+  fileSizeBytes: number;
+  status: "queued" | "downloading" | "ready" | "failed" | string;
+  progressPercent: number;
+  aiSelected: boolean;
+  aiReason: string | null;
+  errorMessage: string | null;
+  createdAt: number;
+  completedAt: number | null;
+  lastAccessedAt: number;
+}
+
+export interface SmartCacheStatus {
+  config: SmartCacheConfig;
+  ffmpegAvailable: boolean;
+  ytDlpAvailable?: boolean;
+  cacheDir: string;
+  totalFiles: number;
+  readyCount: number;
+  downloadingCount: number;
+  totalBytes: number;
+  maxBytes: number;
+  items: CachedVideoEntry[];
+}
+
+export interface RouterTestResult {
+  ok: boolean;
+  latencyMs: number;
+  endpoint: string;
+  modelCount: number;
+  sampleModels: string[];
+  message: string;
+}
+
+export interface SmartDownloadRunResult {
+  selectedCount: number;
+  queuedVideoIds: string[];
+  selections: Array<{ videoId: string; reason: string }>;
+  message: string;
+}
+
+export interface AccessLockStatus {
+  enabled: boolean;
+  unlocked: boolean;
+  mode: "pin" | "password" | string;
+  autoLockMinutes: number;
+  envManaged: boolean;
+}
+
+export interface DataImportSummary {
+  detectedFormat: string;
+  mode: "merge" | "replace" | string;
+  subscriptionsImported: number;
+  watchHistoryImported: number;
+  wantToWatchImported: number;
+  ratingsImported: number;
+  mutedTopicsImported: number;
+  flaggedAiChannelsImported: number;
+  aiOverridesImported: number;
+  message: string;
+}
+
+export interface DataResetSummary {
+  accountId: string;
+  subscriptionsDeleted: number;
+  watchHistoryDeleted: number;
+  wantToWatchDeleted: number;
+  ratingsDeleted: number;
+  mutedTopicsDeleted: number;
+  flaggedAiChannelsDeleted: number;
+  aiOverridesCleared: number;
+  aiPlaylistsDeleted: number;
+  message: string;
+}
+
 export type WatchedFilter = "all" | "unwatched" | "continue_watching" | "watched";
 export type HomeFeedMode = "for_you" | "subscriptions" | "selected_channels";
-export type LibraryTab = "WTW" | "WL" | "LL";
+export type LibraryTab = "WTW" | "DOWNLOADS" | "WL" | "LL";
 export type TabId = "home" | "subscriptions" | "history" | "library" | "stats";
 
 export interface MobilePrefs {

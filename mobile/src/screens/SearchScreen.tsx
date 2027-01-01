@@ -31,6 +31,7 @@ interface SearchScreenProps {
   strictAiKeywords: boolean;
   mutedTopics: string[];
   wantToWatchIds: Set<string>;
+  cacheStatusMap?: Map<string, string>;
   extraBottomPadding: number;
   onToggleHideAi: () => void;
   onBack: () => void;
@@ -45,6 +46,7 @@ export function SearchScreen({
   strictAiKeywords,
   mutedTopics,
   wantToWatchIds,
+  cacheStatusMap,
   extraBottomPadding,
   onToggleHideAi,
   onBack,
@@ -59,6 +61,7 @@ export function SearchScreen({
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [focused, setFocused] = useState(true);
   const [feed, setFeed] = useState<FeedResponse | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
@@ -96,6 +99,8 @@ export function SearchScreen({
     setQuery(trimmed);
     setSubmittedQuery(trimmed);
     setActiveFilter(filterParams);
+    setFeed(null);
+    setSearchError(null);
     setLoading(true);
     const nextHistory = [
       trimmed,
@@ -106,6 +111,8 @@ export function SearchScreen({
     try {
       const res = await client.search(trimmed, filterParams, null);
       setFeed(res);
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : "Search failed");
     } finally {
       setLoading(false);
     }
@@ -211,6 +218,7 @@ export function SearchScreen({
             <VideoCard
               video={item}
               isWantToWatch={wantToWatchIds.has(item.id)}
+              cacheStatus={cacheStatusMap?.get(item.id) ?? null}
               onSelect={onSelectVideo}
               onOpenChannel={onOpenChannel}
               onOpenMenu={onOpenVideoMenu}
@@ -262,6 +270,18 @@ export function SearchScreen({
             loading ? (
               <View style={styles.empty}>
                 <ActivityIndicator size="large" color={colors.accent} />
+              </View>
+            ) : searchError ? (
+              <View style={styles.empty}>
+                <Text style={[styles.emptyText, { color: colors.accentText, textAlign: "center" }]}>
+                  {searchError}
+                </Text>
+                <Pressable
+                  style={styles.retryBtn}
+                  onPress={() => void runSearch(submittedQuery || query, activeFilter)}
+                >
+                  <Text style={styles.retryText}>Retry</Text>
+                </Pressable>
               </View>
             ) : (
               <View style={styles.empty}>
@@ -373,9 +393,24 @@ const styles = StyleSheet.create({
   empty: {
     paddingVertical: 56,
     alignItems: "center",
+    gap: 12,
+    paddingHorizontal: spacing.lg,
   },
   emptyText: {
     color: colors.textMuted,
     fontSize: 14,
+  },
+  retryBtn: {
+    height: 36,
+    paddingHorizontal: 18,
+    borderRadius: radius.pill,
+    backgroundColor: colors.text,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  retryText: {
+    color: colors.bg,
+    fontSize: 13.5,
+    fontWeight: "700",
   },
 });
