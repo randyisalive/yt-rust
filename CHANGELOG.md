@@ -3,21 +3,46 @@
 All notable changes to `yt-rust` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.9.2] - 2027-01-02 — Local Ranking, MUI/PWA, Packaging & Server Refactor
 
 ### Added
-- **Local Account For You Scoring & Ranking Engine (`crates/yt-core/src/innertube/local_rank.rs`, `cache/db.rs`, `innertube/client.rs`, `src-tauri/src/commands/feed.rs`, `crates/yt-server/src/main.rs`)**:
+- **Local Account For You Scoring & Ranking Engine (`crates/yt-core/src/innertube/local_rank.rs`, `cache/db.rs`, `innertube/client.rs`, `src-tauri/src/commands/feed.rs`, `crates/yt-server/src/lib.rs`)**:
   - Added `LocalFeedSignals` and `Database::build_local_feed_signals(account_id)` to aggregate watch history (14-day recency-decayed, completion-weighted), likes/dislikes, Want to Watch, local subscriptions, muted topics, AI flags, and top-80 weighted title keywords.
   - Added `rank_local_candidates` to score candidates using source prior (related seeds > subscriptions > discovery), multi-source consensus boost, channel affinity + subscription bonus, title keyword matching, `published_text` recency decay, watch state (`+8` in progress, `-35` watched), and format tuning (`+2` long-form, `-3` Shorts), followed by a greedy channel-diversity pass so no single channel dominates the top slots.
   - Added `select_subscription_sample` to eliminate alphabetical bias by prioritizing live/new-content and high-affinity channels while reserving 2 hourly rotating exploration slots when subscribed to >6 channels.
+- **PWA Support (`public/manifest.webmanifest`, `public/sw.js`, `public/icons/*`, `src/lib/pwa.ts`, `index.html`)**:
+  - Added installable Progressive Web App manifest, icons (`favicon-32`, `apple-touch-icon`, `192`, `512`, `maskable-512`), and service worker caching for the app shell and static assets.
+- **Arch Linux Packaging (`packaging/arch/PKGBUILD`, `packaging/arch/yt-rust.desktop`, `packaging/arch/README.md`, `README.md`)**:
+  - Added Arch Linux `PKGBUILD`, desktop entry, and packaging instructions.
+- **Mobile App Parity Sync (`mobile/`)**:
+  - Synced the mobile app to `v0.9.1` with updates to `LockScreen`, `PlayerHost`, `ChannelScreen`, `LibraryScreen`, `StatsAndSettingsScreen`, `VideoCard`, `TopBar`, `Modals`, and API client/types.
+- **Vite Dev Proxy (`vite.config.ts`)**:
+  - Added `/api`, `/stream`, and `/embed` dev proxy rules targeting `YT_API_URL` (default `http://127.0.0.1:3010`).
 
 ### Changed
-- **Local Home Feed Pipeline (`innertube/client.rs`, `src-tauri/src/commands/feed.rs`, `crates/yt-server/src/main.rs`)**:
+- **MUI Component Migration & Light/Dark Theme (`src/theme.ts`, `src/components/**`, `src/index.css`, `package.json`)**:
+  - Replaced the Lucide-based UI with Material UI (`@mui/material`, `@mui/icons-material`, Emotion) components and added light/dark theme support with follow-up refinements across `App.tsx`, `Sidebar`, `TopBar`, `MobileBottomNav`, `AboutModal`, `SettingsView`, `LockScreen`, `VideoPlayerView`, and `InfiniteScrollSentinel`.
+- **Reusable `yt-server` Library Crate (`crates/yt-server/src/lib.rs`, `crates/yt-server/src/main.rs`, `src-tauri/Cargo.toml`, `src-tauri/src/commands/system.rs`)**:
+  - Extracted the server implementation from `main.rs` into `crates/yt-server/src/lib.rs` (with `main.rs` delegating to `yt_server::run_standalone()`) and depended on `yt-server` from `src-tauri`.
+- **Local Home Feed Pipeline (`innertube/client.rs`, `src-tauri/src/commands/feed.rs`, `crates/yt-server/src/lib.rs`)**:
   - Upgraded `fetch_local_home_feed_ranked` to pull related videos from **all up to 4** clean watch/like/save seeds (previously capped at 2), exclude disliked/muted/AI-flagged videos from seeds and feed results (respecting `user_ai_report == -1` overrides), and filter/re-rank discovery continuation pages.
   - Removed duplicated `collect_local_seed_video_ids` helpers in Tauri and `yt-server` and removed the redundant `next_continuation.is_none()` backfill check.
   - Added 120s stale-while-revalidate background refresh to `yt-server`'s `home_feed_handler` to match desktop behavior.
+- **Release Script Guard (`scripts/release.sh`)**:
+  - Required a matching `## [X.Y.Z]` entry in `CHANGELOG.md` before bumping versions, committing, and tagging a release.
+  - Updated the post-push message to drop the removed in-app updater check prompt.
+
+### Removed
+- **Tauri Auto-Updater (`.github/workflows/release.yml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/src/lib.rs`, `src-tauri/src/macos_native.rs`, `crates/yt-core/src/config.rs`, `src/components/ui/UpdateBanner.tsx`, `src/components/ui/UpdaterStatusPanel.tsx`, `docs/AUTO_UPDATE.md`)**:
+  - Removed `tauri-plugin-updater`, updater signing/verification steps and `latest.json` generation from the release workflow, `UpdateBanner` / `UpdaterStatusPanel` UI components, unused `UpdateCheckResult` / `is_newer_semver` helpers, and obsolete `docs/AUTO_UPDATE.md`.
 
 ### Fixed
+- **Docker & Server Static Asset Delivery (`Dockerfile`, `crates/yt-server/src/lib.rs`)**:
+  - Included `public` in the Docker build, served the PWA manifest and service worker with explicit content types and no-cache headers, and routed static assets separately so missing icons return `404` instead of the SPA fallback.
+- **Show-More Continuation Token Parsing (`crates/yt-core/src/innertube/parser.rs`, `crates/yt-core/src/innertube/discover.rs`)**:
+  - Parsed continuation tokens nested under `button.buttonRenderer.command.continuationCommand.token` in `continuationItemRenderer`, with unit test coverage.
+- **YouTube Embed Parameters (`crates/yt-core/src/player/proxy.rs`)**:
+  - Added `iv_load_policy=3` and `fs=0` to the embedded player URL parameters (with unit test assertion).
 - **Unauthenticated Watch/Recommendation Request Headers (`crates/yt-core/src/innertube/discover.rs`)**:
   - Added standard `WEB` headers (`Origin`, `Referer`, `User-Agent`, `X-YouTube-Client-Name`, `X-YouTube-Client-Version`) to unauthenticated `/youtubei/v1/next` calls for improved recommendation reliability.
 

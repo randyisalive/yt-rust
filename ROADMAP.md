@@ -53,7 +53,7 @@ Update the status column (`[ ]` Planned, `[~]` In Progress, `[x]` Done) as versi
 | **v0.8.18** | Channel & AI Playlists & Reset | Creator playlists tab, 9router AI Channel Playlists, and transactional Reset Local Data | `[x]` | `v0.8.18` |
 | **v0.9.0** | Playlist Playback & Player Overhaul | Continuous playlist queue, Prev/Next, Share, collapsible Collection menu, search error handling & channel name self-healing | `[x]` | `v0.9.0` |
 | **v0.9.1** | Video Card Context Menu Fix | `document.body` portal menu with viewport-aware flip/clamp & `--z-popover` layering | `[x]` | `v0.9.1` |
-| **Unreleased** | Local For You Ranking Engine | `LocalFeedSignals`, `rank_local_candidates`, rotating sub sampling, 4 clean seeds, 120s `yt-server` SWR & `/next` WEB headers | `[~]` | `Unreleased` |
+| **v0.9.2** | Local Ranking, MUI/PWA, Packaging & Refactor | Local For You engine, MUI migration + PWA, Arch `PKGBUILD`, mobile `v0.9.1` sync, `yt-server` lib extraction, updater removal & player/parser fixes | `[x]` | `v0.9.2` |
 | **v1.0.0** | Stable Production Release | Cross-platform signed builds, CI/CD release automation & final QA sign-off | `[ ]` | `v1.0.0` |
 
 ---
@@ -264,7 +264,7 @@ To ensure progress and app versions are always visible in code, Git, and the run
 
 ---
 
-### `Unreleased` — Local Account For You Scoring & Ranking Engine
+### `v0.9.2` — Local Ranking, MUI/PWA, Packaging & Server Refactor
 > **Goal**: Bring personalized, diversity-aware ranking and matching SWR behavior to local accounts across desktop and `yt-server`.
 
 - [x] **`LocalFeedSignals` (`crates/yt-core`)**: Aggregate watch history (14-day recency-decayed, completion-weighted), likes/dislikes, Want to Watch, local subscriptions, muted topics, AI flags, and top-80 weighted title keywords.
