@@ -13,9 +13,7 @@ import type { AppInfo } from "../../types/app";
 
 interface OnboardingViewProps {
   appInfo: AppInfo | null;
-  signingIn: boolean;
   error: string | null;
-  onSignIn: () => void;
   onCreateLocalAccount: () => void;
   onContinuePreview: () => void;
   onOpenAbout: () => void;
@@ -23,9 +21,7 @@ interface OnboardingViewProps {
 
 export function OnboardingView({
   appInfo,
-  signingIn,
   error,
-  onSignIn,
   onCreateLocalAccount,
   onContinuePreview,
   onOpenAbout,
@@ -76,8 +72,9 @@ export function OnboardingView({
             Welcome to yt-rust
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            A blazingly fast desktop YouTube client built with Rust. Sign in once with Google to
-            load your subscriptions, YouTube Premium quality, and synced watch history.
+            A local-first YouTube client powered by Rust. Create a private local profile with its
+            own YouTube-style For You feed — optionally import your subscriptions, history, likes,
+            and playlists from Google once, with zero persistent Google session.
           </Typography>
         </Box>
 
@@ -92,31 +89,24 @@ export function OnboardingView({
             variant="contained"
             size="large"
             fullWidth
-            onClick={onSignIn}
-            disabled={signingIn}
+            startIcon={<PersonAddOutlinedIcon />}
+            onClick={onCreateLocalAccount}
             sx={{
               bgcolor: "text.primary",
               color: "background.paper",
               "&:hover": { opacity: 0.9, bgcolor: "text.primary" },
             }}
           >
-            {signingIn ? "Waiting for Google Sign-In..." : "Continue with Google"}
-          </Button>
-
-          <Button
-            variant="outlined"
-            size="large"
-            fullWidth
-            color="inherit"
-            startIcon={<PersonAddOutlinedIcon />}
-            onClick={onCreateLocalAccount}
-            disabled={signingIn}
-          >
             Create Local Account
           </Button>
 
-          <Button color="inherit" size="small" onClick={onContinuePreview} sx={{ color: "text.secondary" }}>
-            Explore dashboard without signing in
+          <Button
+            color="inherit"
+            size="small"
+            onClick={onContinuePreview}
+            sx={{ color: "text.secondary" }}
+          >
+            Explore dashboard
           </Button>
         </Stack>
 
@@ -124,13 +114,13 @@ export function OnboardingView({
           <Stack direction="row" spacing={1} sx={{ alignItems: "center", color: "text.secondary" }}>
             <LockOutlinedIcon sx={{ fontSize: 15 }} />
             <Typography variant="caption">
-              Session stays private on your device (no password prompts)
+              100% local profile — zero Google cookies stored on disk
             </Typography>
           </Stack>
           <Stack direction="row" spacing={1} sx={{ alignItems: "center", color: "text.secondary" }}>
             <VerifiedUserOutlinedIcon sx={{ fontSize: 15 }} />
             <Typography variant="caption">
-              No API keys, no Google Cloud setup, no external servers
+              Connect to Google only when importing your YouTube data, wiped immediately after
             </Typography>
           </Stack>
         </Stack>
@@ -141,7 +131,7 @@ export function OnboardingView({
           size="small"
           variant="outlined"
           onClick={onOpenAbout}
-          label={appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v0.9.1"}
+          label={appInfo ? `${appInfo.displayVersion} (${appInfo.gitSha})` : "v1.0.0"}
           sx={{ cursor: "pointer" }}
         />
       </Box>

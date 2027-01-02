@@ -6,8 +6,8 @@ license.workspace = true
 description = "Core Rust engine for yt-rust: domain models, L1 moka memory cache, and L2 SQLite WAL cache."
 
 [features]
-default = ["os-keyring"]
-os-keyring = ["dep:keyring"]
+default = []
+os-keyring = []
 
 [dependencies]
 serde.workspace = true
@@ -21,5 +21,4 @@ chrono.workspace = true
 reqwest.workspace = true
 sha1.workspace = true
 hex.workspace = true
-keyring = { workspace = true, optional = true }
 url.workspace = true

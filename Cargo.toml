@@ -25,7 +25,6 @@ chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "gzip", "brotli"] }
 sha1 = "0.10"
 hex = "0.4"
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 url = "2"
 yt-core = { path = "crates/yt-core" }
 

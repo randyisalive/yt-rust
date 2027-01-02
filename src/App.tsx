@@ -22,7 +22,7 @@ import { AboutModal } from "./components/modals/AboutModal";
 import { CommandPalette } from "./components/modals/CommandPalette";
 import { CreateLocalAccountModal } from "./components/modals/CreateLocalAccountModal";
 import { FlagAiModal, type FlagAiRequest } from "./components/modals/FlagAiModal";
-import { ImportCookiesModal } from "./components/modals/ImportCookiesModal";
+import { GoogleImportModal } from "./components/modals/GoogleImportModal";
 import { MuteTopicModal } from "./components/modals/MuteTopicModal";
 import { SwitchVideoModal } from "./components/modals/SwitchVideoModal";
 import { OnboardingView } from "./components/onboarding/OnboardingView";
@@ -41,14 +41,15 @@ import { SettingsView } from "./components/views/SettingsView";
 import { SubscriptionsView } from "./components/views/SubscriptionsView";
 import { UserStatsView } from "./components/views/UserStatsView";
 import {
-  addGoogleAccount,
   addMutedTopic,
+  addToLocalPlaylist,
   cacheVideoNow,
   checkVideosAiBatch,
   clearAppCache,
   clearSmartVideoCache,
   createLocalAccount,
   deleteCachedVideo,
+  deleteLocalPlaylist,
   flagChannelAi,
   getAccessLockStatus,
   getAppInfo,
@@ -60,6 +61,7 @@ import {
   getGuideChannels,
   getHomeFeed,
   getLibraryPlaylist,
+  getLocalPlaylist,
   getSmartCacheStatus,
   getSubscriptionsFeed,
   getVideoProgress,
@@ -67,22 +69,24 @@ import {
   getWantToWatch,
   getWantToWatchIds,
   getWatchHistory,
-  importCookieSession,
   isMacDesktop,
-  isTauriRuntime,
+  listBlockedChannels,
+  listLocalPlaylists,
   listMutedTopics,
   loadMoreHomeFeed,
   loadMoreSubscriptionsFeed,
   lockAccessNow,
+  markNotInterested,
   markVideoWatched,
   onAuthStateChanged,
   onDeepLinkOpenVideo,
   onHomeFeedUpdated,
   onMenuAction,
   rateVideo,
+  recordFeedClick,
   recordVideoOpen,
-  refreshAccount,
   removeAccount,
+  removeFromLocalPlaylist,
   removeHistoryItem,
   removeMutedTopic,
   reportVideoAi,
@@ -90,10 +94,10 @@ import {
   resolveVideoPlayer,
   runSmartDownload,
   searchYouTube,
+  setBlockedChannel,
   setChannelSubscription,
   setWantToWatch,
   signOut,
-  startGoogleSignIn,
   switchAccount,
   unlockAccessLock,
 } from "./lib/ipc";
@@ -105,9 +109,11 @@ import {
   type ActivePlaylistQueue,
   type AppInfo,
   type AuthState,
+  type BlockedChannel,
   type CacheStats,
   type Channel,
   type ChannelPageResponse,
+  type LocalPlaylist,
   type DbHealth,
   type FeedResponse,
   type HistoryGroup,
@@ -179,14 +185,15 @@ export function App() {
   });
   const [authReady, setAuthReady] = useState(false);
   const [skipOnboarding, setSkipOnboarding] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [cookieModalOpen, setCookieModalOpen] = useState(false);
-  const [cookieImporting, setCookieImporting] = useState(false);
-  const [cookieError, setCookieError] = useState<string | null>(null);
+  const [googleImportOpen, setGoogleImportOpen] = useState(false);
   const [localAccountModalOpen, setLocalAccountModalOpen] = useState(false);
   const [localAccountCreating, setLocalAccountCreating] = useState(false);
   const [localAccountError, setLocalAccountError] = useState<string | null>(null);
+  const [blockedChannels, setBlockedChannels] = useState<BlockedChannel[]>([]);
+  const [localPlaylists, setLocalPlaylists] = useState<LocalPlaylist[]>([]);
+  const [selectedCustomPlaylistId, setSelectedCustomPlaylistId] = useState<string | null>(null);
+  const [customPlaylistVideos, setCustomPlaylistVideos] = useState<VideoSummary[]>([]);
 
   // Home feed & modes (For You / Subscriptions / Selected Subscriptions)
   const [homeMode, setHomeMode] = useState<HomeFeedMode>(() =>
@@ -788,12 +795,18 @@ export function App() {
     setActivePlaylist(tab);
     setLibraryLoading(true);
     try {
+      void listLocalPlaylists().then(setLocalPlaylists);
       if (tab === "WTW") {
         const list = await getWantToWatch();
         setWantToWatchVideos(list);
         setWantToWatchIds(new Set(list.map((v) => v.id)));
       } else if (tab === "CACHE") {
         await refreshSmartCache();
+      } else if (tab === "CUSTOM") {
+        if (selectedCustomPlaylistId) {
+          const items = await getLocalPlaylist(selectedCustomPlaylistId);
+          setCustomPlaylistVideos(items);
+        }
       } else {
         const feed = await getLibraryPlaylist(tab);
         setLibraryFeed(feed);
@@ -801,7 +814,63 @@ export function App() {
     } finally {
       setLibraryLoading(false);
     }
-  }, [refreshSmartCache]);
+  }, [refreshSmartCache, selectedCustomPlaylistId]);
+
+  const handleSelectCustomPlaylist = useCallback(async (playlistId: string) => {
+    setActivePlaylist("CUSTOM");
+    setSelectedCustomPlaylistId(playlistId);
+    setLibraryLoading(true);
+    try {
+      const items = await getLocalPlaylist(playlistId);
+      setCustomPlaylistVideos(items);
+    } finally {
+      setLibraryLoading(false);
+    }
+  }, []);
+
+  const handleDeleteCustomPlaylist = useCallback(async (playlistId: string) => {
+    const next = await deleteLocalPlaylist(playlistId);
+    setLocalPlaylists(next);
+    if (selectedCustomPlaylistId === playlistId) {
+      setSelectedCustomPlaylistId(null);
+      setCustomPlaylistVideos([]);
+      setActivePlaylist("WTW");
+    }
+  }, [selectedCustomPlaylistId]);
+
+  const handleRemoveFromLocalPlaylist = useCallback(async (playlistId: string, videoId: string) => {
+    const updated = await removeFromLocalPlaylist(playlistId, videoId);
+    if (playlistId === "WL") {
+      setLibraryFeed((prev) => (prev ? { ...prev, videos: updated } : prev));
+    } else if (playlistId === selectedCustomPlaylistId) {
+      setCustomPlaylistVideos(updated);
+    }
+    void listLocalPlaylists().then(setLocalPlaylists);
+  }, [selectedCustomPlaylistId]);
+
+  const handleAddWatchLater = useCallback(async (video: VideoSummary) => {
+    const next = await addToLocalPlaylist("WL", video);
+    setLocalPlaylists(next);
+    if (activePlaylist === "WL") {
+      const feed = await getLibraryPlaylist("WL");
+      setLibraryFeed(feed);
+    }
+  }, [activePlaylist]);
+
+  const handleNotInterested = useCallback(async (video: VideoSummary) => {
+    setHomeFeed((prev) =>
+      prev ? { ...prev, videos: prev.videos.filter((v) => v.id !== video.id) } : prev,
+    );
+    await markNotInterested(video.id, video.channelId, "Not interested");
+  }, []);
+
+  const handleBlockChannel = useCallback(async (channelId: string, channelTitle: string) => {
+    setHomeFeed((prev) =>
+      prev ? { ...prev, videos: prev.videos.filter((v) => v.channelId !== channelId) } : prev,
+    );
+    const next = await setBlockedChannel(channelId, channelTitle, true);
+    setBlockedChannels(next);
+  }, []);
 
   const handleToggleWantToWatch = useCallback(async (video: VideoSummary, want: boolean) => {
     // Optimistic instant UI feedback.
@@ -863,6 +932,10 @@ export function App() {
       }
       if (!opts?.keepPlaylist) {
         setActivePlaylistQueue(null);
+      }
+
+      if (activeSection === "home") {
+        void recordFeedClick(video.id);
       }
 
       setActiveVideo(video);
@@ -1230,6 +1303,8 @@ export function App() {
     void getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids)));
     void getWantToWatch().then(setWantToWatchVideos);
     void listMutedTopics().then(setMutedTopics);
+    void listBlockedChannels().then(setBlockedChannels);
+    void listLocalPlaylists().then(setLocalPlaylists);
     void refreshSmartCache();
 
     let unlistenAuth: (() => void) | undefined;
@@ -1237,7 +1312,6 @@ export function App() {
 
     void onAuthStateChanged((next) => {
       setAuthState(next);
-      setSigningIn(false);
       setAuthError(next.error ?? null);
       if (next.isAuthenticated) {
         setSkipOnboarding(false);
@@ -1367,37 +1441,21 @@ export function App() {
     };
   }, [activeSection, activeVideo, expandPlayer, handleSelectSection, minimizePlayer, openVideo]);
 
-  const handleSignIn = useCallback(async () => {
-    setAuthError(null);
-    if (!isTauriRuntime()) {
-      setCookieError(null);
-      setCookieModalOpen(true);
-      return;
-    }
-    setSigningIn(true);
-    try {
-      await startGoogleSignIn();
-    } catch (err) {
-      setSigningIn(false);
-      setAuthError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const handleAddAccount = useCallback(async () => {
-    setAuthError(null);
-    if (!isTauriRuntime()) {
-      setCookieError(null);
-      setCookieModalOpen(true);
-      return;
-    }
-    setSigningIn(true);
-    try {
-      await addGoogleAccount();
-    } catch (err) {
-      setSigningIn(false);
-      setAuthError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
+  const refreshAllAccountData = useCallback(async () => {
+    await Promise.allSettled([
+      getAuthState().then(setAuthState),
+      getGuideChannels(true).then(setGuideChannels),
+      getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids))),
+      getWantToWatch().then(setWantToWatchVideos),
+      listMutedTopics().then(setMutedTopics),
+      listBlockedChannels().then(setBlockedChannels),
+      listLocalPlaylists().then(setLocalPlaylists),
+      fetchHistory(true),
+      fetchHome(true),
+      fetchSubscriptions(true),
+      refreshDiagnostics(),
+    ]);
+  }, [fetchHistory, fetchHome, fetchSubscriptions, refreshDiagnostics]);
 
   const refreshWantToWatch = useCallback(() => {
     void getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids)));
@@ -1485,34 +1543,6 @@ export function App() {
     [fetchHome, fetchSubscriptions, refreshDiagnostics, refreshWantToWatch],
   );
 
-  const handleImportCookies = useCallback(
-    async (cookieHeader: string) => {
-      setCookieError(null);
-      setCookieImporting(true);
-      try {
-        const next = await importCookieSession(cookieHeader);
-        setAuthState(next);
-        setCookieModalOpen(false);
-        setSkipOnboarding(false);
-        setHomeFeed(null);
-        setSubsFeed(null);
-        setGuideChannels([]);
-        setHistoryGroups([]);
-        setSelectedChannelCache({});
-        if (next.isAuthenticated) {
-          void fetchHome(true);
-          void fetchSubscriptions(true);
-        }
-        void refreshDiagnostics();
-      } catch (err) {
-        setCookieError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setCookieImporting(false);
-      }
-    },
-    [fetchHome, fetchSubscriptions, refreshDiagnostics],
-  );
-
   const handleSignOut = useCallback(async () => {
     const next = await signOut();
     setAuthState(next);
@@ -1520,20 +1550,13 @@ export function App() {
     setSubsFeed(null);
     setGuideChannels([]);
     setHistoryGroups([]);
+    setLocalPlaylists([]);
+    setBlockedChannels([]);
     setSelectedChannelCache({});
     setActiveVideo(null);
     setSkipOnboarding(false);
     void refreshDiagnostics();
   }, [refreshDiagnostics]);
-
-  const handleRefreshAccount = useCallback(async () => {
-    try {
-      const next = await refreshAccount();
-      setAuthState(next);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
 
   const filteredRecommendations = useMemo(() => {
     const seen = new Set<string>();
@@ -1654,9 +1677,7 @@ export function App() {
       <>
         <OnboardingView
           appInfo={appInfo}
-          signingIn={signingIn}
           error={authError}
-          onSignIn={() => void handleSignIn()}
           onCreateLocalAccount={() => {
             setLocalAccountError(null);
             setLocalAccountModalOpen(true);
@@ -1671,12 +1692,10 @@ export function App() {
           dbHealth={dbHealth}
           cacheStats={cacheStats}
         />
-        <ImportCookiesModal
-          open={cookieModalOpen}
-          loading={cookieImporting}
-          error={cookieError}
-          onClose={() => setCookieModalOpen(false)}
-          onSubmit={(hdr) => void handleImportCookies(hdr)}
+        <GoogleImportModal
+          open={googleImportOpen}
+          onClose={() => setGoogleImportOpen(false)}
+          onImported={() => void refreshAllAccountData()}
         />
         <CreateLocalAccountModal
           open={localAccountModalOpen}
@@ -1732,19 +1751,14 @@ export function App() {
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
             onGoHome={() => handleSelectSection("home")}
             onOpenAbout={() => setAboutOpen(true)}
-            onOpenSignIn={() => {
-              setSkipOnboarding(false);
-              void handleSignIn();
-            }}
+            onOpenGoogleImport={() => setGoogleImportOpen(true)}
             onCreateLocalAccount={() => {
               setLocalAccountError(null);
               setLocalAccountModalOpen(true);
             }}
-            onAddAccount={() => void handleAddAccount()}
             onSwitchAccount={(id) => void handleSwitchAccount(id)}
             onRemoveAccount={(id) => void handleRemoveAccount(id)}
             onSignOut={() => void handleSignOut()}
-            onRefreshAccount={() => void handleRefreshAccount()}
             onSearch={(q) => void runSearch(q)}
             onOpenPalette={() => setPaletteOpen(true)}
             lockEnabled={lockStatus.enabled}
@@ -1772,6 +1786,9 @@ export function App() {
               onReportAi={requestReportVideoAi}
               onFlagChannelAi={requestFlagChannelAi}
               onMuteTopic={handleRequestMuteTopic}
+              onNotInterested={(v) => void handleNotInterested(v)}
+              onBlockChannel={(cid, title) => void handleBlockChannel(cid, title)}
+              onAddWatchLater={(v) => void handleAddWatchLater(v)}
               isWantToWatch={wantToWatchIds.has(activeVideo.id)}
               onToggleWantToWatch={handleToggleWantToWatchStable}
               onRate={(rating) => void rateVideo(activeVideo.id, rating)}
@@ -2077,6 +2094,9 @@ export function App() {
               onToggleHideAi={toggleHideAi}
               mutedTopics={mutedTopicStrings}
               onMuteTopic={handleRequestMuteTopic}
+              onNotInterested={(v) => void handleNotInterested(v)}
+              onBlockChannel={(cid, title) => void handleBlockChannel(cid, title)}
+              onAddWatchLater={(v) => void handleAddWatchLater(v)}
               onRefresh={() => {
                 if (homeMode === "for_you") void fetchHome(true);
                 else if (homeMode === "subscriptions") void fetchSubscriptions(true);
@@ -2087,8 +2107,8 @@ export function App() {
                 else if (homeMode === "subscriptions") void handleLoadMoreSubs();
               }}
               onSignIn={() => {
-                setSkipOnboarding(false);
-                void handleSignIn();
+                setLocalAccountError(null);
+                setLocalAccountModalOpen(true);
               }}
               onOpenSystem={() => navigate("system")}
               onSelectVideo={handleSelectVideoStable}
@@ -2217,6 +2237,12 @@ export function App() {
             <LibraryView
               activePlaylist={activePlaylist}
               onChangePlaylist={(id) => void fetchLibrary(id)}
+              localPlaylists={localPlaylists}
+              selectedCustomPlaylistId={selectedCustomPlaylistId}
+              customPlaylistVideos={customPlaylistVideos}
+              onSelectCustomPlaylist={(id) => void handleSelectCustomPlaylist(id)}
+              onDeleteCustomPlaylist={(id) => void handleDeleteCustomPlaylist(id)}
+              onRemoveFromLocalPlaylist={(pid, vid) => void handleRemoveFromLocalPlaylist(pid, vid)}
               feed={libraryFeed}
               wantToWatchVideos={wantToWatchVideos}
               wantToWatchIds={wantToWatchIds}
@@ -2341,16 +2367,11 @@ export function App() {
               onLockStatusChange={setLockStatus}
               onLockNow={() => void handleLockNow()}
               onDataImported={async () => {
-                await Promise.allSettled([
-                  getGuideChannels(true).then(setGuideChannels),
-                  getWantToWatchIds().then((ids) => setWantToWatchIds(new Set(ids))),
-                  getWantToWatch().then(setWantToWatchVideos),
-                  listMutedTopics().then(setMutedTopics),
-                  fetchHistory(true),
-                  fetchHome(true),
-                  refreshDiagnostics(),
-                ]);
+                await refreshAllAccountData();
               }}
+              onOpenGoogleImport={() => setGoogleImportOpen(true)}
+              blockedChannels={blockedChannels}
+              onBlockedChannelsChange={setBlockedChannels}
               onAccountDataReset={async () => {
                 setHomeFeed(null);
                 setSubsFeed(null);
@@ -2447,12 +2468,10 @@ export function App() {
         }}
       />
 
-      <ImportCookiesModal
-        open={cookieModalOpen}
-        loading={cookieImporting}
-        error={cookieError}
-        onClose={() => setCookieModalOpen(false)}
-        onSubmit={(hdr) => void handleImportCookies(hdr)}
+      <GoogleImportModal
+        open={googleImportOpen}
+        onClose={() => setGoogleImportOpen(false)}
+        onImported={() => void refreshAllAccountData()}
       />
 
       <CreateLocalAccountModal

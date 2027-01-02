@@ -2102,6 +2102,8 @@ mod tests {
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: 0,
         };
         let candidates = vec![

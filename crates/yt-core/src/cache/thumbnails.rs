@@ -46,6 +46,19 @@ impl ThumbnailCache {
         }
     }
 
+    /// Stores image bytes under a deterministic SHA-1 hashed filename and prunes if over limit.
+    pub fn put(&self, key: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        use sha1::{Digest, Sha1};
+        std::fs::create_dir_all(&self.dir)?;
+        let mut hasher = Sha1::new();
+        hasher.update(key.as_bytes());
+        let name = format!("{}.img", hex::encode(hasher.finalize()));
+        let path = self.dir.join(name);
+        std::fs::write(&path, bytes)?;
+        self.prune_if_needed();
+        Ok(path)
+    }
+
     pub fn prune_if_needed(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;

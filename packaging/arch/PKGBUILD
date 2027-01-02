@@ -1,6 +1,6 @@
 # Maintainer: randyisalive
 pkgname=yt-rust
-pkgver=0.9.1
+pkgver=1.0.0
 pkgrel=1
 pkgdesc='Fast desktop YouTube client powered by Rust, Tauri v2, and React'
 arch=('x86_64' 'aarch64')

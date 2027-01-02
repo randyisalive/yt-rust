@@ -304,6 +304,8 @@ pub fn parse_video_renderer(renderer: &Value) -> Option<VideoSummary> {
             None
         },
         user_ai_report: 0,
+        recommendation_reason: None,
+        topic_cluster: None,
         updated_at: Utc::now().timestamp(),
     })
 }
@@ -510,6 +512,8 @@ pub fn parse_lockup_view_model(vm: &Value) -> Option<VideoSummary> {
             None
         },
         user_ai_report: 0,
+        recommendation_reason: None,
+        topic_cluster: None,
         updated_at: Utc::now().timestamp(),
     })
 }

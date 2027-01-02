@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::models::{Channel, VideoSummary};
+use crate::models::{Channel, InterestCluster, TopicChip, VideoSummary};
 
-/// Common English & Indonesian stop words ignored when building keyword affinity.
+/// Common English & Indonesian stop words ignored when building keyword and bigram affinity.
 const STOP_WORDS: &[&str] = &[
     // English
     "the", "and", "for", "with", "that", "this", "from", "your", "have", "will", "what", "when",
@@ -10,7 +10,8 @@ const STOP_WORDS: &[&str] = &[
     "over", "after", "before", "just", "more", "most", "very", "here", "there", "all", "any",
     "can", "could", "should", "would", "not", "but", "our", "out", "new", "day", "time", "video",
     "full", "part", "episode", "official", "live", "watch", "made", "make", "best", "top", "now",
-    "get", "got", "one", "two", "feat", "music", "trailer", "clip", "shorts", "short",
+    "get", "got", "one", "two", "feat", "music", "trailer", "clip", "shorts", "short", "using",
+    "why", "really", "still", "every", "thing", "things", "like", "know", "need", "want",
     // Indonesian
     "yang", "dan", "ini", "itu", "dari", "untuk", "dengan", "kita", "kami", "saya", "aku", "kamu",
     "dia", "mereka", "ada", "bisa", "jadi", "akan", "sudah", "belum", "tidak", "bukan", "malah",
@@ -20,22 +21,68 @@ const STOP_WORDS: &[&str] = &[
     "seperti", "lebih", "paling", "lagu", "terbaru", "viral",
 ];
 
-/// Origin of a candidate video in the Local Account Home ("For You") feed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Origin of a candidate video in the 5-source Local Account Home ("For You") funnel.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CandidateSource {
+    /// Related video from an immediate session seed (watched in the last 2 hours).
+    SessionSeed(usize),
+    /// Related video from a cluster-diverse long-term seed.
+    ClusterSeed(usize, String),
+    /// Latest upload from a subscribed channel (live sample or cached channel uploads).
     Subscription,
-    /// Index of the seed video (0 = strongest/most recent seed).
-    SeedRelated(usize),
-    Discovery,
+    /// Targeted search discovery generated from a user topic cluster / bigram.
+    TopicDiscovery(String),
+    /// Unfinished (`15..84%`) watch history item or saved `Want to Watch` / `Watch Later` item.
+    ContinueOrSaved,
+    /// Serendipity / breakout discovery video from public YouTube browse.
+    Serendipity,
 }
 
-/// Aggregated local-account taste & suppression signals used for FYP sampling and ranking.
+impl CandidateSource {
+    fn priority(&self) -> u8 {
+        match self {
+            CandidateSource::SessionSeed(0) => 6,
+            CandidateSource::SessionSeed(_) => 5,
+            CandidateSource::ClusterSeed(_, _) => 4,
+            CandidateSource::ContinueOrSaved => 4,
+            CandidateSource::Subscription => 3,
+            CandidateSource::TopicDiscovery(_) => 2,
+            CandidateSource::Serendipity => 1,
+        }
+    }
+
+    fn base_score(&self) -> f64 {
+        match self {
+            CandidateSource::SessionSeed(idx) => (32.0 - (*idx as f64) * 2.0).max(24.0),
+            CandidateSource::ClusterSeed(idx, _) => (28.0 - (*idx as f64) * 1.5).max(20.0),
+            CandidateSource::ContinueOrSaved => 26.0,
+            CandidateSource::Subscription => 24.0,
+            CandidateSource::TopicDiscovery(_) => 19.0,
+            CandidateSource::Serendipity => 9.0,
+        }
+    }
+}
+
+/// Output of the 3-stage local ranking pipeline.
+#[derive(Debug, Clone, Default)]
+pub struct RankedFeedPool {
+    pub videos: Vec<VideoSummary>,
+    pub topic_chips: Vec<TopicChip>,
+}
+
+/// Aggregated dual-horizon local-account taste, clustering & suppression signals.
 #[derive(Debug, Clone, Default)]
 pub struct LocalFeedSignals {
-    /// Up to 4 high-signal seed video IDs (unmuted, non-AI, non-disliked).
+    /// Up to 3 immediate session seeds (watched in the last 2 hours).
+    pub session_seed_ids: Vec<String>,
+    /// Up to 5 cluster-diverse long-term seeds: `(video_id, cluster_label)`.
+    pub cluster_seed_ids: Vec<(String, String)>,
+    /// Combined seed video IDs for convenience / diagnostics (session + cluster, up to 8).
     pub seed_video_ids: Vec<String>,
-    /// Affinity score per `channel_id` derived from watch history, likes, saves, and dislikes.
+    /// Long-term affinity score per `channel_id` (21-day half-life, watch-time + completion weighted).
     pub channel_affinity: HashMap<String, f64>,
+    /// Short-term session affinity score per `channel_id` (2-hour half-life).
+    pub short_term_channel_affinity: HashMap<String, f64>,
     /// Subscribed channel IDs for fast membership checks.
     pub subscribed_channel_ids: HashSet<String>,
     /// Video IDs considered already watched (`percent >= 85` or `is_watched = 1`).
@@ -44,24 +91,54 @@ pub struct LocalFeedSignals {
     pub in_progress_video_ids: HashMap<String, u8>,
     /// Video IDs explicitly disliked by the user.
     pub disliked_video_ids: HashSet<String>,
+    /// Video IDs marked "Not interested".
+    pub not_interested_video_ids: HashSet<String>,
+    /// Channel IDs blocked via "Don't recommend channel".
+    pub blocked_channel_ids: HashSet<String>,
     /// Lowercased muted topic phrases.
     pub muted_topics: Vec<String>,
-    /// Channel IDs flagged as AI-generated by the user.
+    /// Channel IDs flagged as AI-generated by the user (per-account).
     pub flagged_ai_channels: HashSet<String>,
-    /// Video IDs flagged as AI-generated (or manually reported AI).
+    /// Video IDs flagged as AI-generated (or manually reported AI for this account).
     pub ai_flagged_video_ids: HashSet<String>,
-    /// Weighted topic keywords extracted from positively engaged titles (top 80).
+    /// Video IDs explicitly overridden as "Not AI" (`user_ai_report == -1`) for this account.
+    pub ai_override_not_ai_ids: HashSet<String>,
+    /// Long-term weighted unigram title keywords (top 100).
     pub keyword_weights: HashMap<String, f64>,
+    /// Weighted title bigram phrases (top 60), e.g. `"rust async"`.
+    pub bigram_weights: HashMap<String, f64>,
+    /// Short-term session keywords (from last 2h watches and recent searches).
+    pub short_term_keywords: HashMap<String, f64>,
+    /// Auto-labeled user interest clusters (6–12 clusters).
+    pub interest_clusters: Vec<InterestCluster>,
+    /// Learned duration band weights: `[<4m, 4-15m, 15-45m, 45m+]`.
+    pub duration_band_weights: [f64; 4],
+    /// Feed impression memory: `video_id -> (shown_count, last_shown_at, clicked)`.
+    pub impressions: HashMap<String, (u32, i64, bool)>,
+    /// Recent distinct search queries for session-aware topic discovery.
+    pub recent_search_queries: Vec<String>,
+    /// Unfinished (`15..84%`) watches and saved `Want to Watch` / `Watch Later` videos.
+    pub saved_intent_videos: Vec<VideoSummary>,
 }
 
 impl LocalFeedSignals {
-    /// Returns true if a video should be suppressed before ranking (disliked, muted, or AI-flagged).
+    /// Returns true if a video should be suppressed before ranking (disliked, not interested,
+    /// blocked channel, muted topic, or AI-flagged unless overridden as "Not AI").
     pub fn should_suppress(&self, video: &VideoSummary) -> bool {
-        if self.disliked_video_ids.contains(&video.id) {
+        if self.disliked_video_ids.contains(&video.id)
+            || self.not_interested_video_ids.contains(&video.id)
+        {
             return true;
         }
-        // Respect explicit "Not AI" override (`user_ai_report == -1`).
-        if video.user_ai_report != -1 {
+        if let Some(cid) = video.channel_id.as_deref() {
+            if self.blocked_channel_ids.contains(cid) {
+                return true;
+            }
+        }
+        // Respect explicit "Not AI" override (either on struct or per-account DB set).
+        let is_overridden_safe =
+            video.user_ai_report == -1 || self.ai_override_not_ai_ids.contains(&video.id);
+        if !is_overridden_safe {
             if video.is_ai_generated
                 || video.user_ai_report == 1
                 || self.ai_flagged_video_ids.contains(&video.id)
@@ -87,6 +164,80 @@ impl LocalFeedSignals {
         }
         false
     }
+
+    /// Returns a list of `(cluster_label, search_query)` candidates for Stage 1 topic discovery.
+    pub fn discovery_queries(&self, max_queries: usize, rotation_nonce: u64) -> Vec<(String, String)> {
+        let mut pool: Vec<(String, String)> = Vec::new();
+        let mut seen = HashSet::new();
+
+        for q in &self.recent_search_queries {
+            let norm = q.trim().to_lowercase();
+            if !norm.is_empty() && seen.insert(norm.clone()) {
+                pool.push((title_case(&norm), q.trim().to_string()));
+            }
+        }
+
+        let mut bigrams: Vec<(&String, &f64)> = self.bigram_weights.iter().collect();
+        bigrams.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
+        for (bg, _) in bigrams.into_iter().take(8) {
+            if seen.insert(bg.clone()) {
+                pool.push((title_case(bg), bg.clone()));
+            }
+        }
+
+        for cl in &self.interest_clusters {
+            if cl.keywords.is_empty() {
+                continue;
+            }
+            let q = cl.keywords.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+            let norm = q.to_lowercase();
+            if !norm.is_empty() && seen.insert(norm) {
+                pool.push((cl.label.clone(), q));
+            }
+        }
+
+        if pool.is_empty() {
+            let mut kws: Vec<(&String, &f64)> = self.keyword_weights.iter().collect();
+            kws.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
+            for (kw, _) in kws.into_iter().take(4) {
+                if seen.insert(kw.clone()) {
+                    pool.push((title_case(kw), kw.clone()));
+                }
+            }
+        }
+
+        if pool.len() <= max_queries || max_queries == 0 {
+            return pool.into_iter().take(max_queries).collect();
+        }
+
+        let mut selected = Vec::with_capacity(max_queries);
+        // Always include the strongest query first, then rotate the remaining slots.
+        selected.push(pool[0].clone());
+        let rest = &pool[1..];
+        let offset = (rotation_nonce as usize) % rest.len();
+        for i in 0..(max_queries - 1).min(rest.len()) {
+            selected.push(rest[(offset + i) % rest.len()].clone());
+        }
+        selected
+    }
+}
+
+/// Maps video duration in seconds into one of 4 duration bands:
+/// `0: <4m`, `1: 4–15m`, `2: 15–45m`, `3: 45m+`.
+pub fn duration_band(seconds: Option<u64>) -> Option<usize> {
+    let s = seconds?;
+    if s == 0 {
+        return None;
+    }
+    Some(if s < 240 {
+        0
+    } else if s < 900 {
+        1
+    } else if s < 2700 {
+        2
+    } else {
+        3
+    })
 }
 
 /// Tokenizes a video title into meaningful lowercase topic words (>=3 chars, non-numeric, non-stopword).
@@ -111,7 +262,32 @@ pub fn extract_title_keywords(title: &str) -> Vec<String> {
     out
 }
 
-/// Adds weighted keywords from a title into `weights` (used when building `LocalFeedSignals`).
+/// Extracts adjacent meaningful bigram phrases from a title (e.g. `"rust async"`, `"arch linux"`).
+pub fn extract_title_bigrams(title: &str) -> Vec<String> {
+    let ordered: Vec<String> = title
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .map(|raw| raw.trim_matches('\'').to_lowercase())
+        .filter(|t| {
+            t.chars().count() >= 3
+                && !t.chars().all(|c| c.is_ascii_digit())
+                && !STOP_WORDS.contains(&t.as_str())
+        })
+        .collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for pair in ordered.windows(2) {
+        if pair[0] == pair[1] {
+            continue;
+        }
+        let bg = format!("{} {}", pair[0], pair[1]);
+        if seen.insert(bg.clone()) {
+            out.push(bg);
+        }
+    }
+    out
+}
+
+/// Adds weighted keywords from a title into `weights`.
 pub fn add_title_keywords(weights: &mut HashMap<String, f64>, title: &str, weight: f64) {
     if weight <= 0.0 {
         return;
@@ -121,7 +297,17 @@ pub fn add_title_keywords(weights: &mut HashMap<String, f64>, title: &str, weigh
     }
 }
 
-/// Keeps only the top `limit` highest-weighted keywords so scoring stays fast and focused.
+/// Adds weighted bigrams from a title into `weights`.
+pub fn add_title_bigrams(weights: &mut HashMap<String, f64>, title: &str, weight: f64) {
+    if weight <= 0.0 {
+        return;
+    }
+    for bg in extract_title_bigrams(title) {
+        *weights.entry(bg).or_insert(0.0) += weight;
+    }
+}
+
+/// Keeps only the top `limit` highest-weighted entries so scoring stays fast and focused.
 pub fn trim_keyword_weights(weights: &mut HashMap<String, f64>, limit: usize) {
     if weights.len() <= limit {
         return;
@@ -130,6 +316,105 @@ pub fn trim_keyword_weights(weights: &mut HashMap<String, f64>, limit: usize) {
     entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     entries.truncate(limit);
     *weights = entries.into_iter().collect();
+}
+
+/// Builds 6–12 deterministic auto-labeled interest clusters from weighted bigrams, keywords,
+/// and co-occurring watched channels.
+pub fn build_interest_clusters(
+    keyword_weights: &HashMap<String, f64>,
+    bigram_weights: &HashMap<String, f64>,
+    channel_keywords: &HashMap<String, HashMap<String, f64>>,
+    max_clusters: usize,
+) -> Vec<InterestCluster> {
+    let mut clusters: Vec<InterestCluster> = Vec::new();
+    let mut used_words: HashSet<String> = HashSet::new();
+
+    // Seed clusters from strongest bigrams first for crisp YouTube-style labels.
+    let mut sorted_bigrams: Vec<(&String, &f64)> = bigram_weights.iter().collect();
+    sorted_bigrams.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    for (bg, &weight) in sorted_bigrams {
+        if clusters.len() >= max_clusters {
+            break;
+        }
+        let parts: Vec<&str> = bg.split_whitespace().collect();
+        if parts.len() != 2 {
+            continue;
+        }
+        // Avoid near-duplicate clusters that share both tokens.
+        if used_words.contains(parts[0]) && used_words.contains(parts[1]) {
+            continue;
+        }
+        let mut keywords: Vec<String> = parts.iter().map(|s| s.to_string()).collect();
+        let mut channel_ids = Vec::new();
+        for (cid, ckws) in channel_keywords {
+            if ckws.contains_key(parts[0]) || ckws.contains_key(parts[1]) {
+                channel_ids.push(cid.clone());
+            }
+        }
+        channel_ids.sort();
+        channel_ids.truncate(12);
+        // Pull up to 2 co-occurring keywords from matched channels.
+        let mut extra_kws: HashMap<String, f64> = HashMap::new();
+        for cid in &channel_ids {
+            if let Some(ckws) = channel_keywords.get(cid) {
+                for (k, &v) in ckws {
+                    if !keywords.contains(k) {
+                        *extra_kws.entry(k.clone()).or_insert(0.0) += v;
+                    }
+                }
+            }
+        }
+        let mut extra_sorted: Vec<(String, f64)> = extra_kws.into_iter().collect();
+        extra_sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        for (k, _) in extra_sorted.into_iter().take(2) {
+            keywords.push(k);
+        }
+
+        used_words.insert(parts[0].to_string());
+        used_words.insert(parts[1].to_string());
+        let label = title_case(bg);
+        let id = slugify(&label);
+        clusters.push(InterestCluster {
+            id,
+            label,
+            keywords,
+            channel_ids,
+            weight,
+        });
+    }
+
+    // Fill remaining clusters from top ungrouped keywords.
+    let mut sorted_kws: Vec<(&String, &f64)> = keyword_weights.iter().collect();
+    sorted_kws.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
+    for (kw, &weight) in sorted_kws {
+        if clusters.len() >= max_clusters {
+            break;
+        }
+        if used_words.contains(kw) || weight < 0.8 {
+            continue;
+        }
+        let mut channel_ids = Vec::new();
+        for (cid, ckws) in channel_keywords {
+            if ckws.contains_key(kw) {
+                channel_ids.push(cid.clone());
+            }
+        }
+        channel_ids.sort();
+        channel_ids.truncate(12);
+        used_words.insert(kw.clone());
+        let label = title_case(kw);
+        let id = slugify(&label);
+        clusters.push(InterestCluster {
+            id,
+            label,
+            keywords: vec![kw.clone()],
+            channel_ids,
+            weight,
+        });
+    }
+
+    clusters
 }
 
 /// Parses YouTube's human-readable `published_text` (e.g. `"3 hours ago"`, `"Streamed 2 days ago"`)
@@ -170,9 +455,39 @@ pub fn parse_published_age_hours(published_text: Option<&str>) -> Option<f64> {
     None
 }
 
+/// Parses YouTube view count strings (e.g. `"1.2M views"`, `"48K views"`, `"920 views"`, `"1.4B views"`).
+pub fn parse_view_count(view_text: Option<&str>) -> Option<f64> {
+    let raw = view_text?.trim().to_lowercase();
+    if raw.is_empty() {
+        return None;
+    }
+    for token in raw.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+        if cleaned.is_empty() {
+            continue;
+        }
+        let (num_part, mult) = if let Some(s) = cleaned.strip_suffix('b') {
+            (s, 1_000_000_000.0)
+        } else if let Some(s) = cleaned.strip_suffix('m') {
+            (s, 1_000_000.0)
+        } else if let Some(s) = cleaned.strip_suffix('k') {
+            (s, 1_000.0)
+        } else {
+            (cleaned, 1.0)
+        };
+        let num_norm = num_part.replace(',', "");
+        if let Ok(val) = num_norm.parse::<f64>() {
+            if val >= 0.0 && val.is_finite() {
+                return Some(val * mult);
+            }
+        }
+    }
+    None
+}
+
 /// Selects up to `max_channels` subscribed channels to fetch uploads from without alphabetical bias:
-/// prioritizes live/new-content channels, then highest affinity, while reserving up to 2 rotating
-/// exploration slots so all subscribed channels cycle in over time.
+/// prioritizes live/new-content channels, then highest dual-horizon affinity, while reserving
+/// exploration slots so long-tail subscribed channels cycle in over time.
 pub fn select_subscription_sample(
     subscribed_channels: &[Channel],
     signals: &LocalFeedSignals,
@@ -183,19 +498,24 @@ pub fn select_subscription_sample(
         return subscribed_channels.to_vec();
     }
 
-    // Score each channel deterministically: live > new content > affinity.
     let mut ranked: Vec<(usize, f64)> = subscribed_channels
         .iter()
         .enumerate()
+        .filter(|(_, ch)| !signals.blocked_channel_ids.contains(&ch.id))
         .map(|(idx, ch)| {
-            let mut s = signals.channel_affinity.get(&ch.id).copied().unwrap_or(0.0);
+            let mut s = signals.channel_affinity.get(&ch.id).copied().unwrap_or(0.0)
+                + signals
+                    .short_term_channel_affinity
+                    .get(&ch.id)
+                    .copied()
+                    .unwrap_or(0.0)
+                    * 1.2;
             if ch.is_live {
                 s += 1000.0;
             }
             if ch.has_new_content {
                 s += 250.0;
             }
-            // Stable tiny tie-breaker rotated by hourly bucket so equal-affinity channels rotate.
             let rot = ((idx as u64).wrapping_add(rotation_bucket.wrapping_mul(7)))
                 % subscribed_channels.len() as u64;
             let tie = 0.001 * (rot as f64);
@@ -205,8 +525,9 @@ pub fn select_subscription_sample(
 
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Reserve up to 2 exploration slots from the remaining pool when we have plenty of subs.
-    let explore_slots = if max_channels >= 4 && subscribed_channels.len() > max_channels {
+    let explore_slots = if max_channels >= 6 && ranked.len() > max_channels {
+        3
+    } else if max_channels >= 4 && ranked.len() > max_channels {
         2
     } else {
         0
@@ -229,9 +550,10 @@ pub fn select_subscription_sample(
             .map(|(idx, _)| *idx)
             .collect();
         if !remainder.is_empty() {
-            let step = (rotation_bucket as usize * 3) % remainder.len();
+            let step = (rotation_bucket as usize * 2) % remainder.len();
+            let stride = (remainder.len() / explore_slots).max(1);
             for i in 0..explore_slots.min(remainder.len()) {
-                let idx = remainder[(step + i * ((remainder.len() / 2).max(1))) % remainder.len()];
+                let idx = remainder[(step + i * stride) % remainder.len()];
                 if used.insert(idx) {
                     chosen.push(subscribed_channels[idx].clone());
                 }
@@ -239,7 +561,6 @@ pub fn select_subscription_sample(
         }
     }
 
-    // Fill any unfilled slots (e.g. from modular collision).
     for &(idx, _) in &ranked {
         if chosen.len() >= max_channels {
             break;
@@ -252,121 +573,303 @@ pub fn select_subscription_sample(
     chosen
 }
 
+fn match_topic_cluster(
+    video: &VideoSummary,
+    source: &CandidateSource,
+    signals: &LocalFeedSignals,
+) -> Option<String> {
+    if let CandidateSource::TopicDiscovery(label) | CandidateSource::ClusterSeed(_, label) = source
+    {
+        if !label.is_empty() {
+            return Some(label.clone());
+        }
+    }
+    if signals.interest_clusters.is_empty() {
+        return None;
+    }
+    let title_lower = video.title.to_lowercase();
+    let cid = video.channel_id.as_deref();
+    let mut best: Option<(&str, f64)> = None;
+    for cl in &signals.interest_clusters {
+        let mut hits = 0.0;
+        if let Some(c) = cid {
+            if cl.channel_ids.iter().any(|id| id == c) {
+                hits += 2.0;
+            }
+        }
+        for kw in &cl.keywords {
+            if title_lower.contains(kw) {
+                hits += 1.5;
+            }
+        }
+        if hits > 0.0 {
+            let weighted = hits * (1.0 + cl.weight.min(10.0) * 0.05);
+            if best.map(|(_, s)| weighted > s).unwrap_or(true) {
+                best = Some((cl.label.as_str(), weighted));
+            }
+        }
+    }
+    best.map(|(label, _)| label.to_string())
+}
+
 fn compute_recency_score(video: &VideoSummary) -> f64 {
     if video.is_live {
-        return 10.0;
+        return 12.0;
     }
     match parse_published_age_hours(video.published_text.as_deref()) {
-        Some(h) if h <= 6.0 => 14.0,
-        Some(h) if h <= 24.0 => 12.0,
-        Some(h) if h <= 72.0 => 9.0,
-        Some(h) if h <= 168.0 => 6.0,
-        Some(h) if h <= 720.0 => 3.0,
+        Some(h) if h <= 6.0 => 15.0,
+        Some(h) if h <= 24.0 => 13.0,
+        Some(h) if h <= 72.0 => 10.0,
+        Some(h) if h <= 168.0 => 7.0,
+        Some(h) if h <= 720.0 => 3.5,
         Some(h) if h <= 4320.0 => 0.5,
-        Some(h) if h <= 8760.0 => -1.5,
-        Some(_) => -4.0,
+        Some(h) if h <= 8760.0 => -2.0,
+        Some(_) => -5.0,
         None => 0.0,
+    }
+}
+
+fn compute_velocity_score(video: &VideoSummary) -> f64 {
+    let Some(views) = parse_view_count(video.view_count_text.as_deref()) else {
+        return 0.0;
+    };
+    let age_hours = parse_published_age_hours(video.published_text.as_deref())
+        .unwrap_or(168.0)
+        .max(1.0);
+    let velocity = views / age_hours;
+    // log10(1 + views/hr) bounded to [0, 8].
+    (1.0 + velocity).log10().clamp(0.0, 8.0) * 1.15
+}
+
+fn build_recommendation_reason(
+    video: &VideoSummary,
+    source: &CandidateSource,
+    hit_count: usize,
+    cluster: Option<&str>,
+    signals: &LocalFeedSignals,
+) -> String {
+    if video.percent_watched >= 1 && video.percent_watched < 85 {
+        return "Continue watching".to_string();
+    }
+    match source {
+        CandidateSource::SessionSeed(_) => "Because you recently watched".to_string(),
+        CandidateSource::ClusterSeed(_, cl) if !cl.is_empty() => format!("More like {cl}"),
+        CandidateSource::ClusterSeed(_, _) => "Based on your watch history".to_string(),
+        CandidateSource::ContinueOrSaved => "From your Watch Later / saved".to_string(),
+        CandidateSource::Subscription => {
+            if video.is_live {
+                "Live from subscription".to_string()
+            } else {
+                "From your subscriptions".to_string()
+            }
+        }
+        CandidateSource::TopicDiscovery(label) => {
+            if !label.is_empty() {
+                format!("New to you · {label}")
+            } else {
+                "New to you".to_string()
+            }
+        }
+        CandidateSource::Serendipity => {
+            if hit_count > 1 {
+                "Popular across your interests".to_string()
+            } else if let Some(cid) = video.channel_id.as_deref() {
+                if signals.subscribed_channel_ids.contains(cid) {
+                    return "From your subscriptions".to_string();
+                }
+                if let Some(cl) = cluster {
+                    format!("Recommended · {cl}")
+                } else {
+                    "Trending discovery".to_string()
+                }
+            } else {
+                "Trending discovery".to_string()
+            }
+        }
     }
 }
 
 fn compute_raw_score(
     video: &VideoSummary,
-    source: CandidateSource,
+    source: &CandidateSource,
     hit_count: usize,
     signals: &LocalFeedSignals,
+    now_secs: i64,
 ) -> f64 {
-    let mut score = match source {
-        CandidateSource::SeedRelated(idx) => (30.0 - (idx as f64) * 3.0).max(18.0),
-        CandidateSource::Subscription => 24.0,
-        CandidateSource::Discovery => 8.0,
-    };
+    let mut score = source.base_score();
 
-    // Consensus boost when a video appears across multiple sources (e.g. sub + seed, or 2 seeds).
+    // Multi-source consensus boost (e.g. subscription + related seed, or multiple seeds).
     if hit_count > 1 {
-        score += ((hit_count - 1) as f64 * 12.0).min(24.0);
+        score += ((hit_count - 1) as f64 * 11.0).min(22.0);
     }
 
-    // Channel affinity + subscribed bonus.
+    // Dual-horizon channel affinity + subscription bonus.
     if let Some(cid) = video.channel_id.as_deref() {
-        let aff = signals.channel_affinity.get(cid).copied().unwrap_or(0.0);
-        score += aff.clamp(-10.0, 20.0) * 1.4;
+        let long_aff = signals.channel_affinity.get(cid).copied().unwrap_or(0.0);
+        let short_aff = signals
+            .short_term_channel_affinity
+            .get(cid)
+            .copied()
+            .unwrap_or(0.0);
+        score += long_aff.clamp(-10.0, 22.0) * 1.1;
+        score += short_aff.clamp(-4.0, 12.0) * 1.25;
         if signals.subscribed_channel_ids.contains(cid) {
-            score += 6.0;
+            score += 5.5;
         }
     }
 
-    // Keyword / topic affinity with positively engaged videos.
-    if !signals.keyword_weights.is_empty() {
+    // Unigram + bigram (1.8x) + short-term session keyword (1.5x) matching.
+    if !signals.keyword_weights.is_empty()
+        || !signals.bigram_weights.is_empty()
+        || !signals.short_term_keywords.is_empty()
+    {
         let mut kw_score = 0.0;
         for kw in extract_title_keywords(&video.title) {
             if let Some(w) = signals.keyword_weights.get(&kw) {
                 kw_score += w;
             }
+            if let Some(sw) = signals.short_term_keywords.get(&kw) {
+                kw_score += sw * 1.5;
+            }
         }
-        score += kw_score.min(18.0);
+        for bg in extract_title_bigrams(&video.title) {
+            if let Some(bw) = signals.bigram_weights.get(&bg) {
+                kw_score += bw * 1.8;
+            }
+        }
+        score += kw_score.min(24.0);
     }
 
-    // Recency decay.
+    // Recency curve & age-normalized view velocity.
     score += compute_recency_score(video);
+    score += compute_velocity_score(video);
+
+    // Duration band affinity learned from completed watches.
+    if let Some(band) = duration_band(video.duration_seconds) {
+        score += signals.duration_band_weights[band].clamp(-3.0, 6.0);
+    }
 
     // Watch state adjustment.
     let progress = video
         .percent_watched
         .max(signals.in_progress_video_ids.get(&video.id).copied().unwrap_or(0));
     if progress >= 85 || signals.watched_video_ids.contains(&video.id) {
-        score -= 35.0;
+        score -= 40.0;
     } else if progress >= 1 {
-        score += 8.0;
+        score += 10.0;
     }
 
-    // Mild format preference: keep long-form slightly above Shorts on Home.
+    // Keep long-form slightly ahead of Shorts on Home.
     if video.is_short {
-        score -= 3.0;
+        score -= 4.0;
     } else if video.duration_seconds.unwrap_or(0) >= 180 {
         score += 2.0;
+    }
+
+    // Impression fatigue so Refresh deals fresh unclicked items.
+    if let Some(&(shown_count, last_shown_at, clicked)) = signals.impressions.get(&video.id) {
+        if !clicked && shown_count > 0 {
+            score -= (shown_count as f64 * 9.0).min(36.0);
+            let secs_since = (now_secs - last_shown_at).max(0);
+            if secs_since < 1800 {
+                score -= 8.0;
+            }
+        }
     }
 
     score
 }
 
-/// Deduplicates, suppresses unwanted items, scores each candidate using `signals`, and runs a
-/// greedy channel-diversity re-ranking pass so no single channel monopolizes the top of Home.
-pub fn rank_local_candidates(
+/// Builds dynamic Home topic chips from a ranked pool (`All`, `New to you`, plus top 8 clusters
+/// with at least 2 videos).
+pub fn compute_topic_chips(videos: &[VideoSummary], subscribed_ids: &HashSet<String>) -> Vec<TopicChip> {
+    let mut chips = vec![TopicChip {
+        id: "all".to_string(),
+        label: "All".to_string(),
+        count: videos.len(),
+    }];
+
+    let new_to_you_count = videos
+        .iter()
+        .filter(|v| {
+            v.channel_id
+                .as_deref()
+                .map(|cid| !subscribed_ids.contains(cid))
+                .unwrap_or(true)
+        })
+        .count();
+    if new_to_you_count > 0 {
+        chips.push(TopicChip {
+            id: "new_to_you".to_string(),
+            label: "New to you".to_string(),
+            count: new_to_you_count,
+        });
+    }
+
+    let mut cluster_counts: HashMap<String, usize> = HashMap::new();
+    for v in videos {
+        if let Some(ref cl) = v.topic_cluster {
+            if !cl.is_empty() {
+                *cluster_counts.entry(cl.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut sorted_clusters: Vec<(String, usize)> = cluster_counts
+        .into_iter()
+        .filter(|(_, c)| *c >= 2)
+        .collect();
+    sorted_clusters.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    for (label, count) in sorted_clusters.into_iter().take(8) {
+        chips.push(TopicChip {
+            id: format!("cluster:{}", slugify(&label)),
+            label,
+            count,
+        });
+    }
+
+    chips
+}
+
+/// Full 3-stage YouTube-style local candidate ranking:
+/// deduplication + negative-feedback suppression -> satisfaction scoring + impression fatigue ->
+/// sliding-window channel/cluster diversity & ~60/40 familiar/discovery re-ranking.
+pub fn rank_local_candidates_full(
     candidates: Vec<(VideoSummary, CandidateSource)>,
     signals: &LocalFeedSignals,
-) -> Vec<VideoSummary> {
+    now_secs: i64,
+) -> RankedFeedPool {
     struct Entry {
         video: VideoSummary,
         best_source: CandidateSource,
         best_source_priority: u8,
         hit_count: usize,
         raw_score: f64,
+        is_familiar: bool,
     }
-
-    let source_priority = |s: CandidateSource| -> u8 {
-        match s {
-            CandidateSource::SeedRelated(0) => 4,
-            CandidateSource::SeedRelated(_) => 3,
-            CandidateSource::Subscription => 2,
-            CandidateSource::Discovery => 1,
-        }
-    };
 
     let mut by_id: HashMap<String, Entry> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
 
-    for (video, source) in candidates {
+    for (mut video, source) in candidates {
         if video.id.is_empty() || signals.should_suppress(&video) {
             continue;
         }
-        let prio = source_priority(source);
+        // Apply per-account progress if richer than candidate metadata.
+        if let Some(&pct) = signals.in_progress_video_ids.get(&video.id) {
+            video.percent_watched = video.percent_watched.max(pct);
+        }
+        if signals.watched_video_ids.contains(&video.id) {
+            video.percent_watched = video.percent_watched.max(90);
+        }
+
+        let prio = source.priority();
         if let Some(existing) = by_id.get_mut(&video.id) {
             existing.hit_count += 1;
             if prio > existing.best_source_priority {
                 existing.best_source = source;
                 existing.best_source_priority = prio;
             }
-            // Backfill missing metadata from richer candidate sources.
             if existing.video.channel_id.is_none() {
                 existing.video.channel_id = video.channel_id;
             }
@@ -379,17 +882,28 @@ pub fn rank_local_candidates(
             if existing.video.published_text.is_none() {
                 existing.video.published_text = video.published_text;
             }
+            if existing.video.view_count_text.is_none() {
+                existing.video.view_count_text = video.view_count_text;
+            }
+            if existing.video.duration_seconds.is_none() {
+                existing.video.duration_seconds = video.duration_seconds;
+            }
+            if existing.video.duration_text.is_none() {
+                existing.video.duration_text = video.duration_text;
+            }
             existing.video.percent_watched = existing.video.percent_watched.max(video.percent_watched);
         } else {
-            order.push(video.id.clone());
+            let id = video.id.clone();
+            order.push(id.clone());
             by_id.insert(
-                video.id.clone(),
+                id,
                 Entry {
                     video,
                     best_source: source,
                     best_source_priority: prio,
                     hit_count: 1,
                     raw_score: 0.0,
+                    is_familiar: false,
                 },
             );
         }
@@ -398,61 +912,182 @@ pub fn rank_local_candidates(
     let mut pool: Vec<Entry> = Vec::with_capacity(order.len());
     for id in order {
         if let Some(mut entry) = by_id.remove(&id) {
+            let cluster = match_topic_cluster(&entry.video, &entry.best_source, signals);
+            let reason = build_recommendation_reason(
+                &entry.video,
+                &entry.best_source,
+                entry.hit_count,
+                cluster.as_deref(),
+                signals,
+            );
+            entry.video.topic_cluster = cluster;
+            entry.video.recommendation_reason = Some(reason);
+            entry.is_familiar = entry
+                .video
+                .channel_id
+                .as_deref()
+                .map(|cid| {
+                    signals.subscribed_channel_ids.contains(cid)
+                        || signals.channel_affinity.get(cid).copied().unwrap_or(0.0) >= 2.0
+                })
+                .unwrap_or(false);
             entry.raw_score = compute_raw_score(
                 &entry.video,
-                entry.best_source,
+                &entry.best_source,
                 entry.hit_count,
                 signals,
+                now_secs,
             );
             pool.push(entry);
         }
     }
 
-    // Greedy diversity selection: apply a growing penalty for each video already chosen
-    // from the same channel, keeping consecutive slots varied while respecting strong scores.
-    let mut result = Vec::with_capacity(pool.len());
-    let mut channel_counts: HashMap<String, usize> = HashMap::new();
+    // Stage 3: Sliding-window diversity, cluster interleaving & ~60/40 familiar/discovery balance.
+    let mut result: Vec<VideoSummary> = Vec::with_capacity(pool.len());
+    let mut total_channel_counts: HashMap<String, usize> = HashMap::new();
+    let mut recent_channels: Vec<Option<String>> = Vec::with_capacity(pool.len());
+    let mut recent_clusters: Vec<Option<String>> = Vec::with_capacity(pool.len());
+    let mut recent_familiar: Vec<bool> = Vec::with_capacity(pool.len());
 
     while !pool.is_empty() {
+        let slot = result.len();
+        let top8_cap = slot < 8;
+
+        // Calculate trailing 10-slot discovery share to maintain ~60% familiar / ~40% discovery.
+        let trail_start = recent_familiar.len().saturating_sub(10);
+        let trail_len = recent_familiar.len() - trail_start;
+        let trail_new = recent_familiar[trail_start..].iter().filter(|&&f| !f).count();
+        let need_discovery = trail_len >= 3 && (trail_new as f64 / trail_len as f64) < 0.30;
+
         let mut best_idx = 0;
         let mut best_eff = f64::NEG_INFINITY;
+        let mut found_uncapped = false;
 
         for (i, entry) in pool.iter().enumerate() {
-            let penalty = entry
-                .video
-                .channel_id
-                .as_deref()
-                .and_then(|cid| channel_counts.get(cid))
-                .map(|&c| c as f64 * 14.0)
+            let cid = entry.video.channel_id.as_deref();
+            let mut capped = false;
+            if let Some(c) = cid {
+                if top8_cap {
+                    let top_hits = recent_channels
+                        .iter()
+                        .filter(|rc| rc.as_deref() == Some(c))
+                        .count();
+                    if top_hits >= 1 {
+                        capped = true;
+                    }
+                } else {
+                    let win_start = recent_channels.len().saturating_sub(20);
+                    let win_hits = recent_channels[win_start..]
+                        .iter()
+                        .filter(|rc| rc.as_deref() == Some(c))
+                        .count();
+                    if win_hits >= 2 {
+                        capped = true;
+                    }
+                }
+            }
+
+            if capped && found_uncapped {
+                continue;
+            }
+
+            let ch_penalty = cid
+                .and_then(|c| total_channel_counts.get(c))
+                .map(|&n| n as f64 * 15.0)
                 .unwrap_or(0.0);
-            let eff = entry.raw_score - penalty;
-            if eff > best_eff {
+
+            let cl_penalty = if let Some(ref cl) = entry.video.topic_cluster {
+                let cstart = recent_clusters.len().saturating_sub(2);
+                let hits = recent_clusters[cstart..]
+                    .iter()
+                    .filter(|rc| rc.as_deref() == Some(cl.as_str()))
+                    .count();
+                if hits > 0 { 12.0 } else { 0.0 }
+            } else {
+                0.0
+            };
+
+            let disc_boost = if need_discovery && !entry.is_familiar {
+                6.0
+            } else {
+                0.0
+            };
+
+            let cap_penalty = if capped { 100.0 } else { 0.0 };
+            let eff = entry.raw_score - ch_penalty - cl_penalty + disc_boost - cap_penalty;
+
+            if (!capped && !found_uncapped) || eff > best_eff {
+                if !capped {
+                    found_uncapped = true;
+                }
                 best_eff = eff;
                 best_idx = i;
             }
         }
 
         let picked = pool.swap_remove(best_idx);
-        if let Some(cid) = picked.video.channel_id.clone() {
-            *channel_counts.entry(cid).or_insert(0) += 1;
+        if let Some(ref cid) = picked.video.channel_id {
+            *total_channel_counts.entry(cid.clone()).or_insert(0) += 1;
         }
+        recent_channels.push(picked.video.channel_id.clone());
+        recent_clusters.push(picked.video.topic_cluster.clone());
+        recent_familiar.push(picked.is_familiar);
         result.push(picked.video);
     }
 
-    result
+    let topic_chips = compute_topic_chips(&result, &signals.subscribed_channel_ids);
+
+    RankedFeedPool {
+        videos: result,
+        topic_chips,
+    }
 }
 
-/// Filters and lightly re-orders a discovery continuation page using local signals
-/// (suppresses disliked/AI/muted items and demotes already-watched videos).
+/// Convenience wrapper returning only the ordered `Vec<VideoSummary>`.
+pub fn rank_local_candidates(
+    candidates: Vec<(VideoSummary, CandidateSource)>,
+    signals: &LocalFeedSignals,
+) -> Vec<VideoSummary> {
+    let now = chrono::Utc::now().timestamp();
+    rank_local_candidates_full(candidates, signals, now).videos
+}
+
+/// Filters and lightly re-orders a discovery continuation page using local signals.
 pub fn filter_and_rank_continuation(
     videos: Vec<VideoSummary>,
     signals: &LocalFeedSignals,
 ) -> Vec<VideoSummary> {
     let candidates = videos
         .into_iter()
-        .map(|v| (v, CandidateSource::Discovery))
+        .map(|v| (v, CandidateSource::Serendipity))
         .collect();
     rank_local_candidates(candidates, signals)
+}
+
+fn title_case(input: &str) -> String {
+    input
+        .split_whitespace()
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn slugify(input: &str) -> String {
+    let s: String = input
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s.split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 #[cfg(test)]
@@ -469,7 +1104,7 @@ mod tests {
             thumbnail_url: None,
             duration_seconds: Some(600),
             duration_text: Some("10:00".into()),
-            view_count_text: None,
+            view_count_text: Some("50K views".into()),
             published_text: published.map(|s| s.into()),
             is_live: false,
             is_short: false,
@@ -478,6 +1113,8 @@ mod tests {
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: 0,
         }
     }
@@ -498,63 +1135,201 @@ mod tests {
     }
 
     #[test]
-    fn parses_relative_published_ages() {
+    fn parses_relative_published_ages_and_view_counts() {
         assert_eq!(parse_published_age_hours(Some("3 hours ago")), Some(3.0));
         assert_eq!(parse_published_age_hours(Some("Streamed 2 days ago")), Some(48.0));
         assert_eq!(parse_published_age_hours(Some("1 week ago")), Some(168.0));
         assert_eq!(parse_published_age_hours(Some("Just now")), Some(0.0));
         assert_eq!(parse_published_age_hours(None), None);
+
+        assert_eq!(parse_view_count(Some("1.2M views")), Some(1_200_000.0));
+        assert_eq!(parse_view_count(Some("48K views")), Some(48_000.0));
+        assert_eq!(parse_view_count(Some("920 views")), Some(920.0));
+        assert_eq!(parse_view_count(Some("1.4B views")), Some(1_400_000_000.0));
+        assert_eq!(parse_view_count(None), None);
     }
 
     #[test]
-    fn suppresses_disliked_muted_and_ai_videos_unless_overridden() {
+    fn extracts_bigrams_ignoring_stopwords() {
+        let bgs = extract_title_bigrams("Building Rust Async with Arch Linux Guide");
+        assert!(bgs.contains(&"rust async".to_string()));
+        assert!(bgs.contains(&"arch linux".to_string()));
+    }
+
+    #[test]
+    fn cold_start_local_account_ranks_fresh_high_velocity_videos() {
+        let signals = LocalFeedSignals::default();
+        let mut viral = mk_video("viral", "ch1", "Amazing Engineering Build", Some("2 hours ago"));
+        viral.view_count_text = Some("500K views".into());
+        let mut stale = mk_video("stale", "ch2", "Old Random Upload", Some("3 years ago"));
+        stale.view_count_text = Some("200 views".into());
+
+        let pool = rank_local_candidates_full(
+            vec![
+                (stale, CandidateSource::Serendipity),
+                (viral, CandidateSource::Serendipity),
+            ],
+            &signals,
+            10_000,
+        );
+        assert_eq!(pool.videos[0].id, "viral");
+        assert!(pool.videos[0].recommendation_reason.is_some());
+        assert!(pool.topic_chips.iter().any(|c| c.id == "all"));
+    }
+
+    #[test]
+    fn suppresses_all_negative_feedback_signals_unless_ai_overridden() {
         let mut signals = LocalFeedSignals::default();
         signals.disliked_video_ids.insert("bad1".into());
+        signals.not_interested_video_ids.insert("ni1".into());
+        signals.blocked_channel_ids.insert("blocked_ch".into());
         signals.muted_topics.push("crypto scam".into());
         signals.flagged_ai_channels.insert("ai_ch".into());
 
         assert!(signals.should_suppress(&mk_video("bad1", "ch1", "Good", None)));
+        assert!(signals.should_suppress(&mk_video("ni1", "ch1", "Skip Me", None)));
+        assert!(signals.should_suppress(&mk_video("b1", "blocked_ch", "Any", None)));
         assert!(signals.should_suppress(&mk_video("m1", "ch1", "Huge Crypto Scam Exposed", None)));
         assert!(signals.should_suppress(&mk_video("a1", "ai_ch", "Normal Title", None)));
 
         let mut overridden = mk_video("ok1", "ai_ch", "Human Made", None);
         overridden.user_ai_report = -1;
         assert!(!signals.should_suppress(&overridden));
+
+        let ok2 = mk_video("ok2", "ai_ch", "Also Human", None);
+        signals.ai_override_not_ai_ids.insert("ok2".into());
+        assert!(!signals.should_suppress(&ok2));
     }
 
     #[test]
-    fn ranks_consensus_fresh_and_affinity_above_stale_watched_and_diversifies() {
+    fn binge_session_preserves_other_interest_clusters_in_top_12() {
         let mut signals = LocalFeedSignals::default();
-        signals.subscribed_channel_ids.insert("ch_rust".into());
-        signals.channel_affinity.insert("ch_rust".into(), 6.0);
-        signals.keyword_weights.insert("rust".into(), 5.0);
-        signals.watched_video_ids.insert("watched_old".into());
+        signals.interest_clusters = vec![
+            InterestCluster {
+                id: "rust-async".into(),
+                label: "Rust Async".into(),
+                keywords: vec!["rust".into(), "async".into()],
+                channel_ids: vec!["ch_rust".into()],
+                weight: 8.0,
+            },
+            InterestCluster {
+                id: "linux-kernel".into(),
+                label: "Linux Kernel".into(),
+                keywords: vec!["linux".into(), "kernel".into()],
+                channel_ids: vec!["ch_linux".into()],
+                weight: 6.0,
+            },
+            InterestCluster {
+                id: "guitar-tabs".into(),
+                label: "Guitar Tabs".into(),
+                keywords: vec!["guitar".into(), "jazz".into()],
+                channel_ids: vec!["ch_guitar".into()],
+                weight: 5.0,
+            },
+        ];
+        signals.short_term_channel_affinity.insert("ch_rust".into(), 10.0);
+        signals.short_term_keywords.insert("rust".into(), 6.0);
 
-        let v_consensus = mk_video("consensus", "ch_rust", "Async Rust Deep Dive", Some("4 hours ago"));
-        let v_rust_2 = mk_video("rust2", "ch_rust", "Rust Macros Guide", Some("5 hours ago"));
-        let v_rust_3 = mk_video("rust3", "ch_rust", "Rust Allocators", Some("6 hours ago"));
-        let v_other = mk_video("other", "ch_sys", "Linux Kernel Debugging", Some("3 hours ago"));
-        let v_watched = mk_video("watched_old", "ch_rust", "Old Rust Video", Some("2 years ago"));
+        let mut candidates = Vec::new();
+        for i in 0..8 {
+            candidates.push((
+                mk_video(&format!("r{i}"), "ch_rust", &format!("Rust Async Part {i}"), Some("3 hours ago")),
+                CandidateSource::SessionSeed(0),
+            ));
+        }
+        candidates.push((
+            mk_video("l1", "ch_linux", "Linux Kernel Deep Dive", Some("5 hours ago")),
+            CandidateSource::ClusterSeed(0, "Linux Kernel".into()),
+        ));
+        candidates.push((
+            mk_video("g1", "ch_guitar", "Jazz Guitar Voicings", Some("4 hours ago")),
+            CandidateSource::ClusterSeed(1, "Guitar Tabs".into()),
+        ));
+        for i in 0..6 {
+            candidates.push((
+                mk_video(&format!("new{i}"), &format!("ch_new_{i}"), "Fresh Discovery Talk", Some("2 hours ago")),
+                CandidateSource::TopicDiscovery("Linux Kernel".into()),
+            ));
+        }
 
-        let ranked = rank_local_candidates(
+        let pool = rank_local_candidates_full(candidates, &signals, 10_000);
+        let top8_ids: HashSet<_> = pool.videos.iter().take(8).map(|v| v.id.as_str()).collect();
+        // Hard cap: only 1 `ch_rust` video allowed in top 8, preserving Linux & Guitar clusters.
+        let rust_in_top8 = pool
+            .videos
+            .iter()
+            .take(8)
+            .filter(|v| v.channel_id.as_deref() == Some("ch_rust"))
+            .count();
+        assert_eq!(rust_in_top8, 1);
+        assert!(top8_ids.contains("l1"));
+        assert!(top8_ids.contains("g1"));
+    }
+
+    #[test]
+    fn impression_fatigue_rotates_unclicked_videos_on_refresh() {
+        let now = 50_000i64;
+        let mut signals = LocalFeedSignals::default();
+        signals.impressions.insert("seen_often".into(), (3, now - 300, false));
+
+        let seen = mk_video("seen_often", "ch1", "Good Video Shown Often", Some("6 hours ago"));
+        let fresh = mk_video("fresh_pick", "ch2", "Fresh Unseen Video", Some("6 hours ago"));
+
+        let pool = rank_local_candidates_full(
             vec![
-                (v_watched, CandidateSource::Subscription),
-                (v_consensus.clone(), CandidateSource::Subscription),
-                (v_consensus, CandidateSource::SeedRelated(0)),
-                (v_rust_2, CandidateSource::Subscription),
-                (v_rust_3, CandidateSource::Subscription),
-                (v_other, CandidateSource::SeedRelated(1)),
+                (seen, CandidateSource::Subscription),
+                (fresh, CandidateSource::Subscription),
             ],
             &signals,
+            now,
+        );
+        assert_eq!(pool.videos[0].id, "fresh_pick");
+    }
+
+    #[test]
+    fn handles_rich_1000_item_import_profile_quickly_and_builds_topic_chips() {
+        let mut signals = LocalFeedSignals::default();
+        for i in 0..1000 {
+            let cid = format!("ch{}", i % 25);
+            *signals.channel_affinity.entry(cid.clone()).or_insert(0.0) += 0.5;
+            if i % 4 == 0 {
+                signals.watched_video_ids.insert(format!("old_{i}"));
+            }
+            if i < 20 {
+                signals.subscribed_channel_ids.insert(cid);
+            }
+        }
+        signals.keyword_weights.insert("rust".into(), 12.0);
+        signals.bigram_weights.insert("rust async".into(), 10.0);
+        signals.interest_clusters = build_interest_clusters(
+            &signals.keyword_weights,
+            &signals.bigram_weights,
+            &HashMap::new(),
+            8,
         );
 
-        assert_eq!(ranked[0].id, "consensus");
-        // Diversity penalty should pull `other` ahead of the 3rd consecutive `ch_rust` video.
-        let other_pos = ranked.iter().position(|v| v.id == "other").unwrap();
-        let rust3_pos = ranked.iter().position(|v| v.id == "rust3").unwrap();
-        assert!(other_pos < rust3_pos);
-        // Watched & old video should sink to the bottom.
-        assert_eq!(ranked.last().unwrap().id, "watched_old");
+        let mut candidates = Vec::new();
+        for i in 0..200 {
+            let ch = format!("ch{}", i % 30);
+            let title = if i % 3 == 0 {
+                format!("Rust Async Patterns {i}")
+            } else {
+                format!("Systems Engineering Talk {i}")
+            };
+            candidates.push((
+                mk_video(&format!("cand_{i}"), &ch, &title, Some("1 day ago")),
+                if i % 2 == 0 {
+                    CandidateSource::Subscription
+                } else {
+                    CandidateSource::TopicDiscovery("Rust Async".into())
+                },
+            ));
+        }
+
+        let pool = rank_local_candidates_full(candidates, &signals, 100_000);
+        assert_eq!(pool.videos.len(), 200);
+        assert!(pool.topic_chips.iter().any(|c| c.label == "Rust Async"));
+        assert!(pool.topic_chips.iter().any(|c| c.id == "new_to_you"));
     }
 
     #[test]
@@ -572,7 +1347,6 @@ mod tests {
         assert!(sample_a.iter().any(|c| c.id == "ch9")); // live
         assert!(sample_a.iter().any(|c| c.id == "ch7")); // new content
         assert!(sample_a.iter().any(|c| c.id == "ch11")); // high affinity
-        // Rotation changes the exploration channels across buckets.
         let ids_a: HashSet<_> = sample_a.iter().map(|c| c.id.as_str()).collect();
         let ids_b: HashSet<_> = sample_b.iter().map(|c| c.id.as_str()).collect();
         assert_ne!(ids_a, ids_b);

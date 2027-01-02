@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use tauri::State;
-use yt_core::CommentItem;
+use yt_core::{CommentItem, LocalPlaylist, VideoSummary};
 
 use crate::commands::feed::FeedResponse;
 use crate::AppState;
@@ -14,21 +14,20 @@ pub async fn search_youtube(
     continuation: Option<String>,
 ) -> Result<FeedResponse, String> {
     let start = Instant::now();
-    let session = state.session_store.load().ok().flatten();
+    if continuation.is_none() && !query.trim().is_empty() {
+        let active_id = state.db.active_account_scope();
+        let _ = state.db.record_search_event(&active_id, &query);
+    }
     let page = state
         .innertube
-        .search(
-            session.as_ref(),
-            &query,
-            filter_params.as_deref(),
-            continuation.as_deref(),
-        )
+        .search(None, &query, filter_params.as_deref(), continuation.as_deref())
         .await
         .map_err(|e| e.to_string())?;
 
     Ok(FeedResponse {
         videos: page.videos,
         continuation: page.continuation,
+        topic_chips: Vec::new(),
         source: "network".to_string(),
         is_stale: false,
         fetched_at: Some(page.fetched_at),
@@ -54,70 +53,156 @@ pub async fn get_library_playlist(
     playlist_id: String,
 ) -> Result<FeedResponse, String> {
     let start = Instant::now();
-    if state.db.is_active_account_local() {
-        let active_id = state.db.active_account_scope();
-        let (videos, source) = match playlist_id.as_str() {
-            "LL" | "VLLL" => (
+    let active_id = state.db.active_account_scope();
+    let (videos, source) = match playlist_id.as_str() {
+        "LL" | "VLLL" => (
+            state
+                .db
+                .list_local_liked_videos(&active_id, 200)
+                .map_err(|e| e.to_string())?,
+            "sqlite",
+        ),
+        "WL" | "VLWL" => {
+            let _ = state.db.ensure_system_playlist(&active_id, "WL", "Watch Later");
+            (
                 state
                     .db
-                    .list_local_liked_videos(&active_id, 200)
+                    .get_local_playlist_videos(&active_id, "WL", 500)
                     .map_err(|e| e.to_string())?,
                 "sqlite",
-            ),
-            "WL" | "VLWL" => (
-                state
-                    .db
-                    .list_want_to_watch(200)
-                    .map_err(|e| e.to_string())?,
-                "sqlite",
-            ),
-            _ => {
+            )
+        }
+        other => {
+            let local = state
+                .db
+                .get_local_playlist_videos(&active_id, other, 500)
+                .unwrap_or_default();
+            if !local.is_empty() {
+                (local, "sqlite")
+            } else {
                 let page = state
                     .innertube
-                    .fetch_playlist(None, &playlist_id)
+                    .fetch_playlist(None, other)
                     .await
                     .map_err(|e| e.to_string())?;
                 return Ok(FeedResponse {
                     videos: page.videos,
                     continuation: page.continuation,
+                    topic_chips: Vec::new(),
                     source: "network".to_string(),
                     is_stale: false,
                     fetched_at: Some(page.fetched_at),
                     latency_ms: start.elapsed().as_secs_f64() * 1000.0,
                 });
             }
-        };
-
-        return Ok(FeedResponse {
-            videos,
-            continuation: None,
-            source: source.to_string(),
-            is_stale: false,
-            fetched_at: Some(chrono::Utc::now().timestamp()),
-            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
-        });
-    }
-
-    let session = state
-        .session_store
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Sign in with Google to view your playlists".to_string())?;
-
-    let page = state
-        .innertube
-        .fetch_playlist(Some(&session), &playlist_id)
-        .await
-        .map_err(|e| e.to_string())?;
+        }
+    };
 
     Ok(FeedResponse {
-        videos: page.videos,
-        continuation: page.continuation,
-        source: "network".to_string(),
+        videos,
+        continuation: None,
+        topic_chips: Vec::new(),
+        source: source.to_string(),
         is_stale: false,
-        fetched_at: Some(page.fetched_at),
+        fetched_at: Some(chrono::Utc::now().timestamp()),
         latency_ms: start.elapsed().as_secs_f64() * 1000.0,
     })
+}
+
+// ---- Local Playlists CRUD ----
+
+#[tauri::command]
+pub fn list_local_playlists(state: State<'_, AppState>) -> Result<Vec<LocalPlaylist>, String> {
+    let active_id = state.db.active_account_scope();
+    let _ = state.db.ensure_system_playlist(&active_id, "WL", "Watch Later");
+    state
+        .db
+        .list_local_playlists(&active_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_local_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+) -> Result<Vec<VideoSummary>, String> {
+    let active_id = state.db.active_account_scope();
+    state
+        .db
+        .get_local_playlist_videos(&active_id, &playlist_id, 500)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_local_playlist(
+    state: State<'_, AppState>,
+    title: String,
+    description: Option<String>,
+) -> Result<Vec<LocalPlaylist>, String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err("Playlist title is required.".to_string());
+    }
+    let active_id = state.db.active_account_scope();
+    let id = format!("local-pl-{}", chrono::Utc::now().timestamp_millis());
+    state
+        .db
+        .upsert_local_playlist(&active_id, &id, trimmed, description.as_deref(), None, false)
+        .map_err(|e| e.to_string())?;
+    state
+        .db
+        .list_local_playlists(&active_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_to_local_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    video: VideoSummary,
+) -> Result<Vec<LocalPlaylist>, String> {
+    let active_id = state.db.active_account_scope();
+    state
+        .db
+        .add_video_to_local_playlist(&active_id, &playlist_id, &video)
+        .map_err(|e| e.to_string())?;
+    state
+        .db
+        .list_local_playlists(&active_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn remove_from_local_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    video_id: String,
+) -> Result<Vec<VideoSummary>, String> {
+    let active_id = state.db.active_account_scope();
+    state
+        .db
+        .remove_video_from_local_playlist(&active_id, &playlist_id, &video_id)
+        .map_err(|e| e.to_string())?;
+    state
+        .db
+        .get_local_playlist_videos(&active_id, &playlist_id, 500)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_local_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+) -> Result<Vec<LocalPlaylist>, String> {
+    let active_id = state.db.active_account_scope();
+    state
+        .db
+        .delete_local_playlist(&active_id, &playlist_id)
+        .map_err(|e| e.to_string())?;
+    state
+        .db
+        .list_local_playlists(&active_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -126,25 +211,10 @@ pub async fn rate_video(
     video_id: String,
     rating: String,
 ) -> Result<(), String> {
-    if state.db.is_active_account_local() {
-        let active_id = state.db.active_account_scope();
-        state
-            .db
-            .set_local_rating(&active_id, &video_id, &rating)
-            .map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-
-    let session = state
-        .session_store
-        .load()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Sign in with Google to like/dislike videos".to_string())?;
-
+    let active_id = state.db.active_account_scope();
     state
-        .innertube
-        .rate_video(&session, &video_id, &rating)
-        .await
+        .db
+        .set_local_rating(&active_id, &video_id, &rating)
         .map_err(|e| e.to_string())
 }
 
@@ -164,10 +234,9 @@ pub async fn get_video_comments(
     state: State<'_, AppState>,
     video_id: String,
 ) -> Result<Vec<CommentItem>, String> {
-    let session = state.session_store.load().ok().flatten();
     state
         .innertube
-        .fetch_comments(session.as_ref(), &video_id)
+        .fetch_comments(None, &video_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -211,14 +280,12 @@ pub async fn get_video_recommendations(
     continuation: Option<String>,
 ) -> Result<FeedResponse, String> {
     let start = Instant::now();
-    let session = state.session_store.load().ok().flatten();
     let mut page = state
         .innertube
-        .fetch_recommendations(session.as_ref(), &video_id, continuation.as_deref())
+        .fetch_recommendations(None, &video_id, continuation.as_deref())
         .await
         .map_err(|e| e.to_string())?;
 
-    // Overlay local watch progress & cached AI flags immediately.
     let ids: Vec<String> = page.videos.iter().map(|v| v.id.clone()).collect();
     if let Ok(ai_map) = state.db.get_cached_ai_statuses(&ids) {
         for v in &mut page.videos {
@@ -236,6 +303,7 @@ pub async fn get_video_recommendations(
     Ok(FeedResponse {
         videos: page.videos,
         continuation: page.continuation,
+        topic_chips: Vec::new(),
         source: "network".to_string(),
         is_stale: false,
         fetched_at: Some(page.fetched_at),

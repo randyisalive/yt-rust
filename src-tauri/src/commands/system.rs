@@ -98,14 +98,12 @@ pub async fn check_videos_ai_batch(
         return Ok(results);
     }
 
-    let session = state.session_store.load().ok().flatten();
     let sem = Arc::new(Semaphore::new(8));
     let mut handles = Vec::with_capacity(network_items.len());
 
     for item in network_items {
         let client = state.innertube.clone();
         let db = state.db.clone();
-        let sess = session.clone();
         let permit_sem = sem.clone();
 
         handles.push(tokio::spawn(async move {
@@ -120,7 +118,7 @@ pub async fn check_videos_ai_batch(
 
             match client
                 .evaluate_video_ai(
-                    sess.as_ref(),
+                    None,
                     &item.video_id,
                     &item.title,
                     ch_flagged,

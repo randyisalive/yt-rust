@@ -21,11 +21,11 @@ use tracing_subscriber::EnvFilter;
 use yt_core::player::proxy::{build_embed_html_for_origin, is_allowed_media_host, is_valid_video_id};
 use yt_core::{
     export_subscriptions_csv, export_youtube_data, import_youtube_data_content,
-    reset_local_account_data, AccessLockManager,
+    purge_legacy_session_files, reset_local_account_data, run_google_import, AccessLockManager,
     Account, AppInfo, AuthClient, BandwidthCategory, BandwidthStats, BandwidthTracker, Database,
-    FeedKind, GoogleSession, InnerTubeClient, MemoryCache, MultiAccountSessionStore,
-    PlaybackStreamSet, PlayerResolver, SessionStore, SmartCacheConfig, SmartCacheManager,
-    StreamProxy, ThumbnailCache, VideoSummary, WatchProgress, WatchtimeSyncClient,
+    FeedKind, GoogleImportManager, GoogleImportOptions, GoogleSession, InnerTubeClient,
+    MemoryCache, PlaybackStreamSet, PlayerResolver, SmartCacheConfig, SmartCacheManager,
+    StreamProxy, ThumbnailCache, TopicChip, VideoSummary, WatchProgress,
 };
 
 #[derive(Clone)]
@@ -36,13 +36,11 @@ pub struct ServerState {
     pub auth_client: AuthClient,
     pub innertube: InnerTubeClient,
     pub player_resolver: PlayerResolver,
-    pub watchtime_sync: WatchtimeSyncClient,
     pub stream_proxy: StreamProxy,
     pub smart_cache: SmartCacheManager,
     pub access_lock: AccessLockManager,
     pub bandwidth: BandwidthTracker,
-    pub account_sessions: Arc<MultiAccountSessionStore>,
-    pub session_store: Arc<dyn SessionStore>,
+    pub google_import: Arc<GoogleImportManager>,
     pub data_dir: PathBuf,
     pub log_dir: PathBuf,
 }
@@ -63,6 +61,8 @@ struct AuthState {
 struct FeedResponse {
     videos: Vec<VideoSummary>,
     continuation: Option<String>,
+    #[serde(default)]
+    topic_chips: Vec<TopicChip>,
     source: String,
     is_stale: bool,
     fetched_at: Option<i64>,
@@ -123,21 +123,13 @@ fn read_process_rss_mb() -> f64 {
 }
 
 fn build_auth_state(state: &ServerState, error: Option<String>) -> AuthState {
-    let has_keychain_session = state
-        .session_store
-        .load()
-        .map(|o| o.is_some())
-        .unwrap_or(false);
     let account = state.db.get_active_account().ok().flatten();
     let accounts = state.db.list_accounts().unwrap_or_default();
     AuthState {
-        is_authenticated: account
-            .as_ref()
-            .map(|a| a.is_local || has_keychain_session)
-            .unwrap_or(false),
+        is_authenticated: account.is_some(),
         account,
         accounts,
-        has_keychain_session,
+        has_keychain_session: false,
         error,
     }
 }
@@ -343,6 +335,7 @@ pub async fn run_standalone() {
 
     let _ = std::fs::create_dir_all(&data_dir);
     let (log_dir, _log_guard) = init_logging(log_dir, &data_dir);
+    purge_legacy_session_files(&data_dir);
 
     let db = Database::open(data_dir.join("yt-rust.db")).expect("failed to open SQLite WAL db");
     let _ = db.increment_counter("stat:app_launches");
@@ -354,16 +347,11 @@ pub async fn run_standalone() {
     let shared_http = auth_client.inner_client().clone();
     let innertube = InnerTubeClient::from_client(shared_http.clone()).with_bandwidth(bandwidth.clone());
     let player_resolver = PlayerResolver::from_client(shared_http.clone());
-    let watchtime_sync = WatchtimeSyncClient::from_client(shared_http.clone());
     let stream_proxy = StreamProxy::start_optimized_with_bandwidth(bandwidth.clone())
         .await
         .expect("failed to start internal stream proxy");
 
-    let account_sessions = Arc::new(MultiAccountSessionStore::open(
-        data_dir.join("sessions.json"),
-        Some(data_dir.join("session.json")),
-    ));
-    let session_store: Arc<dyn SessionStore> = account_sessions.clone();
+    let google_import = Arc::new(GoogleImportManager::new());
     let smart_cache = SmartCacheManager::new(
         db.clone(),
         player_resolver.clone(),
@@ -383,13 +371,11 @@ pub async fn run_standalone() {
         auth_client,
         innertube,
         player_resolver,
-        watchtime_sync,
         stream_proxy,
         smart_cache,
         access_lock,
         bandwidth,
-        account_sessions,
-        session_store,
+        google_import,
         data_dir,
         log_dir,
     };
@@ -400,8 +386,7 @@ pub async fn run_standalone() {
         tokio::time::sleep(Duration::from_secs(20)).await;
         let startup_cfg = sc_bg.smart_cache.load_config();
         if startup_cfg.enabled && startup_cfg.auto_download_on_launch {
-            let sess = sc_bg.session_store.load().ok().flatten();
-            if let Err(err) = sc_bg.smart_cache.run_smart_download(sess, None).await {
+            if let Err(err) = sc_bg.smart_cache.run_smart_download(None, None).await {
                 warn!(error = %err, "Startup AI smart download failed");
             }
         }
@@ -414,8 +399,7 @@ pub async fn run_standalone() {
             let interval_secs = (cfg.auto_interval_hours as i64) * 3600;
             let last = sc_bg.smart_cache.last_run_at().unwrap_or(0);
             if chrono::Utc::now().timestamp() - last >= interval_secs {
-                let sess = sc_bg.session_store.load().ok().flatten();
-                if let Err(err) = sc_bg.smart_cache.run_smart_download(sess, None).await {
+                if let Err(err) = sc_bg.smart_cache.run_smart_download(None, None).await {
                     warn!(error = %err, "Scheduled AI smart download failed");
                 }
             }
@@ -475,17 +459,23 @@ pub fn build_router(state: ServerState, static_dir: Option<&std::path::Path>) ->
         .route("/resource_stats", post(resource_stats_handler))
         .route("/clear_cache", post(clear_cache_handler))
         .route("/record_video_open", post(record_video_open_handler))
-        // Auth & Multi-Account
+        // Local Accounts & Ephemeral Google Data Import
         .route("/auth", get(get_auth_handler))
         .route("/auth/local", post(create_local_account_handler))
-        .route("/auth/import_cookies", post(import_cookies_handler))
+        .route("/auth/profile", post(update_local_account_handler))
         .route("/auth/switch", post(switch_account_handler))
         .route("/auth/remove", post(remove_account_handler))
-        .route("/auth/refresh", post(refresh_account_handler))
         .route("/auth/sign_out", post(sign_out_handler))
+        .route("/google_import/start", post(google_import_start_handler))
+        .route("/google_import/status", get(google_import_status_handler))
+        .route("/google_import/cancel", post(google_import_cancel_handler))
         // Feeds & Channels
         .route("/feed/home", get(home_feed_handler))
         .route("/feed/home/more", post(home_more_handler))
+        .route("/feed/not_interested", post(not_interested_handler))
+        .route("/feed/block_channel", post(block_channel_handler))
+        .route("/feed/blocked_channels", get(list_blocked_channels_handler))
+        .route("/feed/click", post(feed_click_handler))
         .route("/feed/subscriptions", get(subs_feed_handler))
         .route("/feed/subscriptions/more", post(subs_more_handler))
         .route("/guide", get(guide_handler))
@@ -502,10 +492,23 @@ pub fn build_router(state: ServerState, static_dir: Option<&std::path::Path>) ->
         .route("/history/mark", post(history_mark_handler))
         .route("/history/progress/{id}", get(history_get_progress_handler))
         .route("/history/{id}", delete(history_remove_handler))
-        // Discover / Library / Want to Watch / Muted Topics
+        // Discover / Library / Local Playlists / Want to Watch / Muted Topics
         .route("/search", get(search_handler))
         .route("/search/suggestions", get(search_suggestions_handler))
         .route("/library/{id}", get(library_handler))
+        .route(
+            "/playlists",
+            get(list_local_playlists_handler).post(create_local_playlist_handler),
+        )
+        .route(
+            "/playlists/{id}",
+            get(get_local_playlist_handler).delete(delete_local_playlist_handler),
+        )
+        .route("/playlists/{id}/items", post(add_local_playlist_item_handler))
+        .route(
+            "/playlists/{id}/items/{video_id}",
+            delete(remove_local_playlist_item_handler),
+        )
         .route("/rate", post(rate_handler))
         .route("/rate/{id}", get(get_rate_handler))
         .route("/comments/{id}", get(comments_handler))
@@ -647,61 +650,10 @@ async fn record_video_open_handler(State(state): State<ServerState>) -> Json<ser
 }
 
 // =========================================================================
-// Auth & Multi-Account
+// Local Accounts & Ephemeral Google Data Import
 // =========================================================================
 async fn get_auth_handler(State(state): State<ServerState>) -> Json<AuthState> {
     Json(build_auth_state(&state, None))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportCookiesReq {
-    cookie_header: String,
-}
-
-async fn import_cookies_handler(
-    State(state): State<ServerState>,
-    Json(req): Json<ImportCookiesReq>,
-) -> Response {
-    let pairs: Vec<(String, String)> = req
-        .cookie_header
-        .split(';')
-        .filter_map(|p| p.split_once('='))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect();
-
-    let Some(session) = GoogleSession::from_cookie_pairs(pairs) else {
-        return api_err(
-            StatusCode::BAD_REQUEST,
-            "Missing required YouTube cookies (SAPISID and SID/SSID/HSID/LOGIN_INFO).",
-        );
-    };
-
-    let account = match state.auth_client.fetch_account_profile(&session).await {
-        Ok(acc) => acc,
-        Err(err) => {
-            warn!(error = %err, "Failed fetching profile from imported cookies");
-            Account {
-                id: format!("google-{}", chrono::Utc::now().timestamp()),
-                display_name: "YouTube Account".to_string(),
-                handle: None,
-                avatar_url: None,
-                is_premium: false,
-                is_local: false,
-                updated_at: chrono::Utc::now().timestamp(),
-            }
-        }
-    };
-
-    if let Err(err) = state.account_sessions.save_for_account(&account.id, &session) {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
-    }
-    let _ = state.db.upsert_account(&account);
-    let _ = state.db.set_active_account_id(Some(&account.id));
-    let _ = state.db.clear_active_feed_cache();
-    state.cache.clear();
-
-    Json(build_auth_state(&state, None)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -727,18 +679,35 @@ async fn create_local_account_handler(
         );
     }
 
-    let account = match state.db.create_local_account(
+    if let Err(e) = state.db.create_local_account(
         trimmed,
         req.handle.as_deref(),
         req.avatar_url.as_deref(),
     ) {
-        Ok(a) => a,
-        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-    let _ = state.account_sessions.set_active_id(Some(&account.id));
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
     let _ = state.db.clear_active_feed_cache();
     state.cache.clear();
     Json(build_auth_state(&state, None)).into_response()
+}
+
+async fn update_local_account_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<CreateLocalAccountReq>,
+) -> Response {
+    let active_id = state.db.active_account_scope();
+    if active_id.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, "No active local account.");
+    }
+    match state.db.update_local_account_profile(
+        &active_id,
+        &req.display_name,
+        req.handle.as_deref(),
+        req.avatar_url.as_deref(),
+    ) {
+        Ok(_) => Json(build_auth_state(&state, None)).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -751,21 +720,17 @@ async fn switch_account_handler(
     State(state): State<ServerState>,
     Json(req): Json<AccountIdReq>,
 ) -> Response {
-    let account = state.db.get_account_by_id(&req.account_id).ok().flatten();
-    if account.as_ref().map(|a| a.is_local).unwrap_or(false) {
-        if let Err(e) = state.account_sessions.set_active_id(Some(&req.account_id)) {
-            return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-        }
-    } else {
-        match state.account_sessions.set_active(&req.account_id) {
-            Ok(true) => {}
-            Ok(false) => return api_err(StatusCode::NOT_FOUND, "Account session not found"),
-            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        }
+    if state
+        .db
+        .get_account_by_id(&req.account_id)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return api_err(StatusCode::NOT_FOUND, "Local account not found");
     }
 
     let _ = state.db.set_active_account_id(Some(&req.account_id));
-    let _ = state.db.clear_active_feed_cache();
     state.cache.clear();
     Json(build_auth_state(&state, None)).into_response()
 }
@@ -774,37 +739,15 @@ async fn remove_account_handler(
     State(state): State<ServerState>,
     Json(req): Json<AccountIdReq>,
 ) -> Response {
-    let _ = state.account_sessions.remove_account(&req.account_id);
     let _ = state.db.delete_account(&req.account_id);
     let remaining = state.db.list_accounts().unwrap_or_default();
     let next_active = remaining.first().map(|a| a.id.clone());
-    let _ = state.account_sessions.set_active_id(next_active.as_deref());
     let _ = state.db.set_active_account_id(next_active.as_deref());
-    let _ = state.db.clear_active_feed_cache();
     state.cache.clear();
     Json(build_auth_state(&state, None)).into_response()
 }
 
-async fn refresh_account_handler(State(state): State<ServerState>) -> Response {
-    if state.db.is_active_account_local() {
-        return Json(build_auth_state(&state, None)).into_response();
-    }
-    let Ok(Some(session)) = state.session_store.load() else {
-        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
-    };
-    match state.auth_client.fetch_account_profile(&session).await {
-        Ok(account) => {
-            let _ = state.account_sessions.save_for_account(&account.id, &session);
-            let _ = state.db.upsert_account(&account);
-            let _ = state.db.set_active_account_id(Some(&account.id));
-            Json(build_auth_state(&state, None)).into_response()
-        }
-        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
-}
-
 async fn sign_out_handler(State(state): State<ServerState>) -> Json<AuthState> {
-    let _ = state.account_sessions.clear_all();
     let _ = state.db.clear_user_data();
     state.cache.clear();
     Json(AuthState {
@@ -816,8 +759,76 @@ async fn sign_out_handler(State(state): State<ServerState>) -> Json<AuthState> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleImportStartReq {
+    cookie_header: String,
+    options: Option<GoogleImportOptions>,
+}
+
+async fn google_import_start_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<GoogleImportStartReq>,
+) -> Response {
+    let account_id = state.db.active_account_scope();
+    if account_id.is_empty() {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Create a local account first before importing from Google.",
+        );
+    }
+
+    let pairs: Vec<(String, String)> = req
+        .cookie_header
+        .split(';')
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+
+    let Some(session) = GoogleSession::from_cookie_pairs(pairs) else {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Missing required YouTube cookies (SAPISID and SID/SSID/HSID/LOGIN_INFO).",
+        );
+    };
+
+    let Some(cancel) = state.google_import.try_start() else {
+        return api_err(StatusCode::CONFLICT, "A Google import is already running.");
+    };
+
+    let opts = req.options.unwrap_or_default();
+    let st = state.clone();
+    tokio::spawn(async move {
+        let _ = run_google_import(
+            session,
+            opts,
+            account_id,
+            st.db,
+            st.cache,
+            st.thumbnail_cache,
+            st.auth_client,
+            st.innertube,
+            st.google_import,
+            cancel,
+            |_| {},
+        )
+        .await;
+    });
+
+    Json(state.google_import.status(&state.db)).into_response()
+}
+
+async fn google_import_status_handler(State(state): State<ServerState>) -> Response {
+    Json(state.google_import.status(&state.db)).into_response()
+}
+
+async fn google_import_cancel_handler(State(state): State<ServerState>) -> Json<serde_json::Value> {
+    let ok = state.google_import.cancel();
+    Json(serde_json::json!({ "cancelled": ok }))
+}
+
 // =========================================================================
-// Feeds & Channels
+// Feeds & Channels (100% Local-First)
 // =========================================================================
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -825,7 +836,82 @@ struct RefreshQuery {
     force_refresh: Option<bool>,
 }
 
-const HOME_STALE_AFTER_SECS: i64 = 120;
+const HOME_STALE_AFTER_SECS: i64 = 180;
+const HOME_PAGE_SIZE: usize = 30;
+static SERVER_FYP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ServerFypPoolCache {
+    pool_id: String,
+    videos: Vec<VideoSummary>,
+    topic_chips: Vec<TopicChip>,
+    round: u64,
+    fetched_at: i64,
+}
+
+fn parse_fyp_cursor(token: &str) -> Option<(&str, usize)> {
+    let rest = token.strip_prefix("local:fyp:")?;
+    let (pool_id, off_str) = rest.rsplit_once(':')?;
+    let offset = off_str.parse::<usize>().ok()?;
+    Some((pool_id, offset))
+}
+
+async fn build_server_fyp_first_page(
+    state: &ServerState,
+    active_id: &str,
+    nonce: u64,
+) -> Result<yt_core::FeedPage, String> {
+    let subs = state.db.load_local_subscriptions(active_id).unwrap_or_default();
+    let cached_uploads = state
+        .db
+        .list_cached_channel_uploads_for_subs(active_id, 60)
+        .unwrap_or_default();
+    let signals = state.db.build_local_feed_signals(active_id).unwrap_or_default();
+    let _ = state.db.save_interest_clusters(active_id, &signals.interest_clusters);
+
+    let pool = state
+        .innertube
+        .fetch_local_home_pool(&subs, &cached_uploads, &signals, nonce)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let fetched_at = chrono::Utc::now().timestamp();
+    let pool_id = format!("{fetched_at}-{nonce}");
+    let cache_entry = ServerFypPoolCache {
+        pool_id: pool_id.clone(),
+        videos: pool.videos.clone(),
+        topic_chips: pool.topic_chips.clone(),
+        round: 0,
+        fetched_at,
+    };
+    if let Ok(json) = serde_json::to_string(&cache_entry) {
+        state
+            .cache
+            .insert_feed_json(format!("fyp:{active_id}:{pool_id}"), json)
+            .await;
+    }
+
+    let slice: Vec<VideoSummary> = pool.videos.into_iter().take(HOME_PAGE_SIZE).collect();
+    let served_ids: Vec<String> = slice.iter().map(|v| v.id.clone()).collect();
+    let _ = state.db.record_feed_impressions(active_id, &served_ids);
+    let cont = Some(format!("local:fyp:{pool_id}:{}", slice.len()));
+
+    let _ = state.db.save_feed_page(
+        FeedKind::Home,
+        "",
+        &slice,
+        cont.as_deref(),
+        fetched_at,
+        false,
+    );
+
+    Ok(yt_core::FeedPage {
+        videos: slice,
+        continuation: cont,
+        topic_chips: pool.topic_chips,
+        fetched_at,
+    })
+}
 
 async fn home_feed_handler(
     State(state): State<ServerState>,
@@ -833,12 +919,12 @@ async fn home_feed_handler(
 ) -> Response {
     let start = Instant::now();
     let force = q.force_refresh.unwrap_or(false);
-    let session = state.session_store.load().ok().flatten();
-    let is_local = state.db.is_active_account_local();
-    if session.is_none() && !is_local {
+    let active_id = state.db.active_account_scope();
+    if active_id.is_empty() {
         return Json(FeedResponse {
             videos: Vec::new(),
             continuation: None,
+            topic_chips: Vec::new(),
             source: "empty".to_string(),
             is_stale: false,
             fetched_at: None,
@@ -848,53 +934,24 @@ async fn home_feed_handler(
     }
 
     if !force {
-        if let Ok((videos, cont, fetched)) = state.db.load_feed_page(FeedKind::Home, "", 120) {
+        if let Ok((videos, cont, fetched)) = state.db.load_feed_page(FeedKind::Home, "", HOME_PAGE_SIZE) {
             if !videos.is_empty() {
                 let fetched_ts = fetched.unwrap_or(0);
                 let is_stale = (chrono::Utc::now().timestamp() - fetched_ts) > HOME_STALE_AFTER_SECS;
                 if is_stale {
                     let bg_state = state.clone();
+                    let bg_id = active_id.clone();
+                    let nonce = SERVER_FYP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     tokio::spawn(async move {
-                        let bg_session = bg_state.session_store.load().ok().flatten();
-                        let bg_res = if let Some(sess) = bg_session {
-                            bg_state.innertube.fetch_home(Some(&sess), None).await
-                        } else if bg_state.db.is_active_account_local() {
-                            let active_id = bg_state.db.active_account_scope();
-                            let subs = bg_state
-                                .db
-                                .load_local_subscriptions(&active_id)
-                                .unwrap_or_default();
-                            let signals = bg_state
-                                .db
-                                .build_local_feed_signals(&active_id)
-                                .unwrap_or_default();
-                            bg_state
-                                .innertube
-                                .fetch_local_home_feed_ranked(&subs, &signals, None)
-                                .await
-                        } else {
-                            return;
-                        };
-                        if let Ok(mut page) = bg_res {
-                            for v in &mut page.videos {
-                                if let Ok(Some(wp)) = bg_state.db.get_watch_progress(&v.id) {
-                                    v.percent_watched = wp.percent.max(v.percent_watched);
-                                }
-                            }
-                            let _ = bg_state.db.save_feed_page(
-                                FeedKind::Home,
-                                "",
-                                &page.videos,
-                                page.continuation.as_deref(),
-                                page.fetched_at,
-                                false,
-                            );
-                        }
+                        let _ = build_server_fyp_first_page(&bg_state, &bg_id, nonce).await;
                     });
                 }
+                let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
+                let topic_chips = yt_core::innertube::compute_topic_chips(&videos, &signals.subscribed_channel_ids);
                 return Json(FeedResponse {
                     videos,
                     continuation: cont,
+                    topic_chips,
                     source: "sqlite".to_string(),
                     is_stale,
                     fetched_at: fetched,
@@ -905,44 +962,19 @@ async fn home_feed_handler(
         }
     }
 
-    let result = if let Some(sess) = session {
-        state.innertube.fetch_home(Some(&sess), None).await
-    } else {
-        let active_id = state.db.active_account_scope();
-        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
-        let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
-        state
-            .innertube
-            .fetch_local_home_feed_ranked(&subs, &signals, None)
-            .await
-    };
-
-    match result {
-        Ok(mut page) => {
-            for v in &mut page.videos {
-                if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
-                    v.percent_watched = wp.percent.max(v.percent_watched);
-                }
-            }
-            let _ = state.db.save_feed_page(
-                FeedKind::Home,
-                "",
-                &page.videos,
-                page.continuation.as_deref(),
-                page.fetched_at,
-                false,
-            );
-            Json(FeedResponse {
-                videos: page.videos,
-                continuation: page.continuation,
-                source: "network".to_string(),
-                is_stale: false,
-                fetched_at: Some(page.fetched_at),
-                latency_ms: start.elapsed().as_secs_f64() * 1000.0,
-            })
-            .into_response()
-        }
-        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    let nonce = SERVER_FYP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match build_server_fyp_first_page(&state, &active_id, nonce).await {
+        Ok(page) => Json(FeedResponse {
+            videos: page.videos,
+            continuation: page.continuation,
+            topic_chips: page.topic_chips,
+            source: "network".to_string(),
+            is_stale: false,
+            fetched_at: Some(page.fetched_at),
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_GATEWAY, e),
     }
 }
 
@@ -956,31 +988,89 @@ async fn home_more_handler(
     Json(req): Json<ContinuationReq>,
 ) -> Response {
     let start = Instant::now();
-    let session = state.session_store.load().ok().flatten();
-    let result = if let Some(sess) = session {
-        state
-            .innertube
-            .fetch_home(Some(&sess), Some(&req.continuation))
-            .await
-    } else if state.db.is_active_account_local() {
-        let active_id = state.db.active_account_scope();
-        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
-        let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
-        state
-            .innertube
-            .fetch_local_home_feed_ranked(&subs, &signals, Some(&req.continuation))
-            .await
-    } else {
-        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
-    };
+    let active_id = state.db.active_account_scope();
+    if active_id.is_empty() {
+        return api_err(StatusCode::UNAUTHORIZED, "No active local account");
+    }
 
-    match result {
-        Ok(mut page) => {
-            for v in &mut page.videos {
-                if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
-                    v.percent_watched = wp.percent.max(v.percent_watched);
+    if let Some((pool_id, offset)) = parse_fyp_cursor(&req.continuation) {
+        let pkey = format!("fyp:{active_id}:{pool_id}");
+        let mut pool_cache = state
+            .cache
+            .get_feed_json(&pkey)
+            .await
+            .and_then(|raw| serde_json::from_str::<ServerFypPoolCache>(&raw).ok())
+            .unwrap_or_else(|| ServerFypPoolCache {
+                pool_id: pool_id.to_string(),
+                videos: Vec::new(),
+                topic_chips: Vec::new(),
+                round: 0,
+                fetched_at: chrono::Utc::now().timestamp(),
+            });
+
+        if pool_cache.videos.len().saturating_sub(offset) < HOME_PAGE_SIZE {
+            let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
+            let exclude: std::collections::HashSet<String> =
+                pool_cache.videos.iter().map(|v| v.id.clone()).collect();
+            pool_cache.round += 1;
+            if let Ok(extra) = state
+                .innertube
+                .fetch_local_home_expansion(&signals, &exclude, pool_cache.round)
+                .await
+            {
+                pool_cache.videos.extend(extra);
+                pool_cache.topic_chips = yt_core::innertube::compute_topic_chips(
+                    &pool_cache.videos,
+                    &signals.subscribed_channel_ids,
+                );
+                if let Ok(json) = serde_json::to_string(&pool_cache) {
+                    state.cache.insert_feed_json(pkey, json).await;
                 }
             }
+        }
+
+        let slice: Vec<VideoSummary> = pool_cache
+            .videos
+            .iter()
+            .skip(offset)
+            .take(HOME_PAGE_SIZE)
+            .cloned()
+            .collect();
+        let served_ids: Vec<String> = slice.iter().map(|v| v.id.clone()).collect();
+        let _ = state.db.record_feed_impressions(&active_id, &served_ids);
+        let next_cursor = if slice.is_empty() {
+            None
+        } else {
+            Some(format!("local:fyp:{pool_id}:{}", offset + slice.len()))
+        };
+        let _ = state.db.save_feed_page(
+            FeedKind::Home,
+            "",
+            &slice,
+            next_cursor.as_deref(),
+            pool_cache.fetched_at,
+            true,
+        );
+        return Json(FeedResponse {
+            videos: slice,
+            continuation: next_cursor,
+            topic_chips: pool_cache.topic_chips,
+            source: "network".to_string(),
+            is_stale: false,
+            fetched_at: Some(pool_cache.fetched_at),
+            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+        .into_response();
+    }
+
+    let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+    let signals = state.db.build_local_feed_signals(&active_id).unwrap_or_default();
+    match state
+        .innertube
+        .fetch_local_home_feed_ranked(&subs, &signals, Some(&req.continuation))
+        .await
+    {
+        Ok(page) => {
             let _ = state.db.save_feed_page(
                 FeedKind::Home,
                 "",
@@ -992,6 +1082,7 @@ async fn home_more_handler(
             Json(FeedResponse {
                 videos: page.videos,
                 continuation: page.continuation,
+                topic_chips: page.topic_chips,
                 source: "network".to_string(),
                 is_stale: false,
                 fetched_at: Some(page.fetched_at),
@@ -1003,18 +1094,86 @@ async fn home_more_handler(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotInterestedReq {
+    video_id: String,
+    channel_id: Option<String>,
+    reason: Option<String>,
+}
+
+async fn not_interested_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<NotInterestedReq>,
+) -> Json<serde_json::Value> {
+    let active_id = state.db.active_account_scope();
+    let _ = state.db.mark_not_interested(
+        &active_id,
+        &req.video_id,
+        req.channel_id.as_deref(),
+        req.reason.as_deref(),
+    );
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BlockChannelReq {
+    channel_id: String,
+    title: String,
+    blocked: bool,
+}
+
+async fn block_channel_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<BlockChannelReq>,
+) -> Json<Vec<yt_core::BlockedChannel>> {
+    let active_id = state.db.active_account_scope();
+    let list = state
+        .db
+        .set_blocked_channel(&active_id, &req.channel_id, &req.title, req.blocked)
+        .unwrap_or_default();
+    if req.blocked {
+        let _ = state.db.clear_active_feed_cache();
+        state.cache.clear();
+    }
+    Json(list)
+}
+
+async fn list_blocked_channels_handler(
+    State(state): State<ServerState>,
+) -> Json<Vec<yt_core::BlockedChannel>> {
+    let active_id = state.db.active_account_scope();
+    Json(state.db.list_blocked_channels(&active_id).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FeedClickReq {
+    video_id: String,
+}
+
+async fn feed_click_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<FeedClickReq>,
+) -> Json<serde_json::Value> {
+    let active_id = state.db.active_account_scope();
+    let _ = state.db.record_impression_click(&active_id, &req.video_id);
+    Json(serde_json::json!({ "ok": true }))
+}
+
 async fn subs_feed_handler(
     State(state): State<ServerState>,
     Query(q): Query<RefreshQuery>,
 ) -> Response {
     let start = Instant::now();
     let force = q.force_refresh.unwrap_or(false);
-    let session = state.session_store.load().ok().flatten();
-    let is_local = state.db.is_active_account_local();
-    if session.is_none() && !is_local {
+    let active_id = state.db.active_account_scope();
+    if active_id.is_empty() {
         return Json(FeedResponse {
             videos: Vec::new(),
             continuation: None,
+            topic_chips: Vec::new(),
             source: "empty".to_string(),
             is_stale: false,
             fetched_at: None,
@@ -1031,6 +1190,7 @@ async fn subs_feed_handler(
                 return Json(FeedResponse {
                     videos,
                     continuation: cont,
+                    topic_chips: Vec::new(),
                     source: "sqlite".to_string(),
                     is_stale: false,
                     fetched_at: fetched,
@@ -1041,15 +1201,8 @@ async fn subs_feed_handler(
         }
     }
 
-    let result = if let Some(sess) = session {
-        state.innertube.fetch_subscriptions(&sess, None).await
-    } else {
-        let active_id = state.db.active_account_scope();
-        let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
-        state.innertube.fetch_local_subscriptions_feed(&subs).await
-    };
-
-    match result {
+    let subs = state.db.load_local_subscriptions(&active_id).unwrap_or_default();
+    match state.innertube.fetch_local_subscriptions_feed(&subs).await {
         Ok(mut page) => {
             for v in &mut page.videos {
                 if let Ok(Some(wp)) = state.db.get_watch_progress(&v.id) {
@@ -1067,6 +1220,7 @@ async fn subs_feed_handler(
             Json(FeedResponse {
                 videos: page.videos,
                 continuation: page.continuation,
+                topic_chips: Vec::new(),
                 source: "network".to_string(),
                 is_stale: false,
                 fetched_at: Some(page.fetched_at),
@@ -1079,100 +1233,49 @@ async fn subs_feed_handler(
 }
 
 async fn subs_more_handler(
-    State(state): State<ServerState>,
-    Json(req): Json<ContinuationReq>,
+    State(_state): State<ServerState>,
+    Json(_req): Json<ContinuationReq>,
 ) -> Response {
-    let start = Instant::now();
-    if state.db.is_active_account_local() {
-        return Json(FeedResponse {
-            videos: Vec::new(),
-            continuation: None,
-            source: "empty".to_string(),
-            is_stale: false,
-            fetched_at: None,
-            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
-        })
-        .into_response();
-    }
-    let Ok(Some(session)) = state.session_store.load() else {
-        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
-    };
-    match state
-        .innertube
-        .fetch_subscriptions(&session, Some(&req.continuation))
-        .await
-    {
-        Ok(page) => {
-            let _ = state.db.save_feed_page(
-                FeedKind::Subscriptions,
-                "",
-                &page.videos,
-                page.continuation.as_deref(),
-                page.fetched_at,
-                true,
-            );
-            Json(FeedResponse {
-                videos: page.videos,
-                continuation: page.continuation,
-                source: "network".to_string(),
-                is_stale: false,
-                fetched_at: Some(page.fetched_at),
-                latency_ms: start.elapsed().as_secs_f64() * 1000.0,
-            })
-            .into_response()
-        }
-        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
+    Json(FeedResponse {
+        videos: Vec::new(),
+        continuation: None,
+        topic_chips: Vec::new(),
+        source: "empty".to_string(),
+        is_stale: false,
+        fetched_at: None,
+        latency_ms: 0.0,
+    })
+    .into_response()
 }
 
 async fn guide_handler(
     State(state): State<ServerState>,
-    Query(q): Query<RefreshQuery>,
+    Query(_q): Query<RefreshQuery>,
 ) -> Response {
-    if state.db.is_active_account_local() {
-        let active_id = state.db.active_account_scope();
-        let mut channels = state
-            .db
-            .load_local_subscriptions(&active_id)
-            .unwrap_or_default();
-        for ch in &mut channels {
-            if yt_core::is_placeholder_channel_title(&ch.title, &ch.id) {
-                if let Ok(page) = state
-                    .innertube
-                    .fetch_channel(None, &ch.id, "videos", None)
-                    .await
-                {
-                    if !yt_core::is_placeholder_channel_title(&page.channel.title, &ch.id) {
-                        ch.title = page.channel.title.clone();
-                        ch.handle = page.channel.handle.clone().or(ch.handle.clone());
-                        ch.avatar_url = page.channel.avatar_url.clone().or(ch.avatar_url.clone());
-                        ch.banner_url = page.channel.banner_url.clone().or(ch.banner_url.clone());
-                        ch.is_subscribed = true;
-                        let _ = state.db.save_local_subscription(&active_id, ch);
-                    }
+    let active_id = state.db.active_account_scope();
+    let mut channels = state
+        .db
+        .load_local_subscriptions(&active_id)
+        .unwrap_or_default();
+    for ch in &mut channels {
+        if yt_core::is_placeholder_channel_title(&ch.title, &ch.id) {
+            if let Ok(page) = state
+                .innertube
+                .fetch_channel(None, &ch.id, "videos", None)
+                .await
+            {
+                if !yt_core::is_placeholder_channel_title(&page.channel.title, &ch.id) {
+                    ch.title = page.channel.title.clone();
+                    ch.handle = page.channel.handle.clone().or(ch.handle.clone());
+                    ch.avatar_url = page.channel.avatar_url.clone().or(ch.avatar_url.clone());
+                    ch.banner_url = page.channel.banner_url.clone().or(ch.banner_url.clone());
+                    ch.is_subscribed = true;
+                    let _ = state.db.save_local_subscription(&active_id, ch);
                 }
             }
         }
-        return Json(channels).into_response();
     }
-    let force = q.force_refresh.unwrap_or(false);
-    if !force {
-        if let Ok(cached) = state.db.load_subscribed_channels() {
-            if !cached.is_empty() {
-                return Json(cached).into_response();
-            }
-        }
-    }
-    let Ok(Some(session)) = state.session_store.load() else {
-        return Json(Vec::<yt_core::Channel>::new()).into_response();
-    };
-    match state.innertube.fetch_guide_channels(&session).await {
-        Ok(channels) => {
-            let _ = state.db.save_subscribed_channels(&channels);
-            Json(channels).into_response()
-        }
-        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
+    Json(channels).into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -1186,11 +1289,10 @@ async fn channel_handler(
     Path(id): Path<String>,
     Query(q): Query<ChannelQuery>,
 ) -> Response {
-    let session = state.session_store.load().ok().flatten();
     let tab = q.tab.as_deref().unwrap_or("videos");
     match state
         .innertube
-        .fetch_channel(session.as_ref(), &id, tab, q.continuation.as_deref())
+        .fetch_channel(None, &id, tab, q.continuation.as_deref())
         .await
     {
         Ok(mut page) => {
@@ -1210,13 +1312,11 @@ async fn channel_handler(
                     }
                 }
             }
-            if state.db.is_active_account_local() {
-                let active_id = state.db.active_account_scope();
-                let is_sub = state.db.is_local_subscribed(&active_id, &id).unwrap_or(false);
-                page.channel.is_subscribed = is_sub;
-                if is_sub {
-                    let _ = state.db.save_local_subscription(&active_id, &page.channel);
-                }
+            let active_id = state.db.active_account_scope();
+            let is_sub = state.db.is_local_subscribed(&active_id, &id).unwrap_or(false);
+            page.channel.is_subscribed = is_sub;
+            if is_sub {
+                let _ = state.db.save_local_subscription(&active_id, &page.channel);
             }
             let _ = state.db.save_subscribed_channels(&[page.channel.clone()]);
             for v in &mut page.videos {
@@ -1260,7 +1360,6 @@ async fn channel_ai_playlist_handler(
     Path(id): Path<String>,
     Json(req): Json<GenerateAiPlaylistReq>,
 ) -> Response {
-    let session = state.session_store.load().ok().flatten();
     let mut candidates = state
         .db
         .list_channel_cached_videos(&id, 50)
@@ -1273,7 +1372,7 @@ async fn channel_ai_playlist_handler(
     if candidates.len() < 5 {
         if let Ok(vid_page) = state
             .innertube
-            .fetch_channel(session.as_ref(), &id, "videos", None)
+            .fetch_channel(None, &id, "videos", None)
             .await
         {
             if title == "Channel" && !vid_page.channel.title.is_empty() {
@@ -1329,86 +1428,45 @@ async fn channel_subscribe_handler(
     Path(id): Path<String>,
     Json(req): Json<SubscribeReq>,
 ) -> Response {
-    if state.db.is_active_account_local() {
-        let active_id = state.db.active_account_scope();
-        if req.subscribe {
-            let channel = match state.db.get_cached_channel(&id).ok().flatten() {
-                Some(ch) => ch,
-                None => state
-                    .innertube
-                    .fetch_channel(None, &id, "videos", None)
-                    .await
-                    .map(|p| p.channel)
-                    .unwrap_or_else(|_| yt_core::Channel {
-                        id: id.clone(),
-                        title: id.clone(),
-                        handle: None,
-                        avatar_url: None,
-                        banner_url: None,
-                        subscriber_count_text: None,
-                        is_subscribed: true,
-                        has_new_content: false,
-                        is_live: false,
-                        updated_at: chrono::Utc::now().timestamp(),
-                    }),
-            };
-            if let Err(e) = state.db.save_local_subscription(&active_id, &channel) {
-                return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-            }
-        } else if let Err(e) = state.db.remove_local_subscription(&active_id, &id) {
+    let active_id = state.db.active_account_scope();
+    if req.subscribe {
+        let channel = match state.db.get_cached_channel(&id).ok().flatten() {
+            Some(ch) => ch,
+            None => state
+                .innertube
+                .fetch_channel(None, &id, "videos", None)
+                .await
+                .map(|p| p.channel)
+                .unwrap_or_else(|_| yt_core::Channel {
+                    id: id.clone(),
+                    title: id.clone(),
+                    handle: None,
+                    avatar_url: None,
+                    banner_url: None,
+                    subscriber_count_text: None,
+                    is_subscribed: true,
+                    has_new_content: false,
+                    is_live: false,
+                    updated_at: chrono::Utc::now().timestamp(),
+                }),
+        };
+        if let Err(e) = state.db.save_local_subscription(&active_id, &channel) {
             return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
-        let _ = state.db.clear_feed_cache();
-        state.cache.clear();
-        return Json(req.subscribe).into_response();
+    } else if let Err(e) = state.db.remove_local_subscription(&active_id, &id) {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
-
-    let Ok(Some(session)) = state.session_store.load() else {
-        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
-    };
-    match state
-        .innertube
-        .set_channel_subscription(&session, &id, req.subscribe)
-        .await
-    {
-        Ok(()) => Json(req.subscribe).into_response(),
-        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
+    let _ = state.db.clear_feed_cache();
+    state.cache.clear();
+    Json(req.subscribe).into_response()
 }
 
 // =========================================================================
-// History
+// History (100% Local)
 // =========================================================================
 async fn history_handler(State(state): State<ServerState>) -> Response {
-    let local = state.db.list_recent_watch_history(120).unwrap_or_default();
-    let mut groups = Vec::new();
-    if let Ok(Some(session)) = state.session_store.load() {
-        if let Ok(page) = state.innertube.fetch_history(&session, None).await {
-            groups = page.groups;
-        }
-    }
-    if groups.is_empty() {
-        return Json(yt_core::group_local_watch_history(local)).into_response();
-    }
-    if !local.is_empty() {
-        let mut seen = std::collections::HashSet::new();
-        for g in &groups {
-            for v in &g.videos {
-                seen.insert(v.id.clone());
-            }
-        }
-        let local_only: Vec<VideoSummary> = local.into_iter().filter(|v| !seen.contains(&v.id)).collect();
-        if !local_only.is_empty() {
-            groups.insert(
-                0,
-                yt_core::HistoryGroup {
-                    label: "Watched in yt-rust".to_string(),
-                    videos: local_only,
-                },
-            );
-        }
-    }
-    Json(groups).into_response()
+    let local = state.db.list_recent_watch_history(200).unwrap_or_default();
+    Json(yt_core::group_local_watch_history(local)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1422,7 +1480,9 @@ struct ProgressReq {
     duration_text: Option<String>,
     watched_seconds: u64,
     duration_seconds: u64,
+    #[allow(dead_code)]
     watchtime_url: Option<String>,
+    #[allow(dead_code)]
     is_final: bool,
 }
 
@@ -1472,17 +1532,12 @@ async fn history_progress_handler(
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: now,
         });
     }
     let _ = state.db.upsert_watch_progress(&progress);
-
-    if let (Some(url), Ok(Some(session))) = (req.watchtime_url, state.session_store.load()) {
-        let _ = state
-            .watchtime_sync
-            .send_watchtime(&session, &url, req.watched_seconds, req.duration_seconds, req.is_final)
-            .await;
-    }
 
     Json(progress).into_response()
 }
@@ -1545,11 +1600,14 @@ async fn search_handler(
     Query(q): Query<SearchQuery>,
 ) -> Response {
     let start = Instant::now();
-    let session = state.session_store.load().ok().flatten();
+    if q.continuation.is_none() && !q.query.trim().is_empty() {
+        let active_id = state.db.active_account_scope();
+        let _ = state.db.record_search_event(&active_id, &q.query);
+    }
     match state
         .innertube
         .search(
-            session.as_ref(),
+            None,
             &q.query,
             q.filter_params.as_deref(),
             q.continuation.as_deref(),
@@ -1559,6 +1617,7 @@ async fn search_handler(
         Ok(page) => Json(FeedResponse {
             videos: page.videos,
             continuation: page.continuation,
+            topic_chips: Vec::new(),
             source: "network".to_string(),
             is_stale: false,
             fetched_at: Some(page.fetched_at),
@@ -1586,52 +1645,120 @@ async fn library_handler(
     Path(id): Path<String>,
 ) -> Response {
     let start = Instant::now();
-    if state.db.is_active_account_local() {
-        let active_id = state.db.active_account_scope();
-        let videos = match id.as_str() {
-            "LL" | "VLLL" => state.db.list_local_liked_videos(&active_id, 200).unwrap_or_default(),
-            "WL" | "VLWL" => state.db.list_want_to_watch(200).unwrap_or_default(),
-            _ => match state.innertube.fetch_playlist(None, &id).await {
-                Ok(page) => {
-                    return Json(FeedResponse {
-                        videos: page.videos,
-                        continuation: page.continuation,
-                        source: "network".to_string(),
-                        is_stale: false,
-                        fetched_at: Some(page.fetched_at),
-                        latency_ms: start.elapsed().as_secs_f64() * 1000.0,
-                    })
-                    .into_response();
+    let active_id = state.db.active_account_scope();
+    let videos = match id.as_str() {
+        "LL" | "VLLL" => state.db.list_local_liked_videos(&active_id, 200).unwrap_or_default(),
+        "WL" | "VLWL" => {
+            let _ = state.db.ensure_system_playlist(&active_id, "WL", "Watch Later");
+            state.db.get_local_playlist_videos(&active_id, "WL", 500).unwrap_or_default()
+        }
+        other => {
+            let local = state.db.get_local_playlist_videos(&active_id, other, 500).unwrap_or_default();
+            if !local.is_empty() {
+                local
+            } else {
+                match state.innertube.fetch_playlist(None, other).await {
+                    Ok(page) => {
+                        return Json(FeedResponse {
+                            videos: page.videos,
+                            continuation: page.continuation,
+                            topic_chips: Vec::new(),
+                            source: "network".to_string(),
+                            is_stale: false,
+                            fetched_at: Some(page.fetched_at),
+                            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+                        })
+                        .into_response();
+                    }
+                    Err(e) => return api_err(StatusCode::BAD_GATEWAY, e.to_string()),
                 }
-                Err(e) => return api_err(StatusCode::BAD_GATEWAY, e.to_string()),
-            },
-        };
-        return Json(FeedResponse {
-            videos,
-            continuation: None,
-            source: "sqlite".to_string(),
-            is_stale: false,
-            fetched_at: Some(chrono::Utc::now().timestamp()),
-            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
-        })
-        .into_response();
-    }
-
-    let Ok(Some(session)) = state.session_store.load() else {
-        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
+            }
+        }
     };
-    match state.innertube.fetch_playlist(Some(&session), &id).await {
-        Ok(page) => Json(FeedResponse {
-            videos: page.videos,
-            continuation: page.continuation,
-            source: "network".to_string(),
-            is_stale: false,
-            fetched_at: Some(page.fetched_at),
-            latency_ms: start.elapsed().as_secs_f64() * 1000.0,
-        })
-        .into_response(),
-        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    Json(FeedResponse {
+        videos,
+        continuation: None,
+        topic_chips: Vec::new(),
+        source: "sqlite".to_string(),
+        is_stale: false,
+        fetched_at: Some(chrono::Utc::now().timestamp()),
+        latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+    })
+    .into_response()
+}
+
+// ---- Local Playlists CRUD ----
+async fn list_local_playlists_handler(
+    State(state): State<ServerState>,
+) -> Json<Vec<yt_core::LocalPlaylist>> {
+    let active_id = state.db.active_account_scope();
+    let _ = state.db.ensure_system_playlist(&active_id, "WL", "Watch Later");
+    Json(state.db.list_local_playlists(&active_id).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatePlaylistReq {
+    title: String,
+    description: Option<String>,
+}
+
+async fn create_local_playlist_handler(
+    State(state): State<ServerState>,
+    Json(req): Json<CreatePlaylistReq>,
+) -> Response {
+    let trimmed = req.title.trim();
+    if trimmed.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, "Playlist title is required.");
     }
+    let active_id = state.db.active_account_scope();
+    let id = format!("local-pl-{}", chrono::Utc::now().timestamp_millis());
+    let _ = state.db.upsert_local_playlist(&active_id, &id, trimmed, req.description.as_deref(), None, false);
+    Json(state.db.list_local_playlists(&active_id).unwrap_or_default()).into_response()
+}
+
+async fn get_local_playlist_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Json<Vec<VideoSummary>> {
+    let active_id = state.db.active_account_scope();
+    Json(state.db.get_local_playlist_videos(&active_id, &id, 500).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddPlaylistItemReq {
+    video: VideoSummary,
+}
+
+async fn add_local_playlist_item_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    Json(req): Json<AddPlaylistItemReq>,
+) -> Response {
+    let active_id = state.db.active_account_scope();
+    if let Err(e) = state.db.add_video_to_local_playlist(&active_id, &id, &req.video) {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    Json(state.db.list_local_playlists(&active_id).unwrap_or_default()).into_response()
+}
+
+async fn remove_local_playlist_item_handler(
+    State(state): State<ServerState>,
+    Path((id, video_id)): Path<(String, String)>,
+) -> Json<Vec<VideoSummary>> {
+    let active_id = state.db.active_account_scope();
+    let _ = state.db.remove_video_from_local_playlist(&active_id, &id, &video_id);
+    Json(state.db.get_local_playlist_videos(&active_id, &id, 500).unwrap_or_default())
+}
+
+async fn delete_local_playlist_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Json<Vec<yt_core::LocalPlaylist>> {
+    let active_id = state.db.active_account_scope();
+    let _ = state.db.delete_local_playlist(&active_id, &id);
+    Json(state.db.list_local_playlists(&active_id).unwrap_or_default())
 }
 
 #[derive(Deserialize)]
@@ -1642,20 +1769,10 @@ struct RateReq {
 }
 
 async fn rate_handler(State(state): State<ServerState>, Json(req): Json<RateReq>) -> Response {
-    if state.db.is_active_account_local() {
-        let active_id = state.db.active_account_scope();
-        match state.db.set_local_rating(&active_id, &req.video_id, &req.rating) {
-            Ok(()) => return Json(serde_json::json!({ "ok": true })).into_response(),
-            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        }
-    }
-
-    let Ok(Some(session)) = state.session_store.load() else {
-        return api_err(StatusCode::UNAUTHORIZED, "Not signed in");
-    };
-    match state.innertube.rate_video(&session, &req.video_id, &req.rating).await {
+    let active_id = state.db.active_account_scope();
+    match state.db.set_local_rating(&active_id, &req.video_id, &req.rating) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -1675,8 +1792,7 @@ async fn get_rate_handler(
 }
 
 async fn comments_handler(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
-    let session = state.session_store.load().ok().flatten();
-    match state.innertube.fetch_comments(session.as_ref(), &id).await {
+    match state.innertube.fetch_comments(None, &id).await {
         Ok(list) => Json(list).into_response(),
         Err(e) => api_err(StatusCode::BAD_GATEWAY, e.to_string()),
     }
@@ -1693,14 +1809,14 @@ async fn recommendations_handler(
     Query(q): Query<RecommendationsQuery>,
 ) -> Json<FeedResponse> {
     let start = Instant::now();
-    let session = state.session_store.load().ok().flatten();
     let page = state
         .innertube
-        .fetch_recommendations(session.as_ref(), &id, q.continuation.as_deref())
+        .fetch_recommendations(None, &id, q.continuation.as_deref())
         .await
         .unwrap_or_else(|_| yt_core::FeedPage {
             videos: Vec::new(),
             continuation: None,
+            topic_chips: Vec::new(),
             fetched_at: chrono::Utc::now().timestamp(),
         });
     let mut videos = page.videos;
@@ -1721,6 +1837,7 @@ async fn recommendations_handler(
     Json(FeedResponse {
         videos,
         continuation: page.continuation,
+        topic_chips: Vec::new(),
         source: "network".to_string(),
         is_stale: false,
         fetched_at: Some(page.fetched_at),
@@ -1825,13 +1942,11 @@ async fn ai_check_batch_handler(
 
     to_fetch.truncate(16);
     if !to_fetch.is_empty() {
-        let session = state.session_store.load().ok().flatten();
         let sem = Arc::new(Semaphore::new(6));
         let mut handles = Vec::new();
         for item in to_fetch {
             let client = state.innertube.clone();
             let db = state.db.clone();
-            let sess = session.clone();
             let permit_sem = sem.clone();
             handles.push(tokio::spawn(async move {
                 let Ok(_permit) = permit_sem.acquire_owned().await else {
@@ -1843,7 +1958,7 @@ async fn ai_check_batch_handler(
                     .and_then(|cid| db.channel_ai_reputation(cid).ok())
                     .unwrap_or((false, 0));
                 if let Ok(eval) = client
-                    .evaluate_video_ai(sess.as_ref(), &item.video_id, &item.title, ch_flagged, ch_confirmed, None)
+                    .evaluate_video_ai(None, &item.video_id, &item.title, ch_flagged, ch_confirmed, None)
                     .await
                 {
                     let reasons = if eval.reasons.is_empty() {
@@ -1932,10 +2047,9 @@ async fn resolve_cached(state: &ServerState, video_id: &str) -> Result<PlaybackS
             return Ok(parsed);
         }
     }
-    let session = state.session_store.load().ok().flatten();
     let resolved = state
         .player_resolver
-        .resolve(session.as_ref(), video_id)
+        .resolve(None, video_id)
         .await
         .map_err(|e| e.to_string())?;
     if let Ok(json) = serde_json::to_string(&resolved) {
@@ -2277,10 +2391,9 @@ async fn smart_cache_run_handler(
     body: Option<Json<RunSmartDownloadReq>>,
 ) -> Response {
     let language = body.and_then(|b| b.0.language);
-    let session = state.session_store.load().ok().flatten();
     match state
         .smart_cache
-        .run_smart_download(session, language.as_deref())
+        .run_smart_download(None, language.as_deref())
         .await
     {
         Ok(res) => Json(res).into_response(),
@@ -2298,8 +2411,7 @@ async fn smart_cache_download_handler(
     State(state): State<ServerState>,
     Json(req): Json<DownloadCacheReq>,
 ) -> Response {
-    let session = state.session_store.load().ok().flatten();
-    match state.smart_cache.queue_download(req.video, session, false, None) {
+    match state.smart_cache.queue_download(req.video, None, false, None) {
         Ok(entry) => Json(entry).into_response(),
         Err(err) => api_err(StatusCode::BAD_REQUEST, err.to_string()),
     }

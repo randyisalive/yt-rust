@@ -60,6 +60,9 @@ interface HomeFeedViewProps {
   onToggleHideAi: () => void;
   mutedTopics: string[];
   onMuteTopic: (video: VideoSummary) => void;
+  onNotInterested?: (video: VideoSummary) => void;
+  onBlockChannel?: (channelId: string, channelTitle: string) => void;
+  onAddWatchLater?: (video: VideoSummary) => void;
   onRefresh: () => void;
   onLoadMore: () => void;
   onSignIn: () => void;
@@ -107,6 +110,9 @@ export function HomeFeedView({
   onToggleHideAi,
   mutedTopics,
   onMuteTopic,
+  onNotInterested,
+  onBlockChannel,
+  onAddWatchLater,
   onRefresh,
   onLoadMore,
   onSignIn,
@@ -126,8 +132,17 @@ export function HomeFeedView({
   const [hideShorts, setHideShorts] = useState(hideShortsDefault);
   const [liveOnly, setLiveOnly] = useState(false);
   const [channelQuery, setChannelQuery] = useState("");
+  const [activeTopicChip, setActiveTopicChip] = useState<string>("all");
 
   const activeFeed = mode === "for_you" ? homeFeed : mode === "subscriptions" ? subsFeed : null;
+  const topicChips = mode === "for_you" ? (homeFeed?.topicChips ?? []) : [];
+
+  const effectiveTopicChip = useMemo(() => {
+    if (activeTopicChip === "all" || topicChips.length === 0) return "all";
+    return topicChips.some((c) => c.id === activeTopicChip) ? activeTopicChip : "all";
+  }, [activeTopicChip, topicChips]);
+
+  const subscribedIdSet = useMemo(() => new Set(channels.map((c) => c.id)), [channels]);
 
   const visiblePickerChannels = useMemo(() => {
     const selectedSet = new Set(selectedChannelIds);
@@ -148,6 +163,11 @@ export function HomeFeedView({
   }, [mode, homeFeed?.videos, subsFeed?.videos, selectedChannelsVideos]);
 
   const { visible: filteredVideos, hiddenCount: aiHiddenCount } = useMemo(() => {
+    const slugify = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
     const base = rawVideos.filter((v) => {
       if (hideShorts && v.isShort) return false;
       if (liveOnly && !v.isLive) return false;
@@ -159,12 +179,32 @@ export function HomeFeedView({
         return false;
       }
       if (watchedFilter === "watched" && v.percentWatched < 85) return false;
+      if (mode === "for_you" && effectiveTopicChip !== "all") {
+        if (effectiveTopicChip === "new_to_you") {
+          if (v.channelId && subscribedIdSet.has(v.channelId)) return false;
+        } else if (effectiveTopicChip.startsWith("cluster:")) {
+          const target = effectiveTopicChip.slice("cluster:".length);
+          const vSlug = v.topicCluster ? slugify(v.topicCluster) : "";
+          if (vSlug !== target) return false;
+        }
+      }
       return true;
     });
     const afterAi = filterOutAiVideos(base, hideAiVideos, strictAiKeywords);
     const afterTopics = filterOutMutedTopics(afterAi.visible, mutedTopics);
     return { visible: afterTopics.visible, hiddenCount: afterAi.hiddenCount };
-  }, [rawVideos, hideShorts, liveOnly, watchedFilter, hideAiVideos, strictAiKeywords, mutedTopics]);
+  }, [
+    rawVideos,
+    hideShorts,
+    liveOnly,
+    watchedFilter,
+    hideAiVideos,
+    strictAiKeywords,
+    mutedTopics,
+    mode,
+    effectiveTopicChip,
+    subscribedIdSet,
+  ]);
 
   const isBusy = mode === "selected_channels" ? selectedChannelsLoading : loading;
   const hasMore =
@@ -314,6 +354,23 @@ export function HomeFeedView({
         />
       </ScrollableBar>
 
+      {/* Dynamic YouTube-style topic chips (For You mode) */}
+      {mode === "for_you" && topicChips.length > 1 && (
+        <ScrollableBar ariaLabel="Personalized topic clusters">
+          {topicChips.map((chip) => (
+            <Chip
+              key={chip.id}
+              label={chip.id === "all" ? chip.label : `${chip.label} (${chip.count})`}
+              size="small"
+              color={effectiveTopicChip === chip.id ? "primary" : "default"}
+              variant={effectiveTopicChip === chip.id ? "filled" : "outlined"}
+              onClick={() => setActiveTopicChip(chip.id)}
+              sx={{ flexShrink: 0, fontWeight: effectiveTopicChip === chip.id ? 600 : 500 }}
+            />
+          ))}
+        </ScrollableBar>
+      )}
+
       {/* Selected Subscriptions channel picker */}
       {mode === "selected_channels" && isAuthenticated && (
         <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "background.card", display: "flex", flexDirection: "column", gap: 1.25 }}>
@@ -407,7 +464,7 @@ export function HomeFeedView({
           </Typography>
           <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}>
             <Button variant="contained" color="primary" onClick={onSignIn}>
-              Continue with Google
+              Create Local Account
             </Button>
             {developerMode && (
               <Button variant="outlined" color="inherit" onClick={onOpenSystem}>
@@ -506,6 +563,10 @@ export function HomeFeedView({
                 onToggleWatched={onToggleWatched}
                 onReportAi={onReportAi}
                 onMuteTopic={onMuteTopic}
+                onNotInterested={onNotInterested}
+                onBlockChannel={onBlockChannel}
+                onAddWatchLater={onAddWatchLater}
+                showRecommendationReason={statsForNerds}
                 isWantToWatch={wantToWatchIds.has(video.id)}
                 onToggleWantToWatch={onToggleWantToWatch}
                 isCached={cachedVideoIds?.has(video.id)}

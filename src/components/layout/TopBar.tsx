@@ -3,6 +3,7 @@ import AccessTimeIcon from "@mui/icons-material/AccessTime";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import CheckIcon from "@mui/icons-material/Check";
 import CloseIcon from "@mui/icons-material/Close";
+import CloudDownloadOutlinedIcon from "@mui/icons-material/CloudDownloadOutlined";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
 import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
@@ -15,7 +16,6 @@ import MenuIcon from "@mui/icons-material/Menu";
 import PersonIcon from "@mui/icons-material/Person";
 import PersonAddOutlinedIcon from "@mui/icons-material/PersonAddOutlined";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
-import RefreshIcon from "@mui/icons-material/Refresh";
 import SearchIcon from "@mui/icons-material/Search";
 import WorkspacePremiumIcon from "@mui/icons-material/WorkspacePremium";
 import AppBar from "@mui/material/AppBar";
@@ -70,13 +70,11 @@ interface TopBarProps {
   onOpenMobileMenu: () => void;
   onGoHome: () => void;
   onOpenAbout: () => void;
-  onOpenSignIn: () => void;
+  onOpenGoogleImport: () => void;
   onCreateLocalAccount: () => void;
-  onAddAccount: () => void;
   onSwitchAccount: (accountId: string) => void;
   onRemoveAccount: (accountId: string) => void;
   onSignOut: () => void;
-  onRefreshAccount: () => void;
   onSearch: (query: string) => void;
   onOpenPalette: () => void;
   lockEnabled?: boolean;
@@ -91,13 +89,11 @@ export function TopBar({
   onOpenMobileMenu,
   onGoHome,
   onOpenAbout,
-  onOpenSignIn,
+  onOpenGoogleImport,
   onCreateLocalAccount,
-  onAddAccount,
   onSwitchAccount,
   onRemoveAccount,
   onSignOut,
-  onRefreshAccount,
   onSearch,
   onOpenPalette,
   lockEnabled = false,
@@ -731,28 +727,14 @@ export function TopBar({
                 <MenuItem
                   onClick={() => {
                     setAccountAnchorEl(null);
-                    onAddAccount();
+                    onOpenGoogleImport();
                   }}
                 >
                   <ListItemIcon>
-                    <PersonAddOutlinedIcon fontSize="small" />
+                    <CloudDownloadOutlinedIcon fontSize="small" />
                   </ListItemIcon>
-                  <ListItemText>Add Google account</ListItemText>
+                  <ListItemText>Import from Google / YouTube…</ListItemText>
                 </MenuItem>
-
-                {!account.isLocal && (
-                  <MenuItem
-                    onClick={() => {
-                      setAccountAnchorEl(null);
-                      onRefreshAccount();
-                    }}
-                  >
-                    <ListItemIcon>
-                      <RefreshIcon fontSize="small" />
-                    </ListItemIcon>
-                    <ListItemText>Refresh profile &amp; Premium</ListItemText>
-                  </MenuItem>
-                )}
 
                 <MenuItem
                   onClick={() => {
@@ -764,7 +746,7 @@ export function TopBar({
                   <ListItemIcon sx={{ color: "error.main" }}>
                     <LogoutIcon fontSize="small" />
                   </ListItemIcon>
-                  <ListItemText>Sign out of all accounts</ListItemText>
+                  <ListItemText>Clear all local accounts</ListItemText>
                 </MenuItem>
               </Menu>
             </>
@@ -773,11 +755,11 @@ export function TopBar({
               variant="outlined"
               color="inherit"
               size="small"
-              onClick={onOpenSignIn}
-              startIcon={<PersonIcon fontSize="small" />}
+              onClick={onCreateLocalAccount}
+              startIcon={<PersonAddOutlinedIcon fontSize="small" />}
               sx={{ borderRadius: 99, borderColor: "divider" }}
             >
-              Sign in
+              Create Local Account
             </Button>
           )}
 

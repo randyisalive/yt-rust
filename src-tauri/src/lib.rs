@@ -9,9 +9,9 @@ use tracing::{info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 use yt_core::{
-    AccessLockManager, AuthClient, BandwidthTracker, Database, InnerTubeClient, MemoryCache,
-    MultiAccountSessionStore, PlayerResolver, SessionStore, SmartCacheManager, StreamProxy,
-    ThumbnailCache, WatchtimeSyncClient,
+    purge_legacy_session_files, AccessLockManager, AuthClient, BandwidthTracker, Database,
+    GoogleImportManager, InnerTubeClient, MemoryCache, PlayerResolver, SmartCacheManager,
+    StreamProxy, ThumbnailCache,
 };
 
 pub struct AppState {
@@ -21,13 +21,11 @@ pub struct AppState {
     pub auth_client: AuthClient,
     pub innertube: InnerTubeClient,
     pub player_resolver: PlayerResolver,
-    pub watchtime_sync: WatchtimeSyncClient,
     pub stream_proxy: StreamProxy,
     pub smart_cache: SmartCacheManager,
     pub access_lock: AccessLockManager,
     pub bandwidth: BandwidthTracker,
-    pub account_sessions: Arc<MultiAccountSessionStore>,
-    pub session_store: Arc<dyn SessionStore>,
+    pub google_import: Arc<GoogleImportManager>,
     pub data_dir: PathBuf,
     pub log_dir: PathBuf,
 }
@@ -82,6 +80,9 @@ pub fn run() {
                 warn!("File logging could not be initialized");
             }
 
+            // v1.0.0 local-first cleanup: wipe any legacy persistent Google session files.
+            purge_legacy_session_files(&data_dir);
+
             let db_path = data_dir.join("yt-rust.db");
             let db = Database::open(&db_path).expect("failed to initialize SQLite WAL database");
             let _ = db.increment_counter("stat:app_launches");
@@ -94,18 +95,11 @@ pub fn run() {
             let innertube =
                 InnerTubeClient::from_client(shared_http.clone()).with_bandwidth(bandwidth.clone());
             let player_resolver = PlayerResolver::from_client(shared_http.clone());
-            let watchtime_sync = WatchtimeSyncClient::from_client(shared_http.clone());
             let stream_proxy = tauri::async_runtime::block_on(
                 StreamProxy::start_optimized_with_bandwidth(bandwidth.clone()),
             )
             .expect("failed to start localhost stream proxy");
-            let vault_path = data_dir.join("sessions.json");
-            let legacy_path = data_dir.join("session.json");
-            let account_sessions = Arc::new(MultiAccountSessionStore::open(
-                vault_path,
-                Some(legacy_path),
-            ));
-            let session_store: Arc<dyn SessionStore> = account_sessions.clone();
+            let google_import = Arc::new(GoogleImportManager::new());
 
             // Pre-warm DNS + TLS + HTTP/2 connection to YouTube before the WebView finishes mounting.
             let prewarm_client = innertube.clone();
@@ -118,7 +112,7 @@ pub fn run() {
                 git_sha = env!("YT_GIT_SHA"),
                 proxy = %stream_proxy.base_url(),
                 data_dir = %data_dir.display(),
-                "yt-rust backend initialized"
+                "yt-rust backend initialized (local-first v1.0.0)"
             );
 
             if let Some(guard) = _log_guard {
@@ -148,13 +142,11 @@ pub fn run() {
                     auth_client: auth_client.clone(),
                     innertube: innertube.clone(),
                     player_resolver: player_resolver.clone(),
-                    watchtime_sync: watchtime_sync.clone(),
                     stream_proxy: stream_proxy.clone(),
                     smart_cache: smart_cache.clone(),
                     access_lock: access_lock.clone(),
                     bandwidth: bandwidth.clone(),
-                    account_sessions: account_sessions.clone(),
-                    session_store: session_store.clone(),
+                    google_import: google_import.clone(),
                     data_dir: data_dir.clone(),
                     log_dir: log_dir.clone(),
                 };
@@ -176,13 +168,11 @@ pub fn run() {
                 auth_client,
                 innertube,
                 player_resolver,
-                watchtime_sync,
                 stream_proxy,
                 smart_cache,
                 access_lock,
                 bandwidth,
-                account_sessions,
-                session_store,
+                google_import,
                 data_dir,
                 log_dir,
             });
@@ -195,8 +185,7 @@ pub fn run() {
                     let st = sc_handle.state::<AppState>();
                     let cfg = st.smart_cache.load_config();
                     if cfg.enabled && cfg.auto_download_on_launch {
-                        let sess = st.session_store.load().ok().flatten();
-                        if let Err(err) = st.smart_cache.run_smart_download(sess, None).await {
+                        if let Err(err) = st.smart_cache.run_smart_download(None, None).await {
                             warn!(error = %err, "Startup AI smart download failed");
                         }
                     }
@@ -211,8 +200,7 @@ pub fn run() {
                     let interval_secs = (cfg.auto_interval_hours as i64) * 3600;
                     let last = st.smart_cache.last_run_at().unwrap_or(0);
                     if chrono::Utc::now().timestamp() - last >= interval_secs {
-                        let sess = st.session_store.load().ok().flatten();
-                        if let Err(err) = st.smart_cache.run_smart_download(sess, None).await {
+                        if let Err(err) = st.smart_cache.run_smart_download(None, None).await {
                             warn!(error = %err, "Scheduled AI smart download failed");
                         }
                     }
@@ -282,16 +270,21 @@ pub fn run() {
             commands::app::get_changelog,
             commands::app::get_code_stats,
             commands::auth::get_auth_state,
-            commands::auth::start_google_sign_in,
-            commands::auth::add_google_account,
             commands::auth::create_local_account,
+            commands::auth::update_local_account,
             commands::auth::switch_account,
             commands::auth::remove_account,
-            commands::auth::import_cookie_session,
-            commands::auth::refresh_account,
             commands::auth::sign_out,
+            commands::auth::start_google_import_auth,
+            commands::auth::start_google_import_with_cookies,
+            commands::auth::get_google_import_status,
+            commands::auth::cancel_google_import,
             commands::feed::get_home_feed,
             commands::feed::load_more_home_feed,
+            commands::feed::mark_not_interested,
+            commands::feed::set_blocked_channel,
+            commands::feed::list_blocked_channels,
+            commands::feed::record_feed_click,
             commands::player::resolve_video_player,
             commands::player::prefetch_video,
             commands::player::get_proxy_base_url,
@@ -312,6 +305,12 @@ pub fn run() {
             commands::discover::search_youtube,
             commands::discover::get_search_suggestions,
             commands::discover::get_library_playlist,
+            commands::discover::list_local_playlists,
+            commands::discover::get_local_playlist,
+            commands::discover::create_local_playlist,
+            commands::discover::add_to_local_playlist,
+            commands::discover::remove_from_local_playlist,
+            commands::discover::delete_local_playlist,
             commands::discover::rate_video,
             commands::discover::get_video_rating,
             commands::discover::get_video_comments,

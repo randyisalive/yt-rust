@@ -41,6 +41,7 @@ impl InnerTubeClient {
         Ok(FeedPage {
             videos,
             continuation: next_continuation,
+            topic_chips: Vec::new(),
             fetched_at: Utc::now().timestamp(),
         })
     }
@@ -83,6 +84,69 @@ impl InnerTubeClient {
         let channels = parse_guide_channels(&payload);
         info!(count = channels.len(), "Fetched subscribed channels from guide");
         Ok(channels)
+    }
+
+    /// Fetches all subscribed channels by combining `/youtubei/v1/guide` with paginated
+    /// `FEchannels` browse so large subscription lists (100–1,000+) are not truncated.
+    pub async fn fetch_subscribed_channels_paginated(
+        &self,
+        session: &GoogleSession,
+        max_pages: usize,
+    ) -> Result<Vec<Channel>> {
+        let mut by_id = std::collections::HashMap::<String, Channel>::new();
+        let mut order = Vec::<String>::new();
+
+        if let Ok(guide) = self.fetch_guide_channels(session).await {
+            for ch in guide {
+                if !by_id.contains_key(&ch.id) {
+                    order.push(ch.id.clone());
+                    by_id.insert(ch.id.clone(), ch);
+                }
+            }
+        }
+
+        let mut continuation: Option<String> = None;
+        for _ in 0..max_pages.max(1) {
+            let payload = match self
+                .browse(Some(session), "FEchannels", continuation.as_deref())
+                .await
+            {
+                Ok(p) => p,
+                Err(_) => break,
+            };
+            let (channels, next_cont) = parse_channels_browse(&payload);
+            let mut added = 0usize;
+            for ch in channels {
+                if let Some(existing) = by_id.get_mut(&ch.id) {
+                    if is_placeholder_channel_title(&existing.title, &ch.id)
+                        && !is_placeholder_channel_title(&ch.title, &ch.id)
+                    {
+                        existing.title = ch.title;
+                    }
+                    if existing.avatar_url.is_none() {
+                        existing.avatar_url = ch.avatar_url;
+                    }
+                    if existing.subscriber_count_text.is_none() {
+                        existing.subscriber_count_text = ch.subscriber_count_text;
+                    }
+                    if existing.handle.is_none() {
+                        existing.handle = ch.handle;
+                    }
+                } else {
+                    order.push(ch.id.clone());
+                    by_id.insert(ch.id.clone(), ch);
+                    added += 1;
+                }
+            }
+            if next_cont.is_none() || (added == 0 && continuation.is_some()) {
+                break;
+            }
+            continuation = next_cont;
+        }
+
+        let out: Vec<Channel> = order.into_iter().filter_map(|id| by_id.remove(&id)).collect();
+        info!(count = out.len(), "Fetched paginated subscribed channels");
+        Ok(out)
     }
 
     /// Fetches a Channel page by `channel_id` and tab (`videos` | `live` | `shorts` | `playlists`).
@@ -198,6 +262,83 @@ pub fn parse_guide_channels(payload: &Value) -> Vec<Channel> {
     let mut seen = std::collections::HashSet::new();
     collect_guide_entries(payload, &mut out, &mut seen, 0);
     out
+}
+
+/// Parses `channelRenderer` / `gridChannelRenderer` entries and continuation token from `FEchannels`.
+pub fn parse_channels_browse(payload: &Value) -> (Vec<Channel>, Option<String>) {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    collect_channel_renderers(payload, &mut out, &mut seen, 0);
+    let cont = crate::innertube::parser::extract_continuation(payload);
+    (out, cont)
+}
+
+fn collect_channel_renderers(
+    node: &Value,
+    out: &mut Vec<Channel>,
+    seen: &mut std::collections::HashSet<String>,
+    depth: usize,
+) {
+    if depth > 24 {
+        return;
+    }
+    match node {
+        Value::Object(map) => {
+            if let Some(cr) = map
+                .get("channelRenderer")
+                .or_else(|| map.get("gridChannelRenderer"))
+            {
+                let channel_id = cr
+                    .get("channelId")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| {
+                        cr.pointer("/navigationEndpoint/browseEndpoint/browseId")
+                            .and_then(|v| v.as_str())
+                    });
+                if let Some(cid) = channel_id {
+                    if cid.starts_with("UC") && seen.insert(cid.to_string()) {
+                        let title = extract_text(cr.get("title"))
+                            .unwrap_or_else(|| cid.to_string());
+                        let handle = extract_text(cr.get("subscriberCountText"))
+                            .filter(|s| s.trim().starts_with('@'))
+                            .or_else(|| {
+                                extract_text(cr.get("videoCountText"))
+                                    .filter(|s| s.trim().starts_with('@'))
+                            });
+                        let subscriber_count_text = extract_text(cr.get("videoCountText"))
+                            .filter(|s| s.to_lowercase().contains("subscriber"))
+                            .or_else(|| {
+                                extract_text(cr.get("subscriberCountText"))
+                                    .filter(|s| s.to_lowercase().contains("subscriber"))
+                            });
+                        let avatar_url = pick_thumbnail(cr.get("thumbnail"));
+                        out.push(Channel {
+                            id: cid.to_string(),
+                            title,
+                            handle,
+                            avatar_url,
+                            banner_url: None,
+                            subscriber_count_text,
+                            is_subscribed: true,
+                            has_new_content: false,
+                            is_live: false,
+                            updated_at: Utc::now().timestamp(),
+                        });
+                    }
+                }
+                return;
+            }
+            for v in map.values() {
+                collect_channel_renderers(v, out, seen, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_channel_renderers(item, out, seen, depth + 1);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn collect_guide_entries(

@@ -3,6 +3,7 @@ import type { SvgIconComponent } from "@mui/icons-material";
 import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
 import BlockIcon from "@mui/icons-material/Block";
 import CheckIcon from "@mui/icons-material/Check";
+import CloudDownloadOutlinedIcon from "@mui/icons-material/CloudDownloadOutlined";
 import CodeIcon from "@mui/icons-material/Code";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
 import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
@@ -47,20 +48,26 @@ import {
   exportSubscriptionsCsv,
   exportYoutubeData,
   flagChannelAi,
+  getGoogleImportStatus,
   importYoutubeData,
+  listBlockedChannels,
   listFlaggedAiChannels,
   logResourceStats,
   resetLocalAccountData,
   saveSmartCacheConfig,
+  setBlockedChannel,
   test9RouterConnection,
 } from "../../lib/ipc";
+import { extractTakeoutZip } from "../../lib/takeoutZip";
 import { canInstallPwa, isStandalonePwa, promptPwaInstall, subscribePwaInstall } from "../../lib/pwa";
 import { FONT_MONO } from "../../theme";
 import type {
   AccessLockStatus,
+  BlockedChannel,
   DataImportSummary,
   DataResetSummary,
   FlaggedAiChannel,
+  GoogleImportSummary,
   HomeFeedMode,
   MutedTopic,
   NavSection,
@@ -122,6 +129,9 @@ interface SettingsViewProps {
   onLockNow: () => void;
   onDataImported?: (summary: DataImportSummary) => Promise<void>;
   onAccountDataReset?: (summary: DataResetSummary) => Promise<void>;
+  onOpenGoogleImport?: () => void;
+  blockedChannels?: BlockedChannel[];
+  onBlockedChannelsChange?: (next: BlockedChannel[]) => void;
 }
 
 const DEFAULT_SMART_CACHE_CONFIG: SmartCacheConfig = {
@@ -224,12 +234,17 @@ export function SettingsView({
   onLockNow,
   onDataImported,
   onAccountDataReset,
+  onOpenGoogleImport,
+  blockedChannels: blockedChannelsProp,
+  onBlockedChannelsChange,
 }: SettingsViewProps) {
   const { mode: colorMode, setMode: setColorMode } = useColorScheme();
   const [clearing, setClearing] = useState(false);
   const [activeTab, setActiveTab] = useState<SettingsTab>(readInitialSettingsTab);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
   const [flaggedChannels, setFlaggedChannels] = useState<FlaggedAiChannel[]>([]);
+  const [blockedChannelsLocal, setBlockedChannelsLocal] = useState<BlockedChannel[]>([]);
+  const [lastGoogleImport, setLastGoogleImport] = useState<GoogleImportSummary | null>(null);
   const [newTopic, setNewTopic] = useState("");
   const [resourceSnap, setResourceSnap] = useState<ResourceSnapshot | null>(null);
   const [loggingStats, setLoggingStats] = useState(false);
@@ -362,10 +377,25 @@ export function SettingsView({
     setTransferBusy(true);
     setTransferMsg(null);
     try {
-      const content = await file.text();
-      const summary = await importYoutubeData(content, importMode);
-      if (summary.preferences && typeof summary.preferences === "object") {
-        const bundle = summary.preferences as Record<string, unknown>;
+      let lastSummary: DataImportSummary | null = null;
+      const notes: string[] = [];
+
+      if (file.name.toLowerCase().endsWith(".zip")) {
+        const extracted = await extractTakeoutZip(file);
+        for (const entry of extracted) {
+          const s = await importYoutubeData(entry.content, importMode);
+          lastSummary = s;
+          notes.push(`${entry.name}: ${s.message}`);
+        }
+      } else {
+        const content = await file.text();
+        const summary = await importYoutubeData(content, importMode);
+        lastSummary = summary;
+        notes.push(summary.message);
+      }
+
+      if (lastSummary?.preferences && typeof lastSummary.preferences === "object") {
+        const bundle = lastSummary.preferences as Record<string, unknown>;
         if (bundle.preferences && typeof bundle.preferences === "object") {
           onUpdate(bundle.preferences as Partial<UserPreferences>);
         }
@@ -383,8 +413,8 @@ export function SettingsView({
           }
         }
       }
-      await onDataImported?.(summary);
-      setTransferMsg({ kind: "ok", text: summary.message });
+      if (lastSummary) await onDataImported?.(lastSummary);
+      setTransferMsg({ kind: "ok", text: notes.join(" · ") });
     } catch (err) {
       setTransferMsg({ kind: "err", text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -414,8 +444,12 @@ export function SettingsView({
 
   useEffect(() => {
     void listFlaggedAiChannels().then(setFlaggedChannels);
+    void listBlockedChannels().then(setBlockedChannelsLocal);
+    void getGoogleImportStatus().then((st) => setLastGoogleImport(st.lastImport));
     void logResourceStats("settings_open").then(setResourceSnap);
   }, []);
+
+  const visibleBlockedChannels = blockedChannelsProp ?? blockedChannelsLocal;
 
   const handleSaveSmartCache = async () => {
     setScSaving(true);
@@ -686,6 +720,37 @@ export function SettingsView({
               </TextField>
             }
           />
+
+          {visibleBlockedChannels.length > 0 && (
+            <Box sx={{ py: 1.5 }}>
+              <Typography variant="body2" sx={{ fontWeight: 600, mb: 1 }}>
+                Don&apos;t Recommend Channels ({visibleBlockedChannels.length})
+              </Typography>
+              <Stack spacing={0.75}>
+                {visibleBlockedChannels.map((ch) => (
+                  <Paper
+                    key={ch.channelId}
+                    variant="outlined"
+                    sx={{ px: 1.5, py: 0.75, display: "flex", alignItems: "center", justifyContent: "space-between", bgcolor: "background.default" }}
+                  >
+                    <Typography variant="body2">{ch.title}</Typography>
+                    <Button
+                      size="small"
+                      color="inherit"
+                      onClick={() => {
+                        void setBlockedChannel(ch.channelId, ch.title, false).then((next) => {
+                          setBlockedChannelsLocal(next);
+                          onBlockedChannelsChange?.(next);
+                        });
+                      }}
+                    >
+                      Unblock
+                    </Button>
+                  </Paper>
+                ))}
+              </Stack>
+            </Box>
+          )}
 
           {flaggedChannels.length > 0 && (
             <Box sx={{ py: 1.5 }}>
@@ -1050,6 +1115,49 @@ export function SettingsView({
             )}
           </Box>
 
+          {onOpenGoogleImport && (
+            <Box sx={{ py: 1.5, display: "flex", flexDirection: "column", gap: 1 }}>
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                spacing={1.25}
+                sx={{ alignItems: { xs: "flex-start", sm: "center" }, justifyContent: "space-between" }}
+              >
+                <Box>
+                  <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
+                    <CloudDownloadOutlinedIcon sx={{ fontSize: 16, color: "primary.main" }} />
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      Import from Google / YouTube Account
+                    </Typography>
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary">
+                    One-time ephemeral import (zero stored Google cookies): profile, subscriptions,
+                    watch history, likes, Watch Later, and playlists.
+                  </Typography>
+                  {lastGoogleImport && (
+                    <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.35 }}>
+                      Last import ({new Date(lastGoogleImport.importedAt).toLocaleString()}):{" "}
+                      {lastGoogleImport.subscriptionsImported} subs ·{" "}
+                      {lastGoogleImport.historyImported} history ·{" "}
+                      {lastGoogleImport.likedImported} liked ·{" "}
+                      {lastGoogleImport.watchLaterImported} Watch Later ·{" "}
+                      {lastGoogleImport.playlistsImported} playlists
+                    </Typography>
+                  )}
+                </Box>
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="primary"
+                  startIcon={<CloudDownloadOutlinedIcon fontSize="small" />}
+                  onClick={onOpenGoogleImport}
+                  sx={{ flexShrink: 0 }}
+                >
+                  Connect &amp; Import
+                </Button>
+              </Stack>
+            </Box>
+          )}
+
           <Box sx={{ py: 1.5, display: "flex", flexDirection: "column", gap: 1.25 }}>
             <Box>
               <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
@@ -1060,7 +1168,8 @@ export function SettingsView({
               </Stack>
               <Typography variant="caption" color="text.secondary">
                 Export a full <code>yt-rust</code> backup (<code>.json</code>) or portable{" "}
-                <code>subscriptions.csv</code>. Import accepts a backup or Google Takeout.
+                <code>subscriptions.csv</code>. Import accepts a backup or Google Takeout{" "}
+                <code>.zip</code> / <code>.csv</code> / <code>.json</code>.
               </Typography>
             </Box>
 
@@ -1103,7 +1212,7 @@ export function SettingsView({
               <input
                 ref={importInputRef}
                 type="file"
-                accept=".json,.csv,application/json,text/csv"
+                accept=".zip,.json,.csv,application/zip,application/json,text/csv"
                 style={{ display: "none" }}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -1118,7 +1227,7 @@ export function SettingsView({
                 startIcon={<UploadOutlinedIcon fontSize="small" />}
                 onClick={() => importInputRef.current?.click()}
               >
-                {transferBusy ? "Processing…" : "Import File (.json / .csv)"}
+                {transferBusy ? "Processing…" : "Import File (.zip / .json / .csv)"}
               </Button>
             </Stack>
 

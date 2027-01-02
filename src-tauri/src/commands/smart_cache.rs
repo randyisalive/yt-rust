@@ -35,10 +35,9 @@ pub async fn run_smart_download(
     state: State<'_, AppState>,
     language: Option<String>,
 ) -> Result<SmartDownloadRunResult, String> {
-    let session = state.session_store.load().ok().flatten();
     state
         .smart_cache
-        .run_smart_download(session, language.as_deref())
+        .run_smart_download(None, language.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -48,10 +47,9 @@ pub async fn cache_video_now(
     state: State<'_, AppState>,
     video: VideoSummary,
 ) -> Result<CachedVideoEntry, String> {
-    let session = state.session_store.load().ok().flatten();
     state
         .smart_cache
-        .queue_download(video, session, false, None)
+        .queue_download(video, None, false, None)
         .map_err(|e| e.to_string())
 }
 

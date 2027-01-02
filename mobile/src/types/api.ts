@@ -52,7 +52,78 @@ export interface VideoSummary {
   aiScore?: number;
   aiReasons?: string | null;
   userAiReport?: number;
+  recommendationReason?: string | null;
+  topicCluster?: string | null;
   updatedAt: number;
+}
+
+export interface TopicChip {
+  id: string;
+  label: string;
+  count: number;
+}
+
+export interface LocalPlaylist {
+  id: string;
+  title: string;
+  description: string | null;
+  thumbnailUrl: string | null;
+  isSystem: boolean;
+  videoCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BlockedChannel {
+  channelId: string;
+  title: string;
+  createdAt: number;
+}
+
+export interface GoogleImportOptions {
+  importProfile: boolean;
+  importSubscriptions: boolean;
+  importHistory: boolean;
+  historyLimit: number;
+  importLiked: boolean;
+  importWatchLater: boolean;
+  importPlaylists: boolean;
+  mode: "merge" | "replace";
+}
+
+export interface GoogleImportSummary {
+  accountId: string;
+  importedAt: string;
+  mode: string;
+  profileUpdated: boolean;
+  subscriptionsImported: number;
+  historyImported: number;
+  likedImported: number;
+  watchLaterImported: number;
+  playlistsImported: number;
+  playlistItemsImported: number;
+  cancelled: boolean;
+  message: string;
+}
+
+export interface GoogleImportProgress {
+  stage: string;
+  message: string;
+  percent: number;
+  running: boolean;
+  subscriptionsImported: number;
+  historyImported: number;
+  likedImported: number;
+  watchLaterImported: number;
+  playlistsImported: number;
+  playlistItemsImported: number;
+  summary: GoogleImportSummary | null;
+  error: string | null;
+}
+
+export interface GoogleImportStatus {
+  active: GoogleImportProgress | null;
+  lastImport: GoogleImportSummary | null;
 }
 
 export interface PlaylistSummary {
@@ -95,6 +166,7 @@ export type FeedSource = "memory" | "sqlite" | "network" | "empty";
 export interface FeedResponse {
   videos: VideoSummary[];
   continuation: string | null;
+  topicChips?: TopicChip[];
   source: FeedSource;
   isStale: boolean;
   fetchedAt: number | null;

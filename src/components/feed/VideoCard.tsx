@@ -7,12 +7,15 @@ import CheckIcon from "@mui/icons-material/Check";
 import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
 import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
+import PersonOffOutlinedIcon from "@mui/icons-material/PersonOffOutlined";
 import ReportProblemOutlinedIcon from "@mui/icons-material/ReportProblemOutlined";
 import SensorsIcon from "@mui/icons-material/Sensors";
 import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
+import ThumbDownOffAltOutlinedIcon from "@mui/icons-material/ThumbDownOffAltOutlined";
 import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
 import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
+import WatchLaterOutlinedIcon from "@mui/icons-material/WatchLaterOutlined";
 import Avatar from "@mui/material/Avatar";
 import Box from "@mui/material/Box";
 import Card from "@mui/material/Card";
@@ -40,6 +43,10 @@ interface VideoCardProps {
   onToggleWatched?: (video: VideoSummary, watched: boolean) => void;
   onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
   onMuteTopic?: (video: VideoSummary) => void;
+  onNotInterested?: (video: VideoSummary) => void;
+  onBlockChannel?: (channelId: string, channelTitle: string) => void;
+  onAddWatchLater?: (video: VideoSummary) => void;
+  showRecommendationReason?: boolean;
   isWantToWatch?: boolean;
   onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
   isCached?: boolean;
@@ -58,6 +65,10 @@ export const VideoCard = memo(function VideoCard({
   onToggleWatched,
   onReportAi,
   onMuteTopic,
+  onNotInterested,
+  onBlockChannel,
+  onAddWatchLater,
+  showRecommendationReason = false,
   isWantToWatch = false,
   onToggleWantToWatch,
   isCached = false,
@@ -80,8 +91,11 @@ export const VideoCard = memo(function VideoCard({
   const isWatched = video.percentWatched >= 85;
   const hasActions = Boolean(
     onToggleWantToWatch ||
+      onAddWatchLater ||
       onCacheVideo ||
       onDeleteCachedVideo ||
+      onNotInterested ||
+      onBlockChannel ||
       onMuteTopic ||
       onToggleWatched ||
       onReportAi ||
@@ -504,6 +518,18 @@ export const VideoCard = memo(function VideoCard({
               )}
             </Stack>
           )}
+
+          {showRecommendationReason && video.recommendationReason && (
+            <Typography
+              variant="caption"
+              color="info.main"
+              title={video.topicCluster ? `${video.recommendationReason} (${video.topicCluster})` : video.recommendationReason}
+              noWrap
+              sx={{ display: "block", fontSize: 10.5, mt: 0.25 }}
+            >
+              {video.recommendationReason}
+            </Typography>
+          )}
         </Box>
 
         {hasActions && (
@@ -546,6 +572,20 @@ export const VideoCard = memo(function VideoCard({
                   <ListItemText>
                     {isWantToWatch ? "Remove from Want to Watch" : "Save to Want to Watch"}
                   </ListItemText>
+                </MenuItem>
+              )}
+
+              {onAddWatchLater && (
+                <MenuItem
+                  onClick={() => {
+                    setMenuAnchorEl(null);
+                    onAddWatchLater(video);
+                  }}
+                >
+                  <ListItemIcon>
+                    <WatchLaterOutlinedIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Save to Watch Later</ListItemText>
                 </MenuItem>
               )}
 
@@ -597,6 +637,37 @@ export const VideoCard = memo(function VideoCard({
                     )}
                   </ListItemIcon>
                   <ListItemText>{isWatched ? "Mark as unwatched" : "Mark as watched"}</ListItemText>
+                </MenuItem>
+              )}
+
+              {onNotInterested && (
+                <MenuItem
+                  onClick={() => {
+                    setMenuAnchorEl(null);
+                    onNotInterested(video);
+                  }}
+                >
+                  <ListItemIcon>
+                    <ThumbDownOffAltOutlinedIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Not interested</ListItemText>
+                </MenuItem>
+              )}
+
+              {onBlockChannel && video.channelId && (
+                <MenuItem
+                  onClick={() => {
+                    setMenuAnchorEl(null);
+                    onBlockChannel(
+                      video.channelId!,
+                      video.channelTitle ?? video.channelId!,
+                    );
+                  }}
+                >
+                  <ListItemIcon>
+                    <PersonOffOutlinedIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Don&apos;t recommend channel</ListItemText>
                 </MenuItem>
               )}
 

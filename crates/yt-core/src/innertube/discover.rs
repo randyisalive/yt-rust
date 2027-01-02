@@ -102,6 +102,7 @@ impl InnerTubeClient {
         Ok(FeedPage {
             videos,
             continuation: next_cont,
+            topic_chips: Vec::new(),
             fetched_at: chrono::Utc::now().timestamp(),
         })
     }
@@ -150,18 +151,52 @@ impl InnerTubeClient {
         session: Option<&GoogleSession>,
         playlist_id: &str,
     ) -> Result<FeedPage> {
+        self.fetch_playlist_page(session, playlist_id, None).await
+    }
+
+    /// Fetches a single page of a YouTube playlist with optional continuation token.
+    pub async fn fetch_playlist_page(
+        &self,
+        session: Option<&GoogleSession>,
+        playlist_id: &str,
+        continuation: Option<&str>,
+    ) -> Result<FeedPage> {
         let browse_id = if playlist_id.starts_with("VL") {
             playlist_id.to_string()
         } else {
             format!("VL{playlist_id}")
         };
-        let payload = self.browse(session, &browse_id, None).await?;
-        let (videos, continuation) = parse_browse_feed(&payload);
+        let payload = self.browse(session, &browse_id, continuation).await?;
+        let (videos, next_cont) = parse_browse_feed(&payload);
         Ok(FeedPage {
             videos,
-            continuation,
+            continuation: next_cont,
+            topic_chips: Vec::new(),
             fetched_at: chrono::Utc::now().timestamp(),
         })
+    }
+
+    /// Fetches user-created and saved playlists from `FEplaylist_aggregation` (with `FElibrary` fallback).
+    pub async fn fetch_user_playlists(
+        &self,
+        session: &GoogleSession,
+    ) -> Result<Vec<crate::models::PlaylistSummary>> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for browse_id in ["FEplaylist_aggregation", "FElibrary"] {
+            if let Ok(payload) = self.browse(Some(session), browse_id, None).await {
+                let (playlists, _) = crate::innertube::parser::parse_browse_playlists(&payload);
+                for pl in playlists {
+                    if !pl.id.is_empty() && seen.insert(pl.id.clone()) {
+                        out.push(pl);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Sends Like / Dislike / Remove rating mutation to the logged-in Google account.
@@ -325,6 +360,7 @@ impl InnerTubeClient {
         Ok(FeedPage {
             videos,
             continuation: next_continuation,
+            topic_chips: Vec::new(),
             fetched_at: chrono::Utc::now().timestamp(),
         })
     }

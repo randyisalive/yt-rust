@@ -16,7 +16,7 @@ pub struct AppInfo {
     pub schema_version: u32,
 }
 
-/// Logged-in Google / YouTube account identity and Premium entitlement.
+/// Local-first user profile identity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -69,6 +69,10 @@ pub struct VideoSummary {
     pub ai_reasons: Option<String>,
     #[serde(default)]
     pub user_ai_report: i8, // 0 = none, 1 = reported AI, -1 = marked Not AI
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_cluster: Option<String>,
     pub updated_at: i64,
 }
 
@@ -127,6 +131,45 @@ pub struct PlaylistSummary {
     pub channel_id: Option<String>,
     pub channel_title: Option<String>,
     pub updated_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalPlaylist {
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub is_system: bool,
+    pub video_count: usize,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedChannel {
+    pub channel_id: String,
+    pub title: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicChip {
+    pub id: String,
+    pub label: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterestCluster {
+    pub id: String,
+    pub label: String,
+    pub keywords: Vec<String>,
+    pub channel_ids: Vec<String>,
+    pub weight: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

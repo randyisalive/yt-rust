@@ -8,6 +8,7 @@ import type {
   AppInfo,
   AuthState,
   BandwidthStats,
+  BlockedChannel,
   CacheStats,
   CachedVideoEntry,
   Channel,
@@ -19,7 +20,11 @@ import type {
   DbHealth,
   FeedResponse,
   FlaggedAiChannel,
+  GoogleImportOptions,
+  GoogleImportProgress,
+  GoogleImportStatus,
   HistoryGroup,
+  LocalPlaylist,
   MutedTopic,
   PipClosedPayload,
   PipPayload,
@@ -327,22 +332,10 @@ export async function onPipClosed(
   return listen<PipClosedPayload>("pip:closed", (event) => handler(event.payload));
 }
 
-// Auth & Multi-Account
+// Local Accounts & Ephemeral Google Data Import
 export async function getAuthState(): Promise<AuthState> {
   if (isTauriRuntime()) return invoke<AuthState>("get_auth_state");
   return apiGet<AuthState>("/api/auth").catch(() => PREVIEW_AUTH_STATE);
-}
-export async function startGoogleSignIn(): Promise<void> {
-  if (!isTauriRuntime()) {
-    throw new Error("COOKIE_IMPORT_REQUIRED");
-  }
-  return invoke<void>("start_google_sign_in");
-}
-export async function addGoogleAccount(): Promise<void> {
-  if (!isTauriRuntime()) {
-    throw new Error("COOKIE_IMPORT_REQUIRED");
-  }
-  return invoke<void>("add_google_account");
 }
 export async function createLocalAccount(params: {
   displayName: string;
@@ -358,9 +351,19 @@ export async function createLocalAccount(params: {
   }
   return apiPost<AuthState>("/api/auth/local", params);
 }
-export async function importCookieSession(cookieHeader: string): Promise<AuthState> {
-  if (isTauriRuntime()) return invoke<AuthState>("import_cookie_session", { cookieHeader });
-  return apiPost<AuthState>("/api/auth/import_cookies", { cookieHeader });
+export async function updateLocalAccount(params: {
+  displayName: string;
+  handle?: string | null;
+  avatarUrl?: string | null;
+}): Promise<AuthState> {
+  if (isTauriRuntime()) {
+    return invoke<AuthState>("update_local_account", {
+      displayName: params.displayName,
+      handle: params.handle ?? null,
+      avatarUrl: params.avatarUrl ?? null,
+    });
+  }
+  return apiPost<AuthState>("/api/auth/profile", params);
 }
 export async function switchAccount(accountId: string): Promise<AuthState> {
   if (isTauriRuntime()) return invoke<AuthState>("switch_account", { accountId });
@@ -370,13 +373,47 @@ export async function removeAccount(accountId: string): Promise<AuthState> {
   if (isTauriRuntime()) return invoke<AuthState>("remove_account", { accountId });
   return apiPost<AuthState>("/api/auth/remove", { accountId });
 }
-export async function refreshAccount(): Promise<AuthState> {
-  if (isTauriRuntime()) return invoke<AuthState>("refresh_account");
-  return apiPost<AuthState>("/api/auth/refresh");
-}
 export async function signOut(): Promise<AuthState> {
   if (isTauriRuntime()) return invoke<AuthState>("sign_out");
   return apiPost<AuthState>("/api/auth/sign_out");
+}
+export async function startGoogleImportAuth(options?: GoogleImportOptions): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("COOKIE_IMPORT_REQUIRED");
+  }
+  return invoke<void>("start_google_import_auth", { options: options ?? null });
+}
+export async function startGoogleImportWithCookies(
+  cookieHeader: string,
+  options?: GoogleImportOptions,
+): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>("start_google_import_with_cookies", {
+      cookieHeader,
+      options: options ?? null,
+    });
+  }
+  await apiPost<GoogleImportStatus>("/api/google_import/start", { cookieHeader, options });
+}
+export async function getGoogleImportStatus(): Promise<GoogleImportStatus> {
+  if (isTauriRuntime()) return invoke<GoogleImportStatus>("get_google_import_status");
+  return apiGet<GoogleImportStatus>("/api/google_import/status").catch(() => ({
+    active: null,
+    lastImport: null,
+  }));
+}
+export async function cancelGoogleImport(): Promise<boolean> {
+  if (isTauriRuntime()) return invoke<boolean>("cancel_google_import");
+  const res = await apiPost<{ cancelled: boolean }>("/api/google_import/cancel").catch(() => ({
+    cancelled: false,
+  }));
+  return res.cancelled;
+}
+export async function onGoogleImportProgress(
+  handler: (progress: GoogleImportProgress) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<GoogleImportProgress>("import:progress", (event) => handler(event.payload));
 }
 export async function onAuthStateChanged(
   handler: (state: AuthState) => void,
@@ -385,7 +422,7 @@ export async function onAuthStateChanged(
   return listen<AuthState>("auth:state-changed", (event) => handler(event.payload));
 }
 
-// Home Feed
+// Home Feed & Recommendation Feedback
 export async function getHomeFeed(forceRefresh = false): Promise<FeedResponse> {
   if (isTauriRuntime()) return invoke<FeedResponse>("get_home_feed", { forceRefresh });
   return apiGet<FeedResponse>(`/api/feed/home?forceRefresh=${forceRefresh}`).catch(
@@ -395,6 +432,88 @@ export async function getHomeFeed(forceRefresh = false): Promise<FeedResponse> {
 export async function loadMoreHomeFeed(continuation: string): Promise<FeedResponse> {
   if (isTauriRuntime()) return invoke<FeedResponse>("load_more_home_feed", { continuation });
   return apiPost<FeedResponse>("/api/feed/home/more", { continuation });
+}
+export async function markNotInterested(
+  videoId: string,
+  channelId: string | null,
+  reason?: string | null,
+): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("mark_not_interested", {
+      videoId,
+      channelId,
+      reason: reason ?? null,
+    });
+    return;
+  }
+  await apiPost("/api/feed/not_interested", { videoId, channelId, reason: reason ?? null });
+}
+export async function setBlockedChannel(
+  channelId: string,
+  title: string,
+  blocked: boolean,
+): Promise<BlockedChannel[]> {
+  if (isTauriRuntime()) {
+    return invoke<BlockedChannel[]>("set_blocked_channel", { channelId, title, blocked });
+  }
+  return apiPost<BlockedChannel[]>("/api/feed/block_channel", { channelId, title, blocked });
+}
+export async function listBlockedChannels(): Promise<BlockedChannel[]> {
+  if (isTauriRuntime()) return invoke<BlockedChannel[]>("list_blocked_channels").catch(() => []);
+  return apiGet<BlockedChannel[]>("/api/feed/blocked_channels").catch(() => []);
+}
+export async function recordFeedClick(videoId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("record_feed_click", { videoId }).catch(() => {});
+    return;
+  }
+  await apiPost("/api/feed/click", { videoId }).catch(() => {});
+}
+export async function listLocalPlaylists(): Promise<LocalPlaylist[]> {
+  if (isTauriRuntime()) return invoke<LocalPlaylist[]>("list_local_playlists").catch(() => []);
+  return apiGet<LocalPlaylist[]>("/api/playlists").catch(() => []);
+}
+export async function getLocalPlaylist(playlistId: string): Promise<VideoSummary[]> {
+  if (isTauriRuntime()) return invoke<VideoSummary[]>("get_local_playlist", { playlistId });
+  return apiGet<VideoSummary[]>(`/api/playlists/${encodeURIComponent(playlistId)}`);
+}
+export async function createLocalPlaylist(
+  title: string,
+  description?: string | null,
+): Promise<LocalPlaylist[]> {
+  if (isTauriRuntime()) {
+    return invoke<LocalPlaylist[]>("create_local_playlist", {
+      title,
+      description: description ?? null,
+    });
+  }
+  return apiPost<LocalPlaylist[]>("/api/playlists", { title, description: description ?? null });
+}
+export async function addToLocalPlaylist(
+  playlistId: string,
+  video: VideoSummary,
+): Promise<LocalPlaylist[]> {
+  if (isTauriRuntime()) {
+    return invoke<LocalPlaylist[]>("add_to_local_playlist", { playlistId, video });
+  }
+  return apiPost<LocalPlaylist[]>(`/api/playlists/${encodeURIComponent(playlistId)}/items`, {
+    video,
+  });
+}
+export async function removeFromLocalPlaylist(
+  playlistId: string,
+  videoId: string,
+): Promise<VideoSummary[]> {
+  if (isTauriRuntime()) {
+    return invoke<VideoSummary[]>("remove_from_local_playlist", { playlistId, videoId });
+  }
+  return apiDelete<VideoSummary[]>(
+    `/api/playlists/${encodeURIComponent(playlistId)}/items/${encodeURIComponent(videoId)}`,
+  );
+}
+export async function deleteLocalPlaylist(playlistId: string): Promise<LocalPlaylist[]> {
+  if (isTauriRuntime()) return invoke<LocalPlaylist[]>("delete_local_playlist", { playlistId });
+  return apiDelete<LocalPlaylist[]>(`/api/playlists/${encodeURIComponent(playlistId)}`);
 }
 export async function onHomeFeedUpdated(
   handler: (feed: FeedResponse) => void,

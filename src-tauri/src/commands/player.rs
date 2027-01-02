@@ -116,10 +116,9 @@ pub async fn get_preview_stream_url(
 }
 
 async fn resolve_and_cache(state: &AppState, video_id: &str) -> Result<PlaybackStreamSet, String> {
-    let session = state.session_store.load().ok().flatten();
     let stream_set = state
         .player_resolver
-        .resolve(session.as_ref(), video_id)
+        .resolve(None, video_id)
         .await
         .map_err(|e| e.to_string())?;
 

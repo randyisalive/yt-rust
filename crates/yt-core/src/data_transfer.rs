@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::cache::{Database, FlaggedAiChannel, MutedTopic};
 use crate::error::{CoreError, Result};
-use crate::models::{Channel, VideoSummary, WatchProgress};
+use crate::models::{BlockedChannel, Channel, LocalPlaylist, VideoSummary, WatchProgress};
 
 pub const EXPORT_FORMAT_VERSION: u32 = 1;
 
@@ -30,6 +30,22 @@ pub struct ExportedAiOverride {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExportedLocalPlaylist {
+    pub playlist: LocalPlaylist,
+    pub video_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedNotInterested {
+    pub video_id: String,
+    pub channel_id: Option<String>,
+    pub reason: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct YoutubeDataExport {
     pub app: String,
     pub format_version: u32,
@@ -43,6 +59,12 @@ pub struct YoutubeDataExport {
     pub muted_topics: Vec<MutedTopic>,
     pub flagged_ai_channels: Vec<FlaggedAiChannel>,
     pub ai_overrides: Vec<ExportedAiOverride>,
+    #[serde(default)]
+    pub local_playlists: Vec<ExportedLocalPlaylist>,
+    #[serde(default)]
+    pub blocked_channels: Vec<BlockedChannel>,
+    #[serde(default)]
+    pub not_interested: Vec<ExportedNotInterested>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferences: Option<Value>,
 }
@@ -146,6 +168,36 @@ pub fn export_youtube_data(db: &Database, preferences: Option<Value>) -> Result<
     for v in &want_to_watch {
         referenced_ids.insert(v.id.clone());
     }
+
+    let playlists = db.list_local_playlists(&account_id).unwrap_or_default();
+    let mut local_playlists = Vec::with_capacity(playlists.len());
+    for pl in playlists {
+        let items = db
+            .get_local_playlist_videos(&account_id, &pl.id, 5000)
+            .unwrap_or_default();
+        let video_ids: Vec<String> = items.into_iter().map(|v| {
+            referenced_ids.insert(v.id.clone());
+            v.id
+        }).collect();
+        local_playlists.push(ExportedLocalPlaylist {
+            playlist: pl,
+            video_ids,
+        });
+    }
+
+    let blocked_channels = db.list_blocked_channels(&account_id).unwrap_or_default();
+    let not_interested: Vec<ExportedNotInterested> = db
+        .list_not_interested_video_ids(&account_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(video_id, channel_id, reason, created_at)| ExportedNotInterested {
+            video_id,
+            channel_id,
+            reason,
+            created_at,
+        })
+        .collect();
+
     let id_vec: Vec<String> = referenced_ids.into_iter().collect();
     let videos = db.list_videos_by_ids(&id_vec)?;
 
@@ -180,6 +232,9 @@ pub fn export_youtube_data(db: &Database, preferences: Option<Value>) -> Result<
         muted_topics,
         flagged_ai_channels,
         ai_overrides,
+        local_playlists,
+        blocked_channels,
+        not_interested,
         preferences,
     })
 }
@@ -319,6 +374,38 @@ fn import_ytrust_backup(
             ov.user_ai_report,
         )?;
         ai_ov_count += 1;
+    }
+
+    let video_map: std::collections::HashMap<String, VideoSummary> = backup
+        .videos
+        .into_iter()
+        .map(|v| (v.id.clone(), v))
+        .collect();
+    for exp_pl in backup.local_playlists {
+        db.upsert_local_playlist(
+            &account_id,
+            &exp_pl.playlist.id,
+            &exp_pl.playlist.title,
+            exp_pl.playlist.description.as_deref(),
+            exp_pl.playlist.thumbnail_url.as_deref(),
+            exp_pl.playlist.is_system,
+        )?;
+        for vid in exp_pl.video_ids {
+            if let Some(v) = video_map.get(&vid) {
+                let _ = db.add_video_to_local_playlist(&account_id, &exp_pl.playlist.id, v);
+            }
+        }
+    }
+    for b in backup.blocked_channels {
+        let _ = db.set_blocked_channel(&account_id, &b.channel_id, &b.title, true);
+    }
+    for ni in backup.not_interested {
+        let _ = db.mark_not_interested(
+            &account_id,
+            &ni.video_id,
+            ni.channel_id.as_deref(),
+            ni.reason.as_deref(),
+        );
     }
 
     let message = format!(
@@ -483,6 +570,8 @@ fn import_takeout_watch_history(
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: last_watched_at,
         };
         let _ = db.upsert_video_metadata(&video);
@@ -636,6 +725,8 @@ mod tests {
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: -1,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: 100,
         };
         src.upsert_video_metadata(&video).unwrap();
@@ -736,6 +827,8 @@ mod tests {
             ai_score: 90,
             ai_reasons: Some("user report".into()),
             user_ai_report: 1,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: 100,
         };
 

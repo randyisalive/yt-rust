@@ -11,17 +11,19 @@ use crate::auth::signer::{build_auth_headers, YOUTUBE_ORIGIN, YOUTUBE_WEB_CLIENT
 use crate::bandwidth::BandwidthTracker;
 use crate::error::{CoreError, Result};
 use crate::innertube::local_rank::{
-    filter_and_rank_continuation, rank_local_candidates, select_subscription_sample,
-    CandidateSource, LocalFeedSignals,
+    filter_and_rank_continuation, rank_local_candidates_full, select_subscription_sample,
+    CandidateSource, LocalFeedSignals, RankedFeedPool,
 };
 use crate::innertube::parser::parse_browse_feed;
-use crate::models::{Channel, VideoSummary};
+use crate::models::{Channel, TopicChip, VideoSummary};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedPage {
     pub videos: Vec<VideoSummary>,
     pub continuation: Option<String>,
+    #[serde(default)]
+    pub topic_chips: Vec<TopicChip>,
     pub fetched_at: i64,
 }
 
@@ -80,8 +82,8 @@ impl InnerTubeClient {
         }
     }
 
-    /// Fetches personalized Home feed (`FEwhat_to_watch`) or next continuation page.
-    /// Accepts `None` for unauthenticated / Local Account browsing.
+    /// Fetches Home feed (`FEwhat_to_watch`) or next continuation page.
+    /// Runtime always passes `None` (no Google cookies).
     pub async fn fetch_home(
         &self,
         session: Option<&GoogleSession>,
@@ -108,12 +110,12 @@ impl InnerTubeClient {
         Ok(FeedPage {
             videos,
             continuation: next_continuation,
+            topic_chips: Vec::new(),
             fetched_at,
         })
     }
 
     /// Builds a personalized Home ("For You") feed for a Local Account without Google cookies.
-    /// Delegates to `fetch_local_home_feed_ranked` using the provided seed video IDs.
     pub async fn fetch_local_home_feed(
         &self,
         subscribed_channels: &[Channel],
@@ -122,6 +124,7 @@ impl InnerTubeClient {
     ) -> Result<FeedPage> {
         let mut signals = LocalFeedSignals::default();
         signals.seed_video_ids = seed_video_ids.iter().take(4).cloned().collect();
+        signals.session_seed_ids = signals.seed_video_ids.clone();
         for ch in subscribed_channels {
             signals.subscribed_channel_ids.insert(ch.id.clone());
             signals.channel_affinity.entry(ch.id.clone()).or_insert(1.0);
@@ -130,13 +133,7 @@ impl InnerTubeClient {
             .await
     }
 
-    /// Builds a scored, diversified, and personalized Home ("For You") feed for a Local Account:
-    /// - Samples up to 6 subscribed channels (live/new-content + affinity + 2 hourly rotating exploration slots)
-    /// - Fetches related videos from all up to 4 clean watch/like/save seed videos
-    /// - Pulls public discovery backfill (`FEwhat_to_watch` -> `FEtrending` -> search) for infinite scroll
-    /// - Suppresses disliked, muted-topic, and AI-flagged items before ranking
-    /// - Scores candidates by source prior, multi-source consensus, channel affinity, keyword match,
-    ///   recency decay, watch state, and format, then runs a greedy channel-diversity re-ranking pass.
+    /// Convenience wrapper over `fetch_local_home_pool` returning a single `FeedPage`.
     pub async fn fetch_local_home_feed_ranked(
         &self,
         subscribed_channels: &[Channel],
@@ -155,6 +152,7 @@ impl InnerTubeClient {
                 FeedPage {
                     videos,
                     continuation: next_cont.map(|c| format!("local:browse:{c}")),
+                    topic_chips: Vec::new(),
                     fetched_at: Utc::now().timestamp(),
                 }
             };
@@ -162,12 +160,83 @@ impl InnerTubeClient {
             return Ok(page);
         }
 
-        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
-        let now_secs = Utc::now().timestamp().max(0) as u64;
-        let rotation_bucket = now_secs / 3600;
+        let now_secs = Utc::now().timestamp();
+        let pool = self
+            .fetch_local_home_pool(subscribed_channels, &[], signals, (now_secs.max(0) as u64) / 3600)
+            .await?;
 
-        // 1. Sample up to 6 subscribed channels (avoiding alphabetical bias) and fetch latest uploads.
-        let sampled_subs = select_subscription_sample(subscribed_channels, signals, 6, rotation_bucket);
+        Ok(FeedPage {
+            videos: pool.videos,
+            continuation: None,
+            topic_chips: pool.topic_chips,
+            fetched_at: now_secs,
+        })
+    }
+
+    /// Stage 1 + 2 + 3 YouTube.com-style local "For You" candidate retrieval & ranking engine:
+    /// 1) Stratified co-visitation graph walk (`/youtubei/v1/next` across up to 8 session + cluster seeds)
+    /// 2) Indexed subscription upload pool (up to 8 sampled live/affinity/rotating subs + cached uploads)
+    /// 3) Synthesized topic-cluster search discovery (up to 3 targeted queries for "New to you")
+    /// 4) Continue Watching & saved intent recall (`want_to_watch` / `WL` / unfinished watches)
+    /// 5) Controlled serendipity discovery (`FEwhat_to_watch` -> `FEtrending` fallback)
+    pub async fn fetch_local_home_pool(
+        &self,
+        subscribed_channels: &[Channel],
+        cached_sub_uploads: &[VideoSummary],
+        signals: &LocalFeedSignals,
+        refresh_nonce: u64,
+    ) -> Result<RankedFeedPool> {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+        let now_secs = Utc::now().timestamp();
+        let rotation_bucket = ((now_secs.max(0) as u64) / 3600).wrapping_add(refresh_nonce);
+
+        // Source 1: Stratified `/next` seeds (up to 3 session + up to 5 cluster-diverse = 8 max).
+        let mut seed_specs: Vec<(String, CandidateSource)> = Vec::new();
+        let mut seen_seeds = std::collections::HashSet::new();
+        for (idx, vid) in signals.session_seed_ids.iter().take(3).enumerate() {
+            if seen_seeds.insert(vid.clone()) {
+                seed_specs.push((vid.clone(), CandidateSource::SessionSeed(idx)));
+            }
+        }
+        for (idx, (vid, cluster_label)) in signals.cluster_seed_ids.iter().take(5).enumerate() {
+            if seed_specs.len() >= 8 {
+                break;
+            }
+            if seen_seeds.insert(vid.clone()) {
+                seed_specs.push((
+                    vid.clone(),
+                    CandidateSource::ClusterSeed(idx, cluster_label.clone()),
+                ));
+            }
+        }
+        if seed_specs.is_empty() {
+            for (idx, vid) in signals.seed_video_ids.iter().take(4).enumerate() {
+                if seen_seeds.insert(vid.clone()) {
+                    seed_specs.push((vid.clone(), CandidateSource::ClusterSeed(idx, String::new())));
+                }
+            }
+        }
+
+        let mut rec_handles = Vec::new();
+        for (seed, source) in seed_specs {
+            let client = self.clone();
+            let permit_sem = sem.clone();
+            rec_handles.push(tokio::spawn(async move {
+                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                    return (source, Vec::new());
+                };
+                let vids = client
+                    .fetch_recommendations(None, &seed, None)
+                    .await
+                    .map(|p| p.videos)
+                    .unwrap_or_default();
+                (source, vids)
+            }));
+        }
+
+        // Source 2: Expanded subscription sample (up to 8 channels, 8 videos each).
+        let sampled_subs =
+            select_subscription_sample(subscribed_channels, signals, 8, rotation_bucket);
         let mut sub_handles = Vec::new();
         for ch in sampled_subs {
             let client = self.clone();
@@ -195,25 +264,67 @@ impl InnerTubeClient {
             }));
         }
 
-        // 2. Fetch recommendations from all up to 4 recent local watch/like/save seed videos.
-        let mut rec_handles = Vec::new();
-        for (seed_idx, seed) in signals.seed_video_ids.iter().take(4).cloned().enumerate() {
+        // Source 3: Synthesized topic-cluster search discovery (up to 3 targeted queries).
+        let discovery_queries = signals.discovery_queries(3, rotation_bucket);
+        let mut search_handles = Vec::new();
+        for (label, query) in discovery_queries {
             let client = self.clone();
             let permit_sem = sem.clone();
-            rec_handles.push(tokio::spawn(async move {
+            search_handles.push(tokio::spawn(async move {
                 let Ok(_permit) = permit_sem.acquire_owned().await else {
-                    return (seed_idx, Vec::new());
+                    return (label, Vec::new());
                 };
                 let vids = client
-                    .fetch_recommendations(None, &seed, None)
+                    .search(None, &query, None, None)
                     .await
-                    .map(|p| p.videos)
+                    .map(|p| p.videos.into_iter().take(18).collect())
                     .unwrap_or_default();
-                (seed_idx, vids)
+                (label, vids)
             }));
         }
 
-        let mut candidates: Vec<(VideoSummary, CandidateSource)> = Vec::new();
+        // Source 5: Serendipity discovery (`FEwhat_to_watch` -> `FEtrending` -> fallback search).
+        let serendipity_client = self.clone();
+        let serendipity_sem = sem.clone();
+        let serendipity_handle = tokio::spawn(async move {
+            let Ok(_permit) = serendipity_sem.acquire_owned().await else {
+                return Vec::new();
+            };
+            if let Ok(home_page) = serendipity_client.fetch_home(None, None).await {
+                if !home_page.videos.is_empty() {
+                    return home_page.videos;
+                }
+            }
+            if let Ok(payload) = serendipity_client.browse(None, "FEtrending", None).await {
+                let (vids, _) = parse_browse_feed(&payload);
+                if !vids.is_empty() {
+                    return vids;
+                }
+            }
+            serendipity_client
+                .search(None, "popular videos", None, None)
+                .await
+                .map(|p| p.videos)
+                .unwrap_or_default()
+        });
+
+        let mut candidates: Vec<(VideoSummary, CandidateSource)> = Vec::with_capacity(320);
+
+        // Source 4: Continue Watching & saved intent recall.
+        for v in &signals.saved_intent_videos {
+            candidates.push((v.clone(), CandidateSource::ContinueOrSaved));
+        }
+        for v in cached_sub_uploads {
+            candidates.push((v.clone(), CandidateSource::Subscription));
+        }
+
+        for h in rec_handles {
+            if let Ok((source, list)) = h.await {
+                for v in list {
+                    candidates.push((v, source.clone()));
+                }
+            }
+        }
         for h in sub_handles {
             if let Ok(list) = h.await {
                 for v in list {
@@ -221,64 +332,74 @@ impl InnerTubeClient {
                 }
             }
         }
-        for h in rec_handles {
-            if let Ok((seed_idx, list)) = h.await {
+        for h in search_handles {
+            if let Ok((label, list)) = h.await {
+                let src = CandidateSource::TopicDiscovery(label);
                 for v in list {
-                    candidates.push((v, CandidateSource::SeedRelated(seed_idx)));
+                    candidates.push((v, src.clone()));
                 }
             }
         }
-
-        // 3. Always fetch a discovery page to blend fresh broader topics & supply infinite-scroll continuation.
-        let mut next_continuation: Option<String> = None;
-        let mut disc_videos = Vec::new();
-        if let Ok(home_page) = self.fetch_home(None, None).await {
-            if !home_page.videos.is_empty() {
-                disc_videos = home_page.videos;
-                next_continuation = home_page
-                    .continuation
-                    .map(|c| format!("local:browse:{c}"));
+        if let Ok(serendipity) = serendipity_handle.await {
+            for v in serendipity {
+                candidates.push((v, CandidateSource::Serendipity));
             }
-        }
-        if disc_videos.is_empty() {
-            if let Ok(payload) = self.browse(None, "FEtrending", None).await {
-                let (vids, cont) = parse_browse_feed(&payload);
-                if !vids.is_empty() {
-                    disc_videos = vids;
-                    next_continuation = cont.map(|c| format!("local:browse:{c}"));
-                }
-            }
-        }
-        if disc_videos.is_empty() {
-            if let Ok(search_page) = self.search(None, "popular videos", None, None).await {
-                disc_videos = search_page.videos;
-                next_continuation = search_page
-                    .continuation
-                    .map(|c| format!("local:search:{c}"));
-            }
-        }
-        for v in disc_videos {
-            candidates.push((v, CandidateSource::Discovery));
         }
 
-        let ranked = rank_local_candidates(candidates, signals);
+        let raw_count = candidates.len();
+        let pool = rank_local_candidates_full(candidates, signals, now_secs);
 
         info!(
-            count = ranked.len(),
+            raw_candidates = raw_count,
+            ranked_count = pool.videos.len(),
+            topic_chips = pool.topic_chips.len(),
             subs = subscribed_channels.len(),
-            seeds = signals.seed_video_ids.len(),
-            affinity_channels = signals.channel_affinity.len(),
-            keywords = signals.keyword_weights.len(),
+            session_seeds = signals.session_seed_ids.len(),
+            cluster_seeds = signals.cluster_seed_ids.len(),
+            clusters = signals.interest_clusters.len(),
             muted = signals.muted_topics.len(),
-            has_more = next_continuation.is_some(),
-            "Built ranked Local Account Home feed"
+            blocked = signals.blocked_channel_ids.len(),
+            "Built 3-stage YouTube-style Local Home FYP pool"
         );
 
-        Ok(FeedPage {
-            videos: ranked,
-            continuation: next_continuation,
-            fetched_at: Utc::now().timestamp(),
-        })
+        Ok(pool)
+    }
+
+    /// Expands an exhausted stateful FYP pool by fetching fresh cluster/search/serendipity videos
+    /// while excluding already-served video IDs.
+    pub async fn fetch_local_home_expansion(
+        &self,
+        signals: &LocalFeedSignals,
+        exclude_ids: &std::collections::HashSet<String>,
+        round: u64,
+    ) -> Result<Vec<VideoSummary>> {
+        let now_secs = Utc::now().timestamp();
+        let queries = signals.discovery_queries(2, round.wrapping_add(1));
+        let mut candidates: Vec<(VideoSummary, CandidateSource)> = Vec::new();
+
+        for (label, query) in queries {
+            if let Ok(page) = self.search(None, &query, None, None).await {
+                let src = CandidateSource::TopicDiscovery(label);
+                for v in page.videos {
+                    if !exclude_ids.contains(&v.id) {
+                        candidates.push((v, src.clone()));
+                    }
+                }
+            }
+        }
+
+        if candidates.len() < 12 {
+            if let Ok(home_page) = self.fetch_home(None, None).await {
+                for v in home_page.videos {
+                    if !exclude_ids.contains(&v.id) {
+                        candidates.push((v, CandidateSource::Serendipity));
+                    }
+                }
+            }
+        }
+
+        let ranked = rank_local_candidates_full(candidates, signals, now_secs);
+        Ok(ranked.videos)
     }
 
     /// Aggregates latest uploads across locally subscribed channels concurrently (round-robin interleaved).
@@ -290,6 +411,7 @@ impl InnerTubeClient {
             return Ok(FeedPage {
                 videos: Vec::new(),
                 continuation: None,
+                topic_chips: Vec::new(),
                 fetched_at: Utc::now().timestamp(),
             });
         }
@@ -362,6 +484,7 @@ impl InnerTubeClient {
         Ok(FeedPage {
             videos,
             continuation: None,
+            topic_chips: Vec::new(),
             fetched_at: Utc::now().timestamp(),
         })
     }

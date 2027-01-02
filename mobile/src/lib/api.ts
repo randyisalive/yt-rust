@@ -5,6 +5,7 @@ import type {
   AppInfo,
   AuthState,
   BandwidthStats,
+  BlockedChannel,
   CachedVideoEntry,
   Channel,
   ChannelPageResponse,
@@ -13,8 +14,11 @@ import type {
   DataResetSummary,
   FeedResponse,
   FlaggedAiChannel,
+  GoogleImportOptions,
+  GoogleImportStatus,
   HealthResponse,
   HistoryGroup,
+  LocalPlaylist,
   MutedTopic,
   PlaybackStreamSet,
   RouterTestResult,
@@ -116,7 +120,7 @@ export class YtServerClient {
     return this.get<AppInfo>("/api/app_info");
   }
 
-  // Auth & Multi-Account
+  // Local Accounts & Ephemeral Google Data Import
   getAuth(): Promise<AuthState> {
     return this.get<AuthState>("/api/auth");
   }
@@ -127,17 +131,33 @@ export class YtServerClient {
   }): Promise<AuthState> {
     return this.post<AuthState>("/api/auth/local", params);
   }
-  importCookies(cookieHeader: string): Promise<AuthState> {
-    return this.post<AuthState>("/api/auth/import_cookies", { cookieHeader });
+  updateLocalAccount(params: {
+    displayName: string;
+    handle?: string | null;
+    avatarUrl?: string | null;
+  }): Promise<AuthState> {
+    return this.post<AuthState>("/api/auth/profile", params);
+  }
+  startGoogleImport(
+    cookieHeader: string,
+    options?: GoogleImportOptions,
+  ): Promise<GoogleImportStatus> {
+    return this.post<GoogleImportStatus>("/api/google_import/start", {
+      cookieHeader,
+      options,
+    });
+  }
+  getGoogleImportStatus(): Promise<GoogleImportStatus> {
+    return this.get<GoogleImportStatus>("/api/google_import/status");
+  }
+  cancelGoogleImport(): Promise<{ cancelled: boolean }> {
+    return this.post<{ cancelled: boolean }>("/api/google_import/cancel");
   }
   switchAccount(accountId: string): Promise<AuthState> {
     return this.post<AuthState>("/api/auth/switch", { accountId });
   }
   removeAccount(accountId: string): Promise<AuthState> {
     return this.post<AuthState>("/api/auth/remove", { accountId });
-  }
-  refreshAccount(): Promise<AuthState> {
-    return this.post<AuthState>("/api/auth/refresh");
   }
   signOut(): Promise<AuthState> {
     return this.post<AuthState>("/api/auth/sign_out");
@@ -149,6 +169,37 @@ export class YtServerClient {
   }
   loadMoreHomeFeed(continuation: string): Promise<FeedResponse> {
     return this.post<FeedResponse>("/api/feed/home/more", { continuation });
+  }
+  markNotInterested(
+    videoId: string,
+    channelId: string | null,
+    reason?: string | null,
+  ): Promise<{ ok: boolean }> {
+    return this.post<{ ok: boolean }>("/api/feed/not_interested", {
+      videoId,
+      channelId,
+      reason: reason ?? null,
+    });
+  }
+  setBlockedChannel(
+    channelId: string,
+    title: string,
+    blocked: boolean,
+  ): Promise<BlockedChannel[]> {
+    return this.post<BlockedChannel[]>("/api/feed/block_channel", {
+      channelId,
+      title,
+      blocked,
+    });
+  }
+  listBlockedChannels(): Promise<BlockedChannel[]> {
+    return this.get<BlockedChannel[]>("/api/feed/blocked_channels");
+  }
+  recordFeedClick(videoId: string): Promise<{ ok: boolean }> {
+    return this.post<{ ok: boolean }>("/api/feed/click", { videoId });
+  }
+  listLocalPlaylists(): Promise<LocalPlaylist[]> {
+    return this.get<LocalPlaylist[]>("/api/playlists");
   }
   getSubscriptionsFeed(forceRefresh = false): Promise<FeedResponse> {
     return this.get<FeedResponse>(`/api/feed/subscriptions?forceRefresh=${forceRefresh}`);

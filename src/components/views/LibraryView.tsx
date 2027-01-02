@@ -5,6 +5,7 @@ import BookmarkBorderOutlinedIcon from "@mui/icons-material/BookmarkBorderOutlin
 import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
 import FavoriteBorderOutlinedIcon from "@mui/icons-material/FavoriteBorderOutlined";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import PlaylistPlayOutlinedIcon from "@mui/icons-material/PlaylistPlayOutlined";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
 import Alert from "@mui/material/Alert";
@@ -19,15 +20,27 @@ import Stack from "@mui/material/Stack";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { FONT_MONO } from "../../theme";
-import type { CachedVideoEntry, FeedResponse, SmartCacheStatus, VideoSummary } from "../../types/app";
+import type {
+  CachedVideoEntry,
+  FeedResponse,
+  LocalPlaylist,
+  SmartCacheStatus,
+  VideoSummary,
+} from "../../types/app";
 import { VideoCard } from "../feed/VideoCard";
 import { ScrollableBar } from "../ui/ScrollableBar";
 
-export type LibraryTab = "WTW" | "CACHE" | "WL" | "LL";
+export type LibraryTab = "WTW" | "CACHE" | "WL" | "LL" | "CUSTOM";
 
 interface LibraryViewProps {
   activePlaylist: LibraryTab;
   onChangePlaylist: (id: LibraryTab) => void;
+  localPlaylists?: LocalPlaylist[];
+  selectedCustomPlaylistId?: string | null;
+  customPlaylistVideos?: VideoSummary[];
+  onSelectCustomPlaylist?: (id: string) => void;
+  onDeleteCustomPlaylist?: (id: string) => void;
+  onRemoveFromLocalPlaylist?: (playlistId: string, videoId: string) => void;
   feed: FeedResponse | null;
   wantToWatchVideos: VideoSummary[];
   wantToWatchIds: Set<string>;
@@ -95,6 +108,12 @@ function statusChipColor(status: CachedVideoEntry["status"]): "success" | "info"
 export function LibraryView({
   activePlaylist,
   onChangePlaylist,
+  localPlaylists = [],
+  selectedCustomPlaylistId = null,
+  customPlaylistVideos = [],
+  onSelectCustomPlaylist,
+  onDeleteCustomPlaylist,
+  onRemoveFromLocalPlaylist,
   feed,
   wantToWatchVideos,
   wantToWatchIds,
@@ -117,7 +136,18 @@ export function LibraryView({
   onMuteTopic,
   hoverPreviewEnabled,
 }: LibraryViewProps) {
-  const videos = activePlaylist === "WTW" ? wantToWatchVideos : (feed?.videos ?? []);
+  const customPlaylists = localPlaylists.filter((p) => !p.isSystem && p.id !== "WL");
+  const activeCustomPlaylist =
+    activePlaylist === "CUSTOM"
+      ? customPlaylists.find((p) => p.id === selectedCustomPlaylistId) ?? null
+      : null;
+
+  const videos =
+    activePlaylist === "WTW"
+      ? wantToWatchVideos
+      : activePlaylist === "CUSTOM"
+        ? customPlaylistVideos
+        : (feed?.videos ?? []);
   const cacheItems = smartCacheStatus?.items ?? [];
   const usedBytes = smartCacheStatus?.totalBytes ?? 0;
   const maxBytes = smartCacheStatus?.maxBytes ?? 2048 * 1024 * 1024;
@@ -130,7 +160,9 @@ export function LibraryView({
         ? "Smart Downloads"
         : activePlaylist === "WL"
           ? "Watch Later"
-          : "Liked Videos";
+          : activePlaylist === "CUSTOM"
+            ? (activeCustomPlaylist?.title ?? "Playlist")
+            : "Liked Videos";
 
   const playLibraryAt = (index: number) => {
     const items =
@@ -238,6 +270,23 @@ export function LibraryView({
           onClick={() => onChangePlaylist("LL")}
           sx={{ flexShrink: 0 }}
         />
+        {customPlaylists.map((pl) => (
+          <Chip
+            key={pl.id}
+            icon={<PlaylistPlayOutlinedIcon sx={{ fontSize: 16 }} />}
+            label={`${pl.title} (${pl.videoCount})`}
+            size="small"
+            color={activePlaylist === "CUSTOM" && selectedCustomPlaylistId === pl.id ? "primary" : "default"}
+            variant={activePlaylist === "CUSTOM" && selectedCustomPlaylistId === pl.id ? "filled" : "outlined"}
+            onClick={() => onSelectCustomPlaylist?.(pl.id)}
+            onDelete={
+              onDeleteCustomPlaylist
+                ? () => onDeleteCustomPlaylist(pl.id)
+                : undefined
+            }
+            sx={{ flexShrink: 0, maxWidth: 240 }}
+          />
+        ))}
       </ScrollableBar>
 
       {activePlaylist === "CACHE" ? (
@@ -505,6 +554,13 @@ export function LibraryView({
               onOpenChannel={onOpenChannel}
               onReportAi={onReportAi}
               onMuteTopic={onMuteTopic}
+              onRemove={
+                activePlaylist === "WL" && onRemoveFromLocalPlaylist
+                  ? (v) => onRemoveFromLocalPlaylist("WL", v.id)
+                  : activePlaylist === "CUSTOM" && selectedCustomPlaylistId && onRemoveFromLocalPlaylist
+                    ? (v) => onRemoveFromLocalPlaylist(selectedCustomPlaylistId, v.id)
+                    : undefined
+              }
               hoverPreviewEnabled={hoverPreviewEnabled}
             />
           ))}

@@ -9,7 +9,7 @@ use crate::bandwidth::HourlyBandwidthBucket;
 use crate::error::Result;
 use crate::models::{Account, Channel, FeedKind, VideoSummary, WatchProgress};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub const CURRENT_SCHEMA_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,6 +134,36 @@ impl Database {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
+        }
+
+        // Pre-migration backup before upgrading pre-v10 databases.
+        if path.exists() {
+            if let Ok(probe) = Connection::open(&path) {
+                let existing_ver: u32 = probe
+                    .query_row(
+                        "SELECT value FROM meta WHERE key = 'schema_version';",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .unwrap_or(0);
+                if existing_ver > 0 && existing_ver < 10 {
+                    let backup_name = format!(
+                        "{}.bak-v9",
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or("yt-rust.db")
+                    );
+                    let backup_path = path.with_file_name(backup_name);
+                    if !backup_path.exists() {
+                        match std::fs::copy(&path, &backup_path) {
+                            Ok(_) => info!(backup = %backup_path.display(), from_version = existing_ver, "Created pre-v10 SQLite backup"),
+                            Err(err) => tracing::warn!(error = %err, "Could not create pre-v10 SQLite backup"),
+                        }
+                    }
+                }
+            }
         }
 
         let conn = Connection::open(&path)?;
@@ -395,28 +425,98 @@ impl Database {
         .map_err(Into::into)
     }
 
+    pub fn update_local_account_profile(
+        &self,
+        account_id: &str,
+        display_name: &str,
+        handle: Option<&str>,
+        avatar_url: Option<&str>,
+    ) -> Result<Account> {
+        let now = chrono::Utc::now().timestamp();
+        let trimmed_name = display_name.trim();
+        let normalized_handle = handle
+            .map(|h| h.trim())
+            .filter(|h| !h.is_empty())
+            .map(|h| if h.starts_with('@') { h.to_string() } else { format!("@{h}") });
+        let normalized_avatar = avatar_url
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .map(|a| a.to_string());
+
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "UPDATE accounts
+             SET display_name = CASE WHEN ?2 != '' THEN ?2 ELSE display_name END,
+                 handle = COALESCE(?3, handle),
+                 avatar_url = COALESCE(?4, avatar_url),
+                 is_local = 1,
+                 is_premium = 0,
+                 updated_at = ?5
+             WHERE id = ?1;",
+            params![account_id, trimmed_name, normalized_handle, normalized_avatar, now],
+        )?;
+        conn.query_row(
+            "SELECT id, display_name, handle, avatar_url, is_premium, is_local, updated_at
+             FROM accounts WHERE id = ?1;",
+            params![account_id],
+            |row| {
+                Ok(Account {
+                    id: row.get(0)?,
+                    display_name: row.get(1)?,
+                    handle: row.get(2)?,
+                    avatar_url: row.get(3)?,
+                    is_premium: row.get::<_, i64>(4)? != 0,
+                    is_local: row.get::<_, i64>(5)? != 0,
+                    updated_at: row.get(6)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
     pub fn delete_account(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
-        conn.execute("DELETE FROM local_subscriptions WHERE account_id = ?1;", params![id])?;
-        conn.execute("DELETE FROM local_ratings WHERE account_id = ?1;", params![id])?;
-        conn.execute("DELETE FROM watch_progress WHERE account_id = ?1;", params![id])?;
-        conn.execute("DELETE FROM want_to_watch WHERE account_id = ?1;", params![id])?;
-        conn.execute("DELETE FROM accounts WHERE id = ?1;", params![id])?;
+        for sql in [
+            "DELETE FROM local_subscriptions WHERE account_id = ?1;",
+            "DELETE FROM local_ratings WHERE account_id = ?1;",
+            "DELETE FROM watch_progress WHERE account_id = ?1;",
+            "DELETE FROM want_to_watch WHERE account_id = ?1;",
+            "DELETE FROM feed_items WHERE account_id = ?1;",
+            "DELETE FROM muted_topics WHERE account_id = ?1;",
+            "DELETE FROM ai_channels WHERE account_id = ?1;",
+            "DELETE FROM user_ai_overrides WHERE account_id = ?1;",
+            "DELETE FROM local_playlist_items WHERE account_id = ?1;",
+            "DELETE FROM local_playlists WHERE account_id = ?1;",
+            "DELETE FROM feed_impressions WHERE account_id = ?1;",
+            "DELETE FROM not_interested_videos WHERE account_id = ?1;",
+            "DELETE FROM blocked_channels WHERE account_id = ?1;",
+            "DELETE FROM interest_clusters WHERE account_id = ?1;",
+            "DELETE FROM search_events WHERE account_id = ?1;",
+            "DELETE FROM accounts WHERE id = ?1;",
+        ] {
+            conn.execute(sql, params![id])?;
+        }
+        let cont_pat = format!("cont:{id}:%");
+        let fetched_pat = format!("fetched:{id}:%");
+        let import_key = format!("last_google_import:{id}");
+        conn.execute(
+            "DELETE FROM meta WHERE key LIKE ?1 OR key LIKE ?2 OR key = ?3;",
+            params![cont_pat, fetched_pat, import_key],
+        )?;
         Ok(())
     }
 
-    /// Clears active feed/channel caches when switching accounts while preserving saved accounts,
-    /// per-account Want to Watch tags, local subscriptions, ratings, watch progress, muted topics,
-    /// AI flags, and bandwidth telemetry.
+    /// Clears the active account's feed cache when switching accounts or refreshing while
+    /// preserving all per-account subscriptions, playlists, ratings, watch progress, and preferences.
     pub fn clear_active_feed_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
-        conn.execute_batch(
-            "
-            DELETE FROM feed_items;
-            DELETE FROM channels;
-            UPDATE videos SET percent_watched = 0;
-            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';
-            ",
+        let account_id = active_account_scope_conn(&conn);
+        let cont_pat = format!("cont:{account_id}:%");
+        let fetched_pat = format!("fetched:{account_id}:%");
+        conn.execute("DELETE FROM feed_items WHERE account_id = ?1;", params![account_id])?;
+        conn.execute(
+            "DELETE FROM meta WHERE key LIKE ?1 OR key LIKE ?2 OR key LIKE 'cont:home:%' OR key LIKE 'fetched:home:%';",
+            params![cont_pat, fetched_pat],
         )?;
         Ok(())
     }
@@ -538,14 +638,24 @@ impl Database {
             DELETE FROM want_to_watch;
             DELETE FROM local_subscriptions;
             DELETE FROM local_ratings;
+            DELETE FROM muted_topics;
+            DELETE FROM ai_channels;
+            DELETE FROM user_ai_overrides;
+            DELETE FROM local_playlist_items;
+            DELETE FROM local_playlists;
+            DELETE FROM feed_impressions;
+            DELETE FROM not_interested_videos;
+            DELETE FROM blocked_channels;
+            DELETE FROM interest_clusters;
+            DELETE FROM search_events;
             DELETE FROM accounts;
-            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%' OR key = 'active_account_id';
+            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%' OR key LIKE 'last_google_import:%' OR key = 'active_account_id';
             ",
         )?;
         Ok(())
     }
 
-    /// Saves a feed page transactionally into `videos` + `feed_items`, storing continuation token & fetch timestamp.
+    /// Saves a feed page transactionally into `videos` + account-scoped `feed_items`, storing continuation token & fetch timestamp.
     pub fn save_feed_page(
         &self,
         kind: FeedKind,
@@ -557,17 +667,18 @@ impl Database {
     ) -> Result<()> {
         let mut conn = self.conn.lock().expect("database mutex poisoned");
         let tx = conn.transaction()?;
+        let account_id = active_account_scope_conn(&tx);
 
         let mut start_pos: i64 = if append {
             tx.query_row(
-                "SELECT COALESCE(MAX(position) + 1, 0) FROM feed_items WHERE feed_kind = ?1 AND scope_key = ?2;",
-                params![kind.as_str(), scope_key],
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM feed_items WHERE account_id = ?1 AND feed_kind = ?2 AND scope_key = ?3;",
+                params![account_id, kind.as_str(), scope_key],
                 |row| row.get(0),
             )?
         } else {
             tx.execute(
-                "DELETE FROM feed_items WHERE feed_kind = ?1 AND scope_key = ?2;",
-                params![kind.as_str(), scope_key],
+                "DELETE FROM feed_items WHERE account_id = ?1 AND feed_kind = ?2 AND scope_key = ?3;",
+                params![account_id, kind.as_str(), scope_key],
             )?;
             0
         };
@@ -583,7 +694,7 @@ impl Database {
                     channel_id = COALESCE(excluded.channel_id, videos.channel_id),
                     channel_title = COALESCE(excluded.channel_title, videos.channel_title),
                     channel_avatar_url = COALESCE(excluded.channel_avatar_url, videos.channel_avatar_url),
-                    title = excluded.title,
+                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE videos.title END,
                     thumbnail_url = COALESCE(excluded.thumbnail_url, videos.thumbnail_url),
                     duration_seconds = COALESCE(excluded.duration_seconds, videos.duration_seconds),
                     duration_text = COALESCE(excluded.duration_text, videos.duration_text),
@@ -597,8 +708,8 @@ impl Database {
             )?;
 
             let mut insert_item = tx.prepare_cached(
-                "INSERT INTO feed_items (feed_kind, scope_key, position, video_id, fetched_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5);",
+                "INSERT INTO feed_items (account_id, feed_kind, scope_key, position, video_id, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
             )?;
 
             for video in videos {
@@ -621,6 +732,7 @@ impl Database {
                 ])?;
 
                 insert_item.execute(params![
+                    account_id,
                     kind.as_str(),
                     scope_key,
                     start_pos,
@@ -631,7 +743,7 @@ impl Database {
             }
         }
 
-        let cont_key = format!("cont:{}:{scope_key}", kind.as_str());
+        let cont_key = format!("cont:{account_id}:{}:{scope_key}", kind.as_str());
         if let Some(token) = continuation {
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)
@@ -642,7 +754,7 @@ impl Database {
             tx.execute("DELETE FROM meta WHERE key = ?1;", params![cont_key])?;
         }
 
-        let fetched_key = format!("fetched:{}:{scope_key}", kind.as_str());
+        let fetched_key = format!("fetched:{account_id}:{}:{scope_key}", kind.as_str());
         tx.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
@@ -653,7 +765,7 @@ impl Database {
         Ok(())
     }
 
-    /// Loads cached feed items merged with local `watch_progress` percentages.
+    /// Loads cached account-scoped feed items merged with local `watch_progress` and `user_ai_overrides`.
     pub fn load_feed_page(
         &self,
         kind: FeedKind,
@@ -668,13 +780,17 @@ impl Database {
                 v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
                 v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
                 v.published_text, v.is_live, v.is_short,
-                COALESCE(wp.percent, v.percent_watched) AS merged_percent,
-                v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report,
+                COALESCE(wp.percent, 0) AS merged_percent,
+                CASE WHEN COALESCE(uo.user_ai_report, 0) = -1 THEN 0
+                     WHEN COALESCE(uo.user_ai_report, 0) = 1 THEN 1
+                     ELSE v.is_ai_generated END,
+                v.ai_score, v.ai_reasons, COALESCE(uo.user_ai_report, 0),
                 v.updated_at
              FROM feed_items fi
              INNER JOIN videos v ON v.id = fi.video_id
              LEFT JOIN watch_progress wp ON wp.video_id = v.id AND wp.account_id = ?4
-             WHERE fi.feed_kind = ?1 AND fi.scope_key = ?2
+             LEFT JOIN user_ai_overrides uo ON uo.video_id = v.id AND uo.account_id = ?4
+             WHERE fi.account_id = ?4 AND fi.feed_kind = ?1 AND fi.scope_key = ?2
              ORDER BY fi.position ASC
              LIMIT ?3;",
         )?;
@@ -698,6 +814,8 @@ impl Database {
                 ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
                 ai_reasons: row.get(15)?,
                 user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                recommendation_reason: None,
+                topic_cluster: None,
                 updated_at: row.get(17)?,
             })
         })?;
@@ -707,12 +825,12 @@ impl Database {
             videos.push(row?);
         }
 
-        let cont_key = format!("cont:{}:{scope_key}", kind.as_str());
+        let cont_key = format!("cont:{account_id}:{}:{scope_key}", kind.as_str());
         let continuation: Option<String> = conn
             .query_row("SELECT value FROM meta WHERE key = ?1;", params![cont_key], |r| r.get(0))
             .optional()?;
 
-        let fetched_key = format!("fetched:{}:{scope_key}", kind.as_str());
+        let fetched_key = format!("fetched:{account_id}:{}:{scope_key}", kind.as_str());
         let fetched_at: Option<i64> = conn
             .query_row("SELECT value FROM meta WHERE key = ?1;", params![fetched_key], |r| {
                 r.get::<_, String>(0)
@@ -829,6 +947,8 @@ impl Database {
                 ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
                 ai_reasons: row.get(15)?,
                 user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                recommendation_reason: None,
+                topic_cluster: None,
                 updated_at: row.get(17)?,
             })
         })?;
@@ -1140,6 +1260,8 @@ impl Database {
                 ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
                 ai_reasons: row.get(15)?,
                 user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                recommendation_reason: None,
+                topic_cluster: None,
                 updated_at: row.get(17)?,
             })
         })?;
@@ -1243,22 +1365,32 @@ impl Database {
         user_override: i8,
     ) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let now = chrono::Utc::now().timestamp();
+        let account_id = active_account_scope_conn(&conn);
         let updated = conn.execute(
             "UPDATE videos
              SET is_ai_generated = ?1,
                  ai_score = ?2,
                  ai_reasons = ?3,
-                 user_ai_report = CASE WHEN ?4 != 0 THEN ?4 ELSE user_ai_report END,
                  ai_checked = 1
-             WHERE id = ?5;",
-            params![is_ai as i64, score as i64, reasons, user_override as i64, video_id],
+             WHERE id = ?4;",
+            params![is_ai as i64, score as i64, reasons, video_id],
         )?;
         if updated == 0 {
-            let now = chrono::Utc::now().timestamp();
             conn.execute(
                 "INSERT OR IGNORE INTO videos (id, title, is_ai_generated, ai_score, ai_reasons, user_ai_report, ai_checked, updated_at)
-                 VALUES (?1, '', ?2, ?3, ?4, ?5, 1, ?6);",
-                params![video_id, is_ai as i64, score as i64, reasons, user_override as i64, now],
+                 VALUES (?1, '', ?2, ?3, ?4, 0, 1, ?5);",
+                params![video_id, is_ai as i64, score as i64, reasons, now],
+            )?;
+        }
+        if user_override != 0 {
+            conn.execute(
+                "INSERT INTO user_ai_overrides (account_id, video_id, user_ai_report, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(account_id, video_id) DO UPDATE SET
+                    user_ai_report = excluded.user_ai_report,
+                    updated_at = excluded.updated_at;",
+                params![account_id, video_id, user_override as i64, now],
             )?;
         }
         Ok(())
@@ -1269,14 +1401,23 @@ impl Database {
         video_ids: &[String],
     ) -> Result<std::collections::HashMap<String, CachedAiStatus>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         let mut out = std::collections::HashMap::new();
         let mut stmt = conn.prepare_cached(
-            "SELECT is_ai_generated, ai_score, ai_reasons, user_ai_report
-             FROM videos WHERE id = ?1 AND (ai_checked = 1 OR user_ai_report != 0);",
+            "SELECT
+                CASE WHEN COALESCE(uo.user_ai_report, 0) = -1 THEN 0
+                     WHEN COALESCE(uo.user_ai_report, 0) = 1 THEN 1
+                     ELSE v.is_ai_generated END,
+                v.ai_score,
+                v.ai_reasons,
+                COALESCE(uo.user_ai_report, 0)
+             FROM videos v
+             LEFT JOIN user_ai_overrides uo ON uo.account_id = ?2 AND uo.video_id = v.id
+             WHERE v.id = ?1 AND (v.ai_checked = 1 OR COALESCE(uo.user_ai_report, 0) != 0);",
         )?;
         for id in video_ids {
             if let Some(status) = stmt
-                .query_row(params![id], |r| {
+                .query_row(params![id, account_id], |r| {
                     Ok(CachedAiStatus {
                         is_ai_generated: r.get::<_, i64>(0)? != 0,
                         ai_score: r.get::<_, i64>(1)?.clamp(0, 100) as u8,
@@ -1294,28 +1435,19 @@ impl Database {
 
     pub fn flag_channel_ai(&self, channel_id: &str, title: &str, flagged: bool) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         if flagged {
             let now = chrono::Utc::now().timestamp();
             conn.execute(
-                "INSERT INTO ai_channels (channel_id, title, reported_at)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(channel_id) DO UPDATE SET title = excluded.title, reported_at = excluded.reported_at;",
-                params![channel_id, title, now],
-            )?;
-            conn.execute(
-                "UPDATE videos SET is_ai_generated = 1, ai_score = 100, ai_reasons = 'Channel flagged as AI by you', ai_checked = 1
-                 WHERE channel_id = ?1 AND user_ai_report != -1;",
-                params![channel_id],
+                "INSERT INTO ai_channels (account_id, channel_id, title, reported_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(account_id, channel_id) DO UPDATE SET title = excluded.title, reported_at = excluded.reported_at;",
+                params![account_id, channel_id, title, now],
             )?;
         } else {
             conn.execute(
-                "DELETE FROM ai_channels WHERE channel_id = ?1;",
-                params![channel_id],
-            )?;
-            conn.execute(
-                "UPDATE videos SET is_ai_generated = 0, ai_score = 0, ai_reasons = NULL, ai_checked = 0
-                 WHERE channel_id = ?1 AND user_ai_report = 0;",
-                params![channel_id],
+                "DELETE FROM ai_channels WHERE account_id = ?1 AND channel_id = ?2;",
+                params![account_id, channel_id],
             )?;
         }
         Ok(())
@@ -1323,10 +1455,11 @@ impl Database {
 
     pub fn list_flagged_ai_channels(&self) -> Result<Vec<FlaggedAiChannel>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         let mut stmt = conn.prepare_cached(
-            "SELECT channel_id, title, reported_at FROM ai_channels ORDER BY reported_at DESC;",
+            "SELECT channel_id, title, reported_at FROM ai_channels WHERE account_id = ?1 ORDER BY reported_at DESC;",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![account_id], |r| {
             Ok(FlaggedAiChannel {
                 channel_id: r.get(0)?,
                 title: r.get(1)?,
@@ -1342,9 +1475,10 @@ impl Database {
 
     pub fn channel_ai_reputation(&self, channel_id: &str) -> Result<(bool, u64)> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         let flagged: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM ai_channels WHERE channel_id = ?1;",
-            params![channel_id],
+            "SELECT COUNT(*) FROM ai_channels WHERE account_id = ?1 AND channel_id = ?2;",
+            params![account_id, channel_id],
             |r| r.get(0),
         )?;
         let confirmed: i64 = conn.query_row(
@@ -1430,6 +1564,8 @@ impl Database {
                 ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
                 ai_reasons: row.get(15)?,
                 user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                recommendation_reason: None,
+                topic_cluster: None,
                 updated_at: row.get(17)?,
             })
         })?;
@@ -1447,13 +1583,14 @@ impl Database {
         }
         let now = chrono::Utc::now().timestamp();
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         conn.execute(
-            "INSERT INTO muted_topics (topic, source_video_id, created_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(topic) DO UPDATE SET
+            "INSERT INTO muted_topics (account_id, topic, source_video_id, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(account_id, topic) DO UPDATE SET
                 source_video_id = COALESCE(excluded.source_video_id, muted_topics.source_video_id),
                 created_at = excluded.created_at;",
-            params![normalized, source_video_id, now],
+            params![account_id, normalized, source_video_id, now],
         )?;
         Ok(())
     }
@@ -1461,19 +1598,21 @@ impl Database {
     pub fn remove_muted_topic(&self, topic: &str) -> Result<()> {
         let normalized = topic.trim().to_lowercase();
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         conn.execute(
-            "DELETE FROM muted_topics WHERE topic = ?1;",
-            params![normalized],
+            "DELETE FROM muted_topics WHERE account_id = ?1 AND topic = ?2;",
+            params![account_id, normalized],
         )?;
         Ok(())
     }
 
     pub fn list_muted_topics(&self) -> Result<Vec<MutedTopic>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         let mut stmt = conn.prepare_cached(
-            "SELECT topic, source_video_id, created_at FROM muted_topics ORDER BY created_at DESC;",
+            "SELECT topic, source_video_id, created_at FROM muted_topics WHERE account_id = ?1 ORDER BY created_at DESC;",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params![account_id], |row| {
             Ok(MutedTopic {
                 topic: row.get(0)?,
                 source_video_id: row.get(1)?,
@@ -1487,22 +1626,29 @@ impl Database {
         Ok(out)
     }
 
-    /// Aggregates local watch history, ratings, Want to Watch, subscriptions, muted topics,
-    /// and AI flags into a unified `LocalFeedSignals` profile for ranking the Local Home feed.
+    /// Aggregates dual-horizon watch history, likes/dislikes, Want to Watch, Watch Later,
+    /// subscriptions, search events, impressions, clusters, and negative-feedback signals
+    /// into a unified `LocalFeedSignals` profile.
     pub fn build_local_feed_signals(
         &self,
         account_id: &str,
     ) -> Result<crate::innertube::LocalFeedSignals> {
-        use crate::innertube::local_rank::{add_title_keywords, trim_keyword_weights};
+        use std::collections::{HashMap, HashSet};
+        use crate::innertube::local_rank::{
+            add_title_bigrams, add_title_keywords, build_interest_clusters, duration_band,
+            extract_title_keywords, trim_keyword_weights,
+        };
         use crate::innertube::LocalFeedSignals;
 
         let conn = self.conn.lock().expect("database mutex poisoned");
         let now = chrono::Utc::now().timestamp();
         let mut signals = LocalFeedSignals::default();
 
-        // 1. Muted topics (lowercased).
-        if let Ok(mut stmt) = conn.prepare_cached("SELECT topic FROM muted_topics;") {
-            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+        // 1. Account-scoped muted topics.
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT topic FROM muted_topics WHERE account_id = ?1;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| r.get::<_, String>(0)) {
                 for topic in rows.flatten() {
                     let t = topic.trim().to_lowercase();
                     if !t.is_empty() {
@@ -1512,48 +1658,101 @@ impl Database {
             }
         }
 
-        // 2. Flagged AI channels.
-        if let Ok(mut stmt) = conn.prepare_cached("SELECT channel_id FROM ai_channels;") {
-            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+        // 2. Account-scoped blocked channels & not-interested videos.
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT channel_id FROM blocked_channels WHERE account_id = ?1;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| r.get::<_, String>(0)) {
+                for cid in rows.flatten() {
+                    signals.blocked_channel_ids.insert(cid);
+                }
+            }
+        }
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT video_id FROM not_interested_videos WHERE account_id = ?1;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| r.get::<_, String>(0)) {
+                for vid in rows.flatten() {
+                    signals.not_interested_video_ids.insert(vid);
+                }
+            }
+        }
+
+        // 3. Account-scoped flagged AI channels & per-account AI overrides.
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT channel_id FROM ai_channels WHERE account_id = ?1;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| r.get::<_, String>(0)) {
                 for cid in rows.flatten() {
                     signals.flagged_ai_channels.insert(cid);
                 }
             }
         }
-
-        // 3. AI-flagged videos (respecting explicit "Not AI" override).
         if let Ok(mut stmt) = conn.prepare_cached(
-            "SELECT id FROM videos
-             WHERE user_ai_report != -1 AND (is_ai_generated != 0 OR user_ai_report = 1);",
+            "SELECT video_id, user_ai_report FROM user_ai_overrides WHERE account_id = ?1;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            }) {
+                for (vid, report) in rows.flatten() {
+                    if report == -1 {
+                        signals.ai_override_not_ai_ids.insert(vid);
+                    } else if report == 1 {
+                        signals.ai_flagged_video_ids.insert(vid);
+                    }
+                }
+            }
+        }
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT id FROM videos WHERE is_ai_generated != 0;",
         ) {
             if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
                 for vid in rows.flatten() {
-                    signals.ai_flagged_video_ids.insert(vid);
+                    if !signals.ai_override_not_ai_ids.contains(&vid) {
+                        signals.ai_flagged_video_ids.insert(vid);
+                    }
                 }
             }
         }
 
         // 4. Local subscriptions baseline affinity.
         if let Ok(mut stmt) = conn.prepare_cached(
-            "SELECT channel_id FROM local_subscriptions WHERE account_id = ?1;",
+            "SELECT channel_id, title FROM local_subscriptions WHERE account_id = ?1;",
         ) {
-            if let Ok(rows) = stmt.query_map(params![account_id], |r| r.get::<_, String>(0)) {
-                for cid in rows.flatten() {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (cid, _title) in rows.flatten() {
                     signals.subscribed_channel_ids.insert(cid.clone());
                     *signals.channel_affinity.entry(cid).or_insert(0.0) += 1.0;
                 }
             }
         }
 
-        let is_suppressed_meta = |s: &LocalFeedSignals, video_id: &str, channel_id: Option<&str>, title: &str, ch_title: Option<&str>| -> bool {
+        let is_suppressed_meta = |s: &LocalFeedSignals,
+                                  video_id: &str,
+                                  channel_id: Option<&str>,
+                                  title: &str,
+                                  ch_title: Option<&str>|
+         -> bool {
             if s.disliked_video_ids.contains(video_id)
-                || s.ai_flagged_video_ids.contains(video_id)
+                || s.not_interested_video_ids.contains(video_id)
             {
                 return true;
             }
             if let Some(cid) = channel_id {
-                if s.flagged_ai_channels.contains(cid) {
+                if s.blocked_channel_ids.contains(cid) {
                     return true;
+                }
+            }
+            if !s.ai_override_not_ai_ids.contains(video_id) {
+                if s.ai_flagged_video_ids.contains(video_id) {
+                    return true;
+                }
+                if let Some(cid) = channel_id {
+                    if s.flagged_ai_channels.contains(cid) {
+                        return true;
+                    }
                 }
             }
             if !s.muted_topics.is_empty() {
@@ -1565,15 +1764,23 @@ impl Database {
             false
         };
 
-        // 5. Local ratings (LIKE / DISLIKE) first so disliked videos are excluded from seeds.
-        let mut liked_seeds: Vec<String> = Vec::new();
+        let mut channel_keywords: HashMap<String, HashMap<String, f64>> = HashMap::new();
+        let record_ch_kws = |ck: &mut HashMap<String, HashMap<String, f64>>, cid: &str, title: &str, w: f64| {
+            let entry = ck.entry(cid.to_string()).or_default();
+            for kw in extract_title_keywords(title) {
+                *entry.entry(kw).or_insert(0.0) += w;
+            }
+        };
+
+        // 5. Local ratings (LIKE / DISLIKE) first so dislikes exclude seeds.
+        let mut liked_candidates: Vec<(String, String)> = Vec::new();
         if let Ok(mut stmt) = conn.prepare_cached(
             "SELECT lr.video_id, lr.rating, v.channel_id, v.title, v.channel_title
              FROM local_ratings lr
              LEFT JOIN videos v ON v.id = lr.video_id
              WHERE lr.account_id = ?1
              ORDER BY lr.updated_at DESC
-             LIMIT 200;",
+             LIMIT 300;",
         ) {
             if let Ok(rows) = stmt.query_map(params![account_id], |r| {
                 Ok((
@@ -1590,17 +1797,19 @@ impl Database {
                         "DISLIKE" => {
                             signals.disliked_video_ids.insert(vid);
                             if let Some(c) = cid {
-                                *signals.channel_affinity.entry(c).or_insert(0.0) -= 2.0;
+                                *signals.channel_affinity.entry(c).or_insert(0.0) -= 2.5;
                             }
                         }
                         "LIKE" => {
                             let t = title.as_deref().unwrap_or("");
                             if let Some(ref c) = cid {
-                                *signals.channel_affinity.entry(c.clone()).or_insert(0.0) += 2.0;
+                                *signals.channel_affinity.entry(c.clone()).or_insert(0.0) += 2.2;
+                                record_ch_kws(&mut channel_keywords, c, t, 2.0);
                             }
                             if !is_suppressed_meta(&signals, &vid, cid.as_deref(), t, ch_title.as_deref()) {
                                 add_title_keywords(&mut signals.keyword_weights, t, 2.0);
-                                liked_seeds.push(vid);
+                                add_title_bigrams(&mut signals.bigram_weights, t, 2.2);
+                                liked_candidates.push((vid, t.to_string()));
                             }
                         }
                         _ => {}
@@ -1609,121 +1818,779 @@ impl Database {
             }
         }
 
-        // 6. Recent watch history (recency-decayed affinity, keywords, watch state, and top seeds).
-        let mut seed_seen = std::collections::HashSet::new();
-        let mut watch_seeds: Vec<String> = Vec::new();
+        // 6. Dual-horizon watch history (21d long-term + 2h short-term + watch-time & bounce weighting).
+        let mut session_seeds = Vec::new();
+        let mut seed_pool: Vec<(String, String, f64)> = Vec::new();
+        let mut seed_seen = HashSet::new();
+        let mut duration_counts = [0.0f64; 4];
+
         if let Ok(mut stmt) = conn.prepare_cached(
-            "SELECT wp.video_id, COALESCE(v.channel_id, wp.channel_id), wp.percent,
-                    wp.is_watched, wp.last_watched_at, v.title, v.channel_title
+            "SELECT wp.video_id, COALESCE(v.channel_id, wp.channel_id), wp.watched_seconds,
+                    COALESCE(NULLIF(wp.duration_seconds, 0), v.duration_seconds, 0),
+                    wp.percent, wp.is_watched, wp.last_watched_at, v.title, v.channel_title
              FROM watch_progress wp
              LEFT JOIN videos v ON v.id = wp.video_id
              WHERE wp.account_id = ?1
              ORDER BY wp.last_watched_at DESC
-             LIMIT 120;",
+             LIMIT 300;",
         ) {
             if let Ok(rows) = stmt.query_map(params![account_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
-                    r.get::<_, i64>(2)?.clamp(0, 100) as u8,
-                    r.get::<_, i64>(3)? != 0,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, i64>(2)?.max(0) as u64,
+                    r.get::<_, i64>(3)?.max(0) as u64,
+                    r.get::<_, i64>(4)?.clamp(0, 100) as u8,
+                    r.get::<_, i64>(5)? != 0,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             }) {
                 for row in rows.flatten() {
-                    let (vid, cid, pct, is_watched, last_watched_at, title, ch_title) = row;
+                    let (vid, cid, watched_secs, dur_secs, pct, is_watched, last_watched_at, title, ch_title) = row;
                     if is_watched || pct >= 85 {
                         signals.watched_video_ids.insert(vid.clone());
                     } else if pct >= 1 {
                         signals.in_progress_video_ids.insert(vid.clone(), pct);
                     }
 
-                    let age_days = ((now - last_watched_at).max(0) as f64) / 86_400.0;
-                    // Exponential recency decay with a 14-day half-life.
-                    let recency = (-age_days * std::f64::consts::LN_2 / 14.0).exp();
-                    let completion = (pct as f64 / 100.0).max(0.15);
-                    let weight = 1.6 * recency * completion;
+                    let age_secs = (now - last_watched_at).max(0) as f64;
+                    let age_days = age_secs / 86_400.0;
+                    let age_hours = age_secs / 3_600.0;
+                    let recency_long = (-age_days * std::f64::consts::LN_2 / 21.0).exp();
+                    let recency_short = if age_hours <= 6.0 {
+                        (-age_hours * std::f64::consts::LN_2 / 2.0).exp()
+                    } else {
+                        0.0
+                    };
+
+                    // Early-bounce penalty on long-ish videos (<15% and <30s on >=4m video).
+                    let is_early_bounce = pct < 15 && dur_secs >= 240 && watched_secs < 30;
+                    let t = title.as_deref().unwrap_or("");
+
+                    if is_early_bounce {
+                        if let Some(ref c) = cid {
+                            *signals.channel_affinity.entry(c.clone()).or_insert(0.0) -= 0.8;
+                        }
+                        continue;
+                    }
+
+                    let watched_mins = (watched_secs as f64 / 60.0).clamp(0.5, 45.0).sqrt();
+                    let completion = (pct as f64 / 100.0).max(0.18);
+                    let weight = 1.2 * recency_long * completion * watched_mins.max(0.8);
 
                     if let Some(ref c) = cid {
                         if !signals.disliked_video_ids.contains(&vid) {
                             *signals.channel_affinity.entry(c.clone()).or_insert(0.0) += weight;
+                            if recency_short > 0.0 {
+                                *signals.short_term_channel_affinity.entry(c.clone()).or_insert(0.0) +=
+                                    2.5 * recency_short * completion;
+                            }
+                            record_ch_kws(&mut channel_keywords, c, t, weight);
                         }
                     }
 
-                    let t = title.as_deref().unwrap_or("");
+                    if pct >= 50 || is_watched {
+                        if let Some(band) = duration_band(if dur_secs > 0 { Some(dur_secs) } else { None }) {
+                            duration_counts[band] += recency_long;
+                        }
+                    }
+
                     if pct >= 25 && !is_suppressed_meta(&signals, &vid, cid.as_deref(), t, ch_title.as_deref()) {
                         add_title_keywords(&mut signals.keyword_weights, t, weight);
-                        if watch_seeds.len() < 4 && seed_seen.insert(vid.clone()) {
-                            watch_seeds.push(vid);
+                        add_title_bigrams(&mut signals.bigram_weights, t, weight * 1.15);
+                        if recency_short > 0.0 {
+                            add_title_keywords(&mut signals.short_term_keywords, t, 2.0 * recency_short);
+                            if age_hours <= 2.0 && session_seeds.len() < 3 && seed_seen.insert(vid.clone()) {
+                                session_seeds.push(vid.clone());
+                            }
                         }
+                        seed_pool.push((vid, t.to_string(), weight));
                     }
                 }
             }
         }
 
-        // 7. Want to Watch (saved intent signal).
-        let mut saved_seeds: Vec<String> = Vec::new();
+        // Normalize learned duration band preference into [-1.5, +4.5].
+        let total_dur: f64 = duration_counts.iter().sum();
+        if total_dur >= 2.0 {
+            for (i, &c) in duration_counts.iter().enumerate() {
+                let share = c / total_dur;
+                signals.duration_band_weights[i] = ((share - 0.25) * 12.0).clamp(-1.5, 4.5);
+            }
+        }
+
+        // 7. Recent search events inform short-term session intent.
         if let Ok(mut stmt) = conn.prepare_cached(
-            "SELECT w.video_id, v.channel_id, v.title, v.channel_title
+            "SELECT query, searched_at FROM search_events WHERE account_id = ?1 ORDER BY searched_at DESC LIMIT 20;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            }) {
+                let mut seen_q = HashSet::new();
+                for (q, ts) in rows.flatten() {
+                    let norm = q.trim().to_lowercase();
+                    if norm.is_empty() {
+                        continue;
+                    }
+                    let age_hours = ((now - ts).max(0) as f64) / 3_600.0;
+                    if age_hours <= 24.0 {
+                        let decay = (-age_hours * std::f64::consts::LN_2 / 4.0).exp();
+                        add_title_keywords(&mut signals.short_term_keywords, &norm, 2.2 * decay);
+                    }
+                    if signals.recent_search_queries.len() < 4 && seen_q.insert(norm) {
+                        signals.recent_search_queries.push(q.trim().to_string());
+                    }
+                }
+            }
+        }
+
+        // 8. Want to Watch & local Watch Later (`WL`) saved intent signals + recall pool.
+        let mut saved_candidates: Vec<(String, String)> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT
+                v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
+                v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
+                v.published_text, v.is_live, v.is_short, COALESCE(wp.percent, 0),
+                v.is_ai_generated, v.ai_score, v.ai_reasons, COALESCE(uo.user_ai_report, 0),
+                w.added_at
              FROM want_to_watch w
-             LEFT JOIN videos v ON v.id = w.video_id
+             INNER JOIN videos v ON v.id = w.video_id
+             LEFT JOIN watch_progress wp ON wp.video_id = v.id AND wp.account_id = ?1
+             LEFT JOIN user_ai_overrides uo ON uo.video_id = v.id AND uo.account_id = ?1
              WHERE w.account_id = ?1
              ORDER BY w.added_at DESC
              LIMIT 60;",
         ) {
-            if let Ok(rows) = stmt.query_map(params![account_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
+            if let Ok(rows) = stmt.query_map(params![account_id], |row| {
+                Ok(VideoSummary {
+                    id: row.get(0)?,
+                    channel_id: row.get(1)?,
+                    channel_title: row.get(2)?,
+                    channel_avatar_url: row.get(3)?,
+                    title: row.get(4)?,
+                    thumbnail_url: row.get(5)?,
+                    duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                    duration_text: row.get(7)?,
+                    view_count_text: row.get(8)?,
+                    published_text: row.get(9)?,
+                    is_live: row.get::<_, i64>(10)? != 0,
+                    is_short: row.get::<_, i64>(11)? != 0,
+                    percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                    is_ai_generated: row.get::<_, i64>(13)? != 0,
+                    ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                    ai_reasons: row.get(15)?,
+                    user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                    recommendation_reason: None,
+                    topic_cluster: None,
+                    updated_at: row.get(17)?,
+                })
             }) {
-                for row in rows.flatten() {
-                    let (vid, cid, title, ch_title) = row;
-                    let t = title.as_deref().unwrap_or("");
-                    if let Some(ref c) = cid {
+                for v in rows.flatten() {
+                    if let Some(ref c) = v.channel_id {
                         *signals.channel_affinity.entry(c.clone()).or_insert(0.0) += 1.2;
+                        record_ch_kws(&mut channel_keywords, c, &v.title, 1.3);
                     }
-                    if !is_suppressed_meta(&signals, &vid, cid.as_deref(), t, ch_title.as_deref()) {
-                        add_title_keywords(&mut signals.keyword_weights, t, 1.3);
-                        saved_seeds.push(vid);
+                    if !is_suppressed_meta(&signals, &v.id, v.channel_id.as_deref(), &v.title, v.channel_title.as_deref()) {
+                        add_title_keywords(&mut signals.keyword_weights, &v.title, 1.3);
+                        add_title_bigrams(&mut signals.bigram_weights, &v.title, 1.4);
+                        saved_candidates.push((v.id.clone(), v.title.clone()));
+                        if v.percent_watched < 85 && signals.saved_intent_videos.len() < 16 {
+                            signals.saved_intent_videos.push(v);
+                        }
                     }
                 }
             }
         }
 
-        // Assemble up to 4 clean seeds: recent engaged watches -> likes -> want to watch.
-        let mut final_seeds = Vec::new();
-        let mut used_seeds = std::collections::HashSet::new();
-        for vid in watch_seeds
-            .into_iter()
-            .chain(liked_seeds)
-            .chain(saved_seeds)
-        {
-            if final_seeds.len() >= 4 {
-                break;
-            }
-            if used_seeds.insert(vid.clone()) {
-                final_seeds.push(vid);
+        // Also pull unfinished Continue Watching (`15..84%`) videos into saved intent recall.
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT
+                v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
+                v.thumbnail_url, COALESCE(v.duration_seconds, wp.duration_seconds), v.duration_text,
+                v.view_count_text, v.published_text, v.is_live, v.is_short, wp.percent,
+                v.is_ai_generated, v.ai_score, v.ai_reasons, COALESCE(uo.user_ai_report, 0),
+                wp.last_watched_at
+             FROM watch_progress wp
+             INNER JOIN videos v ON v.id = wp.video_id
+             LEFT JOIN user_ai_overrides uo ON uo.video_id = v.id AND uo.account_id = ?1
+             WHERE wp.account_id = ?1 AND wp.percent >= 15 AND wp.percent < 85
+             ORDER BY wp.last_watched_at DESC
+             LIMIT 12;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |row| {
+                Ok(VideoSummary {
+                    id: row.get(0)?,
+                    channel_id: row.get(1)?,
+                    channel_title: row.get(2)?,
+                    channel_avatar_url: row.get(3)?,
+                    title: row.get(4)?,
+                    thumbnail_url: row.get(5)?,
+                    duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                    duration_text: row.get(7)?,
+                    view_count_text: row.get(8)?,
+                    published_text: row.get(9)?,
+                    is_live: row.get::<_, i64>(10)? != 0,
+                    is_short: row.get::<_, i64>(11)? != 0,
+                    percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                    is_ai_generated: row.get::<_, i64>(13)? != 0,
+                    ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                    ai_reasons: row.get(15)?,
+                    user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                    recommendation_reason: None,
+                    topic_cluster: None,
+                    updated_at: row.get(17)?,
+                })
+            }) {
+                let existing_ids: HashSet<String> =
+                    signals.saved_intent_videos.iter().map(|v| v.id.clone()).collect();
+                for v in rows.flatten() {
+                    if !existing_ids.contains(&v.id)
+                        && !is_suppressed_meta(&signals, &v.id, v.channel_id.as_deref(), &v.title, v.channel_title.as_deref())
+                        && signals.saved_intent_videos.len() < 24
+                    {
+                        signals.saved_intent_videos.push(v);
+                    }
+                }
             }
         }
-        signals.seed_video_ids = final_seeds;
 
-        trim_keyword_weights(&mut signals.keyword_weights, 80);
+        // 9. Feed impressions memory.
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT video_id, shown_count, last_shown_at, clicked
+             FROM feed_impressions
+             WHERE account_id = ?1;",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![account_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?.max(0) as u32,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                ))
+            }) {
+                for (vid, count, ts, clicked) in rows.flatten() {
+                    signals.impressions.insert(vid, (count, ts, clicked));
+                }
+            }
+        }
+
+        // 10. Trim keyword/bigram tables and build 6–12 interest clusters.
+        trim_keyword_weights(&mut signals.keyword_weights, 100);
+        trim_keyword_weights(&mut signals.bigram_weights, 60);
+        trim_keyword_weights(&mut signals.short_term_keywords, 40);
+        signals.interest_clusters = build_interest_clusters(
+            &signals.keyword_weights,
+            &signals.bigram_weights,
+            &channel_keywords,
+            12,
+        );
+
+        // 11. Stratified cluster-diverse seed selection (up to 5 distinct clusters).
+        let mut used_clusters = HashSet::new();
+        let mut cluster_seeds: Vec<(String, String)> = Vec::new();
+        let mut all_seed_cands: Vec<(String, String)> = seed_pool
+            .into_iter()
+            .map(|(vid, title, _)| (vid, title))
+            .chain(liked_candidates)
+            .chain(saved_candidates)
+            .collect();
+
+        for (vid, title) in all_seed_cands.drain(..) {
+            if cluster_seeds.len() >= 5 {
+                break;
+            }
+            if seed_seen.contains(&vid) {
+                continue;
+            }
+            let lower = title.to_lowercase();
+            let matched_cl = signals
+                .interest_clusters
+                .iter()
+                .find(|cl| cl.keywords.iter().any(|k| lower.contains(k)))
+                .map(|cl| cl.label.clone());
+            if let Some(label) = matched_cl {
+                if used_clusters.insert(label.clone()) && seed_seen.insert(vid.clone()) {
+                    cluster_seeds.push((vid, label));
+                }
+            } else if cluster_seeds.len() < 3 && seed_seen.insert(vid.clone()) {
+                cluster_seeds.push((vid, String::new()));
+            }
+        }
+
+        signals.session_seed_ids = session_seeds;
+        signals.cluster_seed_ids = cluster_seeds;
+        signals.seed_video_ids = signals
+            .session_seed_ids
+            .iter()
+            .cloned()
+            .chain(signals.cluster_seed_ids.iter().map(|(v, _)| v.clone()))
+            .take(8)
+            .collect();
 
         Ok(signals)
     }
 
+    // ---- Local Playlists (`local_playlists` + `local_playlist_items`) ----
+
+    pub fn ensure_system_playlist(
+        &self,
+        account_id: &str,
+        id: &str,
+        title: &str,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT OR IGNORE INTO local_playlists (account_id, id, title, description, thumbnail_url, is_system, created_at, updated_at)
+             VALUES (?1, ?2, ?3, NULL, NULL, 1, ?4, ?4);",
+            params![account_id, id, title, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_local_playlist(
+        &self,
+        account_id: &str,
+        id: &str,
+        title: &str,
+        description: Option<&str>,
+        thumbnail_url: Option<&str>,
+        is_system: bool,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO local_playlists (account_id, id, title, description, thumbnail_url, is_system, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(account_id, id) DO UPDATE SET
+                title = excluded.title,
+                description = COALESCE(excluded.description, local_playlists.description),
+                thumbnail_url = COALESCE(excluded.thumbnail_url, local_playlists.thumbnail_url),
+                updated_at = excluded.updated_at;",
+            params![account_id, id, title, description, thumbnail_url, is_system as i64, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_local_playlists(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::models::LocalPlaylist>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                p.id, p.title, p.description, p.thumbnail_url, p.is_system,
+                COUNT(pi.video_id) AS video_count, p.created_at, p.updated_at
+             FROM local_playlists p
+             LEFT JOIN local_playlist_items pi ON pi.account_id = p.account_id AND pi.playlist_id = p.id
+             WHERE p.account_id = ?1
+             GROUP BY p.account_id, p.id
+             ORDER BY p.is_system DESC, p.updated_at DESC;",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id], |r| {
+                Ok(crate::models::LocalPlaylist {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    description: r.get(2)?,
+                    thumbnail_url: r.get(3)?,
+                    is_system: r.get::<_, i64>(4)? != 0,
+                    video_count: r.get::<_, i64>(5)?.max(0) as usize,
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_local_playlist_videos(
+        &self,
+        account_id: &str,
+        playlist_id: &str,
+        limit: usize,
+    ) -> Result<Vec<VideoSummary>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
+                v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
+                v.published_text, v.is_live, v.is_short,
+                COALESCE(wp.percent, 0),
+                CASE WHEN COALESCE(uo.user_ai_report, 0) = -1 THEN 0
+                     WHEN COALESCE(uo.user_ai_report, 0) = 1 THEN 1
+                     ELSE v.is_ai_generated END,
+                v.ai_score, v.ai_reasons, COALESCE(uo.user_ai_report, 0),
+                pi.added_at
+             FROM local_playlist_items pi
+             INNER JOIN videos v ON v.id = pi.video_id
+             LEFT JOIN watch_progress wp ON wp.video_id = v.id AND wp.account_id = ?1
+             LEFT JOIN user_ai_overrides uo ON uo.video_id = v.id AND uo.account_id = ?1
+             WHERE pi.account_id = ?1 AND pi.playlist_id = ?2
+             ORDER BY pi.position ASC, pi.added_at DESC
+             LIMIT ?3;",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id, playlist_id, limit as i64], |row| {
+                Ok(VideoSummary {
+                    id: row.get(0)?,
+                    channel_id: row.get(1)?,
+                    channel_title: row.get(2)?,
+                    channel_avatar_url: row.get(3)?,
+                    title: row.get(4)?,
+                    thumbnail_url: row.get(5)?,
+                    duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                    duration_text: row.get(7)?,
+                    view_count_text: row.get(8)?,
+                    published_text: row.get(9)?,
+                    is_live: row.get::<_, i64>(10)? != 0,
+                    is_short: row.get::<_, i64>(11)? != 0,
+                    percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                    is_ai_generated: row.get::<_, i64>(13)? != 0,
+                    ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                    ai_reasons: row.get(15)?,
+                    user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                    recommendation_reason: None,
+                    topic_cluster: None,
+                    updated_at: row.get(17)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn add_video_to_local_playlist(
+        &self,
+        account_id: &str,
+        playlist_id: &str,
+        video: &VideoSummary,
+    ) -> Result<()> {
+        if playlist_id == "WL" {
+            self.ensure_system_playlist(account_id, "WL", "Watch Later")?;
+        }
+        self.upsert_video_metadata(video)?;
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let next_pos: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM local_playlist_items WHERE account_id = ?1 AND playlist_id = ?2;",
+            params![account_id, playlist_id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "INSERT INTO local_playlist_items (account_id, playlist_id, video_id, position, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account_id, playlist_id, video_id) DO NOTHING;",
+            params![account_id, playlist_id, video.id, next_pos, now],
+        )?;
+        conn.execute(
+            "UPDATE local_playlists SET thumbnail_url = COALESCE(thumbnail_url, ?3), updated_at = ?4
+             WHERE account_id = ?1 AND id = ?2;",
+            params![account_id, playlist_id, video.thumbnail_url, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_video_from_local_playlist(
+        &self,
+        account_id: &str,
+        playlist_id: &str,
+        video_id: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "DELETE FROM local_playlist_items WHERE account_id = ?1 AND playlist_id = ?2 AND video_id = ?3;",
+            params![account_id, playlist_id, video_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_local_playlist_items(&self, account_id: &str, playlist_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "DELETE FROM local_playlist_items WHERE account_id = ?1 AND playlist_id = ?2;",
+            params![account_id, playlist_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_local_playlist(&self, account_id: &str, playlist_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "DELETE FROM local_playlist_items WHERE account_id = ?1 AND playlist_id = ?2;",
+            params![account_id, playlist_id],
+        )?;
+        conn.execute(
+            "DELETE FROM local_playlists WHERE account_id = ?1 AND id = ?2;",
+            params![account_id, playlist_id],
+        )?;
+        Ok(())
+    }
+
+    // ---- Recommendation Memory & Negative Feedback ----
+
+    pub fn record_feed_impressions(&self, account_id: &str, video_ids: &[String]) -> Result<()> {
+        if video_ids.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp();
+        let mut conn = self.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO feed_impressions (account_id, video_id, shown_count, last_shown_at, clicked)
+                 VALUES (?1, ?2, 1, ?3, 0)
+                 ON CONFLICT(account_id, video_id) DO UPDATE SET
+                    shown_count = feed_impressions.shown_count + 1,
+                    last_shown_at = excluded.last_shown_at;",
+            )?;
+            for vid in video_ids {
+                if !vid.is_empty() {
+                    stmt.execute(params![account_id, vid, now])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record_impression_click(&self, account_id: &str, video_id: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO feed_impressions (account_id, video_id, shown_count, last_shown_at, clicked)
+             VALUES (?1, ?2, 1, ?3, 1)
+             ON CONFLICT(account_id, video_id) DO UPDATE SET
+                clicked = 1,
+                last_shown_at = excluded.last_shown_at;",
+            params![account_id, video_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_not_interested(
+        &self,
+        account_id: &str,
+        video_id: &str,
+        channel_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO not_interested_videos (account_id, video_id, channel_id, reason, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account_id, video_id) DO UPDATE SET
+                channel_id = COALESCE(excluded.channel_id, not_interested_videos.channel_id),
+                reason = COALESCE(excluded.reason, not_interested_videos.reason),
+                created_at = excluded.created_at;",
+            params![account_id, video_id, channel_id, reason, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_not_interested_video_ids(&self, account_id: &str) -> Result<Vec<(String, Option<String>, Option<String>, i64)>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT video_id, channel_id, reason, created_at FROM not_interested_videos WHERE account_id = ?1 ORDER BY created_at DESC;",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_blocked_channel(
+        &self,
+        account_id: &str,
+        channel_id: &str,
+        title: &str,
+        blocked: bool,
+    ) -> Result<Vec<crate::models::BlockedChannel>> {
+        let now = chrono::Utc::now().timestamp();
+        {
+            let conn = self.conn.lock().expect("database mutex poisoned");
+            if blocked {
+                conn.execute(
+                    "INSERT INTO blocked_channels (account_id, channel_id, title, created_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(account_id, channel_id) DO UPDATE SET
+                        title = excluded.title,
+                        created_at = excluded.created_at;",
+                    params![account_id, channel_id, title, now],
+                )?;
+            } else {
+                conn.execute(
+                    "DELETE FROM blocked_channels WHERE account_id = ?1 AND channel_id = ?2;",
+                    params![account_id, channel_id],
+                )?;
+            }
+        }
+        self.list_blocked_channels(account_id)
+    }
+
+    pub fn list_blocked_channels(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::models::BlockedChannel>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT channel_id, title, created_at FROM blocked_channels WHERE account_id = ?1 ORDER BY created_at DESC;",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id], |r| {
+                Ok(crate::models::BlockedChannel {
+                    channel_id: r.get(0)?,
+                    title: r.get(1)?,
+                    created_at: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn record_search_event(&self, account_id: &str, query: &str) -> Result<()> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "INSERT INTO search_events (account_id, query, searched_at) VALUES (?1, ?2, ?3);",
+            params![account_id, trimmed, now],
+        )?;
+        // Keep the latest 100 searches per account.
+        conn.execute(
+            "DELETE FROM search_events
+             WHERE account_id = ?1 AND rowid NOT IN (
+                SELECT rowid FROM search_events WHERE account_id = ?1 ORDER BY searched_at DESC LIMIT 100
+             );",
+            params![account_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_interest_clusters(
+        &self,
+        account_id: &str,
+        clusters: &[crate::models::InterestCluster],
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        let mut conn = self.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM interest_clusters WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO interest_clusters (account_id, cluster_id, label, keywords_json, channel_ids_json, weight, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
+            )?;
+            for cl in clusters {
+                let kws = serde_json::to_string(&cl.keywords).unwrap_or_else(|_| "[]".to_string());
+                let chs = serde_json::to_string(&cl.channel_ids).unwrap_or_else(|_| "[]".to_string());
+                stmt.execute(params![account_id, cl.id, cl.label, kws, chs, cl.weight, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_interest_clusters(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::models::InterestCluster>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT cluster_id, label, keywords_json, channel_ids_json, weight
+             FROM interest_clusters
+             WHERE account_id = ?1
+             ORDER BY weight DESC;",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id], |r| {
+                let kws_json: String = r.get(2)?;
+                let chs_json: String = r.get(3)?;
+                Ok(crate::models::InterestCluster {
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                    keywords: serde_json::from_str(&kws_json).unwrap_or_default(),
+                    channel_ids: serde_json::from_str(&chs_json).unwrap_or_default(),
+                    weight: r.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Returns cached recent uploads from `local_subscriptions` channels for Stage 1 FYP retrieval.
+    pub fn list_cached_channel_uploads_for_subs(
+        &self,
+        account_id: &str,
+        max_total: usize,
+    ) -> Result<Vec<VideoSummary>> {
+        let conn = self.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare_cached(
+            "SELECT
+                v.id, v.channel_id, v.channel_title, v.channel_avatar_url, v.title,
+                v.thumbnail_url, v.duration_seconds, v.duration_text, v.view_count_text,
+                v.published_text, v.is_live, v.is_short, COALESCE(wp.percent, 0),
+                CASE WHEN COALESCE(uo.user_ai_report, 0) = -1 THEN 0
+                     WHEN COALESCE(uo.user_ai_report, 0) = 1 THEN 1
+                     ELSE v.is_ai_generated END,
+                v.ai_score, v.ai_reasons, COALESCE(uo.user_ai_report, 0),
+                v.updated_at
+             FROM videos v
+             INNER JOIN local_subscriptions ls ON ls.account_id = ?1 AND ls.channel_id = v.channel_id
+             LEFT JOIN watch_progress wp ON wp.video_id = v.id AND wp.account_id = ?1
+             LEFT JOIN user_ai_overrides uo ON uo.video_id = v.id AND uo.account_id = ?1
+             WHERE v.is_short = 0
+             ORDER BY v.updated_at DESC
+             LIMIT ?2;",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id, max_total as i64], |row| {
+                Ok(VideoSummary {
+                    id: row.get(0)?,
+                    channel_id: row.get(1)?,
+                    channel_title: row.get(2)?,
+                    channel_avatar_url: row.get(3)?,
+                    title: row.get(4)?,
+                    thumbnail_url: row.get(5)?,
+                    duration_seconds: row.get::<_, Option<i64>>(6)?.map(|d| d.max(0) as u64),
+                    duration_text: row.get(7)?,
+                    view_count_text: row.get(8)?,
+                    published_text: row.get(9)?,
+                    is_live: row.get::<_, i64>(10)? != 0,
+                    is_short: row.get::<_, i64>(11)? != 0,
+                    percent_watched: row.get::<_, i64>(12)?.clamp(0, 100) as u8,
+                    is_ai_generated: row.get::<_, i64>(13)? != 0,
+                    ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
+                    ai_reasons: row.get(15)?,
+                    user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                    recommendation_reason: None,
+                    topic_cluster: None,
+                    updated_at: row.get(17)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn clear_feed_cache(&self) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
-        conn.execute_batch(
-            "
-            DELETE FROM feed_items;
-            DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';
-            ",
+        let account_id = active_account_scope_conn(&conn);
+        let cont_pat = format!("cont:{account_id}:%");
+        let fetched_pat = format!("fetched:{account_id}:%");
+        conn.execute("DELETE FROM feed_items WHERE account_id = ?1;", params![account_id])?;
+        conn.execute(
+            "DELETE FROM meta WHERE key LIKE ?1 OR key LIKE ?2;",
+            params![cont_pat, fetched_pat],
         )?;
         Ok(())
     }
@@ -2143,6 +3010,8 @@ impl Database {
                 ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
                 ai_reasons: row.get(15)?,
                 user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                recommendation_reason: None,
+                topic_cluster: None,
                 updated_at: row.get(17)?,
             })
         };
@@ -2181,7 +3050,7 @@ impl Database {
                 JOIN videos v ON v.id = fi.video_id
                 LEFT JOIN watch_progress wp ON wp.account_id = ?1 AND wp.video_id = v.id
                 LEFT JOIN cached_videos cv ON cv.video_id = v.id AND cv.status IN ('ready', 'downloading', 'queued')
-                WHERE fi.feed_kind = 'subscriptions'
+                WHERE fi.account_id = ?1 AND fi.feed_kind = 'subscriptions'
                   AND cv.video_id IS NULL
                   AND v.is_live = 0
                   AND v.is_short = 0
@@ -2202,7 +3071,7 @@ impl Database {
                 JOIN videos v ON v.id = fi.video_id
                 LEFT JOIN watch_progress wp ON wp.account_id = ?1 AND wp.video_id = v.id
                 LEFT JOIN cached_videos cv ON cv.video_id = v.id AND cv.status IN ('ready', 'downloading', 'queued')
-                WHERE fi.feed_kind = 'home'
+                WHERE fi.account_id = ?1 AND fi.feed_kind = 'home'
                   AND cv.video_id IS NULL
                   AND v.is_live = 0
                   AND v.is_short = 0
@@ -2220,8 +3089,8 @@ impl Database {
                     v.is_ai_generated, v.ai_score, v.ai_reasons, v.user_ai_report, v.updated_at,
                     CASE
                         WHEN EXISTS (SELECT 1 FROM want_to_watch w WHERE w.account_id = ?1 AND w.video_id = v.id) THEN 0
-                        WHEN EXISTS (SELECT 1 FROM feed_items f WHERE f.feed_kind = 'subscriptions' AND f.video_id = v.id) THEN 1
-                        WHEN EXISTS (SELECT 1 FROM feed_items f WHERE f.feed_kind = 'home' AND f.video_id = v.id) THEN 2
+                        WHEN EXISTS (SELECT 1 FROM feed_items f WHERE f.account_id = ?1 AND f.feed_kind = 'subscriptions' AND f.video_id = v.id) THEN 1
+                        WHEN EXISTS (SELECT 1 FROM feed_items f WHERE f.account_id = ?1 AND f.feed_kind = 'home' AND f.video_id = v.id) THEN 2
                         ELSE 3
                     END AS priority
                 FROM videos v
@@ -2324,6 +3193,8 @@ impl Database {
                         ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
                         ai_reasons: row.get(15)?,
                         user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                        recommendation_reason: None,
+                        topic_cluster: None,
                         updated_at: row.get(17)?,
                     })
                 })
@@ -2335,18 +3206,21 @@ impl Database {
         Ok(out)
     }
 
-    /// Exports all user AI override reports (`user_ai_report != 0`).
+    /// Exports all per-account user AI override reports (`user_ai_report != 0`).
     pub fn list_user_ai_overrides(
         &self,
     ) -> Result<Vec<(String, bool, u8, Option<String>, i8)>> {
         let conn = self.conn.lock().expect("database mutex poisoned");
+        let account_id = active_account_scope_conn(&conn);
         let mut stmt = conn.prepare(
-            "SELECT id, is_ai_generated, ai_score, ai_reasons, user_ai_report
-             FROM videos
-             WHERE user_ai_report != 0;",
+            "SELECT uo.video_id, COALESCE(v.is_ai_generated, 0), COALESCE(v.ai_score, 0),
+                    v.ai_reasons, uo.user_ai_report
+             FROM user_ai_overrides uo
+             LEFT JOIN videos v ON v.id = uo.video_id
+             WHERE uo.account_id = ?1 AND uo.user_ai_report != 0;",
         )?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![account_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)? != 0,
@@ -2359,35 +3233,29 @@ impl Database {
         Ok(rows)
     }
 
-    /// Clears the active account's local subscriptions, watch progress, want-to-watch,
-    /// ratings, muted topics, and flagged AI channels (used by `replace` import mode).
+    /// Clears the active account's scoped data (used by `replace` import mode).
     pub fn clear_active_account_transfer_data(&self, account_id: &str) -> Result<()> {
         let conn = self.conn.lock().expect("database mutex poisoned");
-        conn.execute(
+        for sql in [
             "DELETE FROM local_subscriptions WHERE account_id = ?1;",
-            params![account_id],
-        )?;
-        conn.execute(
             "DELETE FROM watch_progress WHERE account_id = ?1;",
-            params![account_id],
-        )?;
-        conn.execute(
             "DELETE FROM want_to_watch WHERE account_id = ?1;",
-            params![account_id],
-        )?;
-        conn.execute(
             "DELETE FROM local_ratings WHERE account_id = ?1;",
-            params![account_id],
-        )?;
-        conn.execute("DELETE FROM muted_topics;", [])?;
-        conn.execute("DELETE FROM ai_channels;", [])?;
+            "DELETE FROM muted_topics WHERE account_id = ?1;",
+            "DELETE FROM ai_channels WHERE account_id = ?1;",
+            "DELETE FROM user_ai_overrides WHERE account_id = ?1;",
+            "DELETE FROM local_playlist_items WHERE account_id = ?1;",
+            "DELETE FROM local_playlists WHERE account_id = ?1;",
+            "DELETE FROM blocked_channels WHERE account_id = ?1;",
+            "DELETE FROM not_interested_videos WHERE account_id = ?1;",
+        ] {
+            conn.execute(sql, params![account_id])?;
+        }
         Ok(())
     }
 
-    /// Resets the active account's local data (subscriptions, watch history, want-to-watch,
-    /// ratings, muted topics, flagged AI channels, user AI overrides, AI channel playlists,
-    /// and cached feed lists) while preserving the account record, sessions, access lock,
-    /// smart-cache config/files, and bandwidth telemetry.
+    /// Resets the active account's local data while preserving the account record,
+    /// other accounts, access lock, smart-cache config/files, and bandwidth telemetry.
     pub fn reset_local_account_data_rows(
         &self,
         account_id: &str,
@@ -2411,23 +3279,58 @@ impl Database {
             "DELETE FROM local_ratings WHERE account_id = ?1;",
             params![account_id],
         )?;
-        let muted = tx.execute("DELETE FROM muted_topics;", [])?;
-        let ai_channels = tx.execute("DELETE FROM ai_channels;", [])?;
+        let muted = tx.execute(
+            "DELETE FROM muted_topics WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        let ai_channels = tx.execute(
+            "DELETE FROM ai_channels WHERE account_id = ?1;",
+            params![account_id],
+        )?;
         let ai_overrides = tx.execute(
-            "UPDATE videos
-             SET user_ai_report = 0, is_ai_generated = 0, ai_score = 0, ai_reasons = NULL, ai_checked = 0
-             WHERE user_ai_report != 0;",
-            [],
+            "DELETE FROM user_ai_overrides WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM local_playlist_items WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM local_playlists WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM feed_impressions WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM not_interested_videos WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM blocked_channels WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM interest_clusters WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM search_events WHERE account_id = ?1;",
+            params![account_id],
         )?;
         let ai_playlists =
             tx.execute("DELETE FROM meta WHERE key LIKE 'ai_playlists:%';", [])?;
 
-        tx.execute("DELETE FROM feed_items;", [])?;
-        tx.execute("DELETE FROM channels;", [])?;
-        tx.execute("UPDATE videos SET percent_watched = 0;", [])?;
         tx.execute(
-            "DELETE FROM meta WHERE key LIKE 'cont:%' OR key LIKE 'fetched:%';",
-            [],
+            "DELETE FROM feed_items WHERE account_id = ?1;",
+            params![account_id],
+        )?;
+        let cont_pat = format!("cont:{account_id}:%");
+        let fetched_pat = format!("fetched:{account_id}:%");
+        tx.execute(
+            "DELETE FROM meta WHERE key LIKE ?1 OR key LIKE ?2;",
+            params![cont_pat, fetched_pat],
         )?;
 
         tx.commit()?;
@@ -2523,6 +3426,8 @@ impl Database {
                     ai_score: row.get::<_, i64>(14)?.clamp(0, 100) as u8,
                     ai_reasons: row.get(15)?,
                     user_ai_report: row.get::<_, i64>(16)?.clamp(-1, 1) as i8,
+                    recommendation_reason: None,
+                    topic_cluster: None,
                     updated_at: row.get(17)?,
                 })
             })?
@@ -2622,12 +3527,13 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         );
 
         CREATE TABLE IF NOT EXISTS feed_items (
+            account_id TEXT NOT NULL DEFAULT '',
             feed_kind TEXT NOT NULL,
             scope_key TEXT NOT NULL DEFAULT '',
             position INTEGER NOT NULL,
             video_id TEXT NOT NULL,
             fetched_at INTEGER NOT NULL,
-            PRIMARY KEY (feed_kind, scope_key, position)
+            PRIMARY KEY (account_id, feed_kind, scope_key, position)
         );
 
         CREATE INDEX IF NOT EXISTS idx_feed_items_video ON feed_items(video_id);
@@ -2702,9 +3608,11 @@ fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS ai_channels (
-            channel_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL DEFAULT '',
+            channel_id TEXT NOT NULL,
             title TEXT NOT NULL,
-            reported_at INTEGER NOT NULL
+            reported_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, channel_id)
         );
 
         CREATE TABLE IF NOT EXISTS want_to_watch (
@@ -2739,11 +3647,12 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_local_ratings_account ON local_ratings(account_id);
 
         CREATE TABLE IF NOT EXISTS muted_topics (
-            topic TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL DEFAULT '',
+            topic TEXT NOT NULL,
             source_video_id TEXT,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, topic)
         );
-        CREATE INDEX IF NOT EXISTS idx_muted_topics_created ON muted_topics(created_at DESC);
 
         CREATE TABLE IF NOT EXISTS bandwidth_hourly (
             hour_bucket INTEGER PRIMARY KEY,
@@ -2872,6 +3781,214 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         ",
     )?;
 
+    // ---- Schema v10 Migration: Local-First Accounts, Per-Account Isolation & Recommendation Tables ----
+    let table_has_col = |table: &str, col: &str| -> Result<bool> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table});"))?;
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(names.iter().any(|n| n == col))
+    };
+
+    // Convert any legacy Google accounts into Local Accounts (`is_local = 1, is_premium = 0`).
+    conn.execute("UPDATE accounts SET is_local = 1, is_premium = 0 WHERE is_local = 0;", [])?;
+
+    // Migrate legacy global subscribed channels into active account's `local_subscriptions`.
+    conn.execute(
+        "INSERT OR IGNORE INTO local_subscriptions (
+            account_id, channel_id, title, handle, avatar_url, banner_url,
+            subscriber_count_text, has_new_content, is_live, updated_at
+        )
+        SELECT
+            COALESCE(
+                (SELECT value FROM meta WHERE key = 'active_account_id'),
+                (SELECT id FROM accounts ORDER BY updated_at DESC LIMIT 1),
+                ''
+            ),
+            id, title, handle, avatar_url, banner_url,
+            subscriber_count_text, has_new_content, is_live, updated_at
+        FROM channels
+        WHERE is_subscribed = 1;",
+        [],
+    )?;
+
+    if !table_has_col("feed_items", "account_id")? {
+        conn.execute_batch(
+            "
+            ALTER TABLE feed_items RENAME TO feed_items_old;
+            CREATE TABLE feed_items (
+                account_id TEXT NOT NULL DEFAULT '',
+                feed_kind TEXT NOT NULL,
+                scope_key TEXT NOT NULL DEFAULT '',
+                position INTEGER NOT NULL,
+                video_id TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL,
+                PRIMARY KEY (account_id, feed_kind, scope_key, position)
+            );
+            INSERT OR IGNORE INTO feed_items (account_id, feed_kind, scope_key, position, video_id, fetched_at)
+            SELECT
+                COALESCE(
+                    (SELECT value FROM meta WHERE key = 'active_account_id'),
+                    (SELECT id FROM accounts ORDER BY updated_at DESC LIMIT 1),
+                    ''
+                ),
+                feed_kind, scope_key, position, video_id, fetched_at
+            FROM feed_items_old;
+            DROP TABLE feed_items_old;
+            CREATE INDEX IF NOT EXISTS idx_feed_items_video ON feed_items(video_id);
+            ",
+        )?;
+    }
+
+    if !table_has_col("muted_topics", "account_id")? {
+        conn.execute_batch(
+            "
+            ALTER TABLE muted_topics RENAME TO muted_topics_old;
+            CREATE TABLE muted_topics (
+                account_id TEXT NOT NULL DEFAULT '',
+                topic TEXT NOT NULL,
+                source_video_id TEXT,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (account_id, topic)
+            );
+            INSERT OR IGNORE INTO muted_topics (account_id, topic, source_video_id, created_at)
+            SELECT
+                COALESCE(
+                    (SELECT value FROM meta WHERE key = 'active_account_id'),
+                    (SELECT id FROM accounts ORDER BY updated_at DESC LIMIT 1),
+                    ''
+                ),
+                topic, source_video_id, created_at
+            FROM muted_topics_old;
+        DROP TABLE muted_topics_old;
+        ",
+        )?;
+    }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_muted_topics_created ON muted_topics(account_id, created_at DESC);",
+        [],
+    )?;
+
+    if !table_has_col("ai_channels", "account_id")? {
+        conn.execute_batch(
+            "
+            ALTER TABLE ai_channels RENAME TO ai_channels_old;
+            CREATE TABLE ai_channels (
+                account_id TEXT NOT NULL DEFAULT '',
+                channel_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                reported_at INTEGER NOT NULL,
+                PRIMARY KEY (account_id, channel_id)
+            );
+            INSERT OR IGNORE INTO ai_channels (account_id, channel_id, title, reported_at)
+            SELECT
+                COALESCE(
+                    (SELECT value FROM meta WHERE key = 'active_account_id'),
+                    (SELECT id FROM accounts ORDER BY updated_at DESC LIMIT 1),
+                    ''
+                ),
+                channel_id, title, reported_at
+            FROM ai_channels_old;
+            DROP TABLE ai_channels_old;
+            ",
+        )?;
+    }
+
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS user_ai_overrides (
+            account_id TEXT NOT NULL DEFAULT '',
+            video_id TEXT NOT NULL,
+            user_ai_report INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, video_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS local_playlists (
+            account_id TEXT NOT NULL DEFAULT '',
+            id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            thumbnail_url TEXT,
+            is_system INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, id)
+        );
+
+        CREATE TABLE IF NOT EXISTS local_playlist_items (
+            account_id TEXT NOT NULL DEFAULT '',
+            playlist_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, playlist_id, video_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_local_pl_items ON local_playlist_items(account_id, playlist_id, position ASC);
+
+        CREATE TABLE IF NOT EXISTS feed_impressions (
+            account_id TEXT NOT NULL DEFAULT '',
+            video_id TEXT NOT NULL,
+            shown_count INTEGER NOT NULL DEFAULT 1,
+            last_shown_at INTEGER NOT NULL,
+            clicked INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (account_id, video_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_feed_impressions_recent ON feed_impressions(account_id, last_shown_at DESC);
+
+        CREATE TABLE IF NOT EXISTS not_interested_videos (
+            account_id TEXT NOT NULL DEFAULT '',
+            video_id TEXT NOT NULL,
+            channel_id TEXT,
+            reason TEXT,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, video_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS blocked_channels (
+            account_id TEXT NOT NULL DEFAULT '',
+            channel_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, channel_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS interest_clusters (
+            account_id TEXT NOT NULL DEFAULT '',
+            cluster_id TEXT NOT NULL,
+            label TEXT NOT NULL,
+            keywords_json TEXT NOT NULL DEFAULT '[]',
+            channel_ids_json TEXT NOT NULL DEFAULT '[]',
+            weight REAL NOT NULL DEFAULT 0.0,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, cluster_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS search_events (
+            account_id TEXT NOT NULL DEFAULT '',
+            query TEXT NOT NULL,
+            searched_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_search_events_recent ON search_events(account_id, searched_at DESC);
+        ",
+    )?;
+
+    // Backfill legacy global `videos.user_ai_report` into per-account `user_ai_overrides`.
+    conn.execute(
+        "INSERT OR IGNORE INTO user_ai_overrides (account_id, video_id, user_ai_report, updated_at)
+         SELECT
+            COALESCE(
+                (SELECT value FROM meta WHERE key = 'active_account_id'),
+                (SELECT id FROM accounts ORDER BY updated_at DESC LIMIT 1),
+                ''
+            ),
+            id, user_ai_report, updated_at
+         FROM videos
+         WHERE user_ai_report != 0;",
+        [],
+    )?;
+
     conn.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
@@ -2957,6 +4074,8 @@ mod tests {
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: 100,
         };
         let v2 = VideoSummary {
@@ -3016,6 +4135,8 @@ mod tests {
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: 100,
         };
 
@@ -3101,6 +4222,8 @@ mod tests {
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: 100,
         };
         db.upsert_video_metadata(&v_alice).unwrap();
@@ -3176,6 +4299,8 @@ mod tests {
             ai_score: 0,
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: 100,
         };
         let v_short = VideoSummary {
@@ -3260,6 +4385,8 @@ mod tests {
             ai_score: if is_ai { 100 } else { 0 },
             ai_reasons: None,
             user_ai_report: 0,
+            recommendation_reason: None,
+            topic_cluster: None,
             updated_at: now,
         };
 
@@ -3315,5 +4442,62 @@ mod tests {
         assert!(signals.keyword_weights.contains_key("rust"));
         assert!(signals.keyword_weights.contains_key("tokio"));
         assert!(!signals.keyword_weights.contains_key("crypto"));
+    }
+
+    #[test]
+    fn schema_v10_migrates_legacy_google_account_and_isolates_per_account_tables() {
+        let dir = std::env::temp_dir().join(format!(
+            "yt-rust-v10-mig-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("yt-rust.db");
+
+        // Seed a minimal pre-v10 (schema v9) database with a Google account & global tables.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO meta (key, value) VALUES ('schema_version', '9'), ('active_account_id', '@legacy');
+                CREATE TABLE accounts (id TEXT PRIMARY KEY, display_name TEXT NOT NULL, handle TEXT, avatar_url TEXT, is_premium INTEGER NOT NULL DEFAULT 0, is_local INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+                INSERT INTO accounts VALUES ('@legacy', 'Legacy User', '@legacy', NULL, 1, 0, 100);
+                CREATE TABLE channels (id TEXT PRIMARY KEY, title TEXT NOT NULL, handle TEXT, avatar_url TEXT, banner_url TEXT, subscriber_count_text TEXT, is_subscribed INTEGER NOT NULL DEFAULT 0, has_new_content INTEGER NOT NULL DEFAULT 0, is_live INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+                INSERT INTO channels VALUES ('UCsub1', 'Sub One', '@sub1', NULL, NULL, NULL, 1, 0, 0, 100);
+                CREATE TABLE videos (id TEXT PRIMARY KEY, channel_id TEXT, channel_title TEXT, channel_avatar_url TEXT, title TEXT NOT NULL, thumbnail_url TEXT, duration_seconds INTEGER, duration_text TEXT, view_count_text TEXT, published_text TEXT, is_live INTEGER NOT NULL DEFAULT 0, is_short INTEGER NOT NULL DEFAULT 0, percent_watched INTEGER NOT NULL DEFAULT 0, is_ai_generated INTEGER NOT NULL DEFAULT 0, ai_score INTEGER NOT NULL DEFAULT 0, ai_reasons TEXT, user_ai_report INTEGER NOT NULL DEFAULT 0, ai_checked INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+                INSERT INTO videos VALUES ('vid1', 'UCsub1', 'Sub One', NULL, 'Rust Video', NULL, 300, '5:00', NULL, NULL, 0, 0, 0, 0, 0, NULL, -1, 1, 100);
+                CREATE TABLE feed_items (feed_kind TEXT NOT NULL, scope_key TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, video_id TEXT NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY (feed_kind, scope_key, position));
+                INSERT INTO feed_items VALUES ('home', '', 0, 'vid1', 100);
+                CREATE TABLE ai_channels (channel_id TEXT PRIMARY KEY, title TEXT NOT NULL, reported_at INTEGER NOT NULL);
+                INSERT INTO ai_channels VALUES ('UCai', 'AI Chan', 100);
+                CREATE TABLE muted_topics (topic TEXT PRIMARY KEY, source_video_id TEXT, created_at INTEGER NOT NULL);
+                INSERT INTO muted_topics VALUES ('spam', NULL, 100);
+                CREATE TABLE watch_progress (account_id TEXT NOT NULL DEFAULT '', video_id TEXT NOT NULL, channel_id TEXT, watched_seconds INTEGER NOT NULL DEFAULT 0, duration_seconds INTEGER NOT NULL DEFAULT 0, percent INTEGER NOT NULL DEFAULT 0, is_watched INTEGER NOT NULL DEFAULT 0, last_watched_at INTEGER NOT NULL, synced_to_google INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, video_id));
+                CREATE TABLE want_to_watch (account_id TEXT NOT NULL DEFAULT '', video_id TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (account_id, video_id));
+                ",
+            ).unwrap();
+        }
+
+        let db = Database::open(&db_path).expect("migrate v9 -> v10");
+        assert!(dir.join("yt-rust.db.bak-v9").exists());
+        assert_eq!(db.health().unwrap().schema_version, 10);
+
+        let active = db.get_active_account().unwrap().unwrap();
+        assert!(active.is_local);
+        assert!(!active.is_premium);
+        assert_eq!(db.load_local_subscriptions("@legacy").unwrap().len(), 1);
+        assert_eq!(db.list_muted_topics().unwrap().len(), 1);
+        assert_eq!(db.list_flagged_ai_channels().unwrap().len(), 1);
+        assert_eq!(db.list_user_ai_overrides().unwrap().len(), 1);
+
+        // Second local account must NOT see @legacy's scoped rows.
+        let second = db.create_local_account("Second", None, None).unwrap();
+        assert!(db.list_muted_topics().unwrap().is_empty());
+        assert!(db.list_flagged_ai_channels().unwrap().is_empty());
+        assert!(db.list_user_ai_overrides().unwrap().is_empty());
+        assert!(db.load_feed_page(FeedKind::Home, "", 50).unwrap().0.is_empty());
+        assert!(db.load_local_subscriptions(&second.id).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

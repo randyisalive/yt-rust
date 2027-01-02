@@ -3,6 +3,57 @@
 All notable changes to `yt-rust` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2027-01-02 — Local-First Accounts, Ephemeral Google Data Import & YouTube-Style For You Engine
+
+### Added
+- **Ephemeral Connect-to-Import Google / YouTube Pipeline (`crates/yt-core/src/google_import.rs`, `src-tauri/src/commands/auth.rs`, `src-tauri/src/commands/data.rs`, `crates/yt-server/src/lib.rs`, `src/lib/takeoutZip.ts`)**:
+  - Added read-only `GoogleImportManager` and `run_google_import` holding `GoogleSession` strictly in memory for the duration of an import job, calling `session.wipe()` (and wiping on `Drop`) without ever persisting Google cookies or tokens to `sessions.json` or the OS Keychain.
+  - On desktop (`src-tauri`), added an isolated `google-import-auth` WebView (`start_google_import_auth`) that clears browsing data before opening and immediately upon capturing cookies in memory, closes the auth window, executes the import, emits live `import:progress` events, and wipes the in-memory session on completion or cancellation.
+  - On `yt-server`, PWA, and `mobile/`, added one-time in-memory cookie-header import (`/api/google_import/start`, `/api/google_import/status`, `/api/google_import/cancel`) alongside offline Google Takeout `.zip` extraction (`src/lib/takeoutZip.ts` via `DecompressionStream`), `subscriptions.csv`, and `watch-history.json` uploads.
+- **Full-Account Google Import Wizard & Dataset Harvester (`src/components/modals/GoogleImportModal.tsx`, `OnboardingView.tsx`, `SettingsView.tsx`, `TopBar.tsx`)**:
+  - Harvests selectable YouTube datasets into the active Local Account with **Merge** or **Replace** conflict resolution, live `import:progress` stage telemetry (counts, HTTP 429 exponential backoff, and 1-click Cancel):
+  - **Profile Identity**: fetches `/youtubei/v1/account/account_menu` to optionally populate local display name, `@handle`, and locally cached avatar via `ThumbnailCache::put`.
+  - **Complete Subscriptions**: combines `/youtubei/v1/guide` with paginated `FEchannels` browse (`fetch_subscribed_channels_paginated` + `parse_channels_browse`) so 100–1,000+ subscribed channels import into `local_subscriptions`.
+  - **Paginated Watch History**: paginates `FEhistory` across configurable depths (Quick ~200, Standard ~1,000, Deep ~5,000 items) into `videos` and `watch_progress`, preserving `percent_watched`, durations, and monotonic `last_watched_at` ordering.
+  - **Liked Videos & Watch Later**: paginates `VLLL` into `local_ratings` (`LIKE`) and `VLWL` into a dedicated local `Watch Later` (`WL`) system playlist.
+  - **User & Saved Playlists**: imports library playlists (`FEplaylist_aggregation` with `FElibrary` fallback) into SQLite `local_playlists` and `local_playlist_items`, records a non-sensitive `last_google_import:{account_id}` summary in `meta`, and immediately rebuilds `interest_clusters` and the Home feed cache.
+- **Per-Account SQLite Isolation & Local Playlists — Schema v10 (`crates/yt-core/src/cache/db.rs`, `models.rs`, `data_transfer.rs`)**:
+  - Automatically backs up pre-v10 databases (`yt-rust.db.bak-v9`) before migrating to `CURRENT_SCHEMA_VERSION = 10`.
+  - Scoped all remaining global personalization tables by `account_id`, migrating `feed_items`, `muted_topics`, `ai_channels`, and new `user_ai_overrides` (decoupled from global `videos.user_ai_report`) to per-account composite primary keys.
+  - Added `local_playlists` and `local_playlist_items` (separating `WL` Watch Later from `WTW` Want to Watch and supporting custom/imported playlists with full CRUD), plus per-account recommendation tables (`feed_impressions`, `not_interested_videos`, `blocked_channels`, `interest_clusters`, and `search_events`).
+- **YouTube.com-Style Stage 1 Multi-Source Candidate Retrieval (`crates/yt-core/src/innertube/client.rs`, `innertube/local_rank.rs`, `innertube/discover.rs`)**:
+  - Expanded `fetch_local_home_pool` into a 5-source concurrent candidate funnel (bounded by Tokio `Semaphore::new(8)`):
+  - **Stratified Co-Visitation Graph Walk (`/youtubei/v1/next`)**: pulls related videos from up to 8 seeds split between **immediate session seeds** (watched in the last 2 hours) and **cluster-diverse seeds** (sampled across distinct interest clusters so binge sessions do not erase other hobbies).
+  - **Indexed Subscription Upload Pool**: combines expanded `select_subscription_sample` rotation (up to 8 channels) with cached uploads from `local_subscriptions` (`list_cached_channel_uploads_for_subs`).
+  - **Topic-Cluster Search Discovery (`/youtubei/v1/search`)**: synthesizes up to 3 targeted search queries from recent searches, top weighted bigrams, and interest clusters to discover **"New to you"** creators.
+  - **Continue Watching & Saved Intent Recall**: surfaces unfinished (`15%..84%`) history items and unplayed `Want to Watch` / `Watch Later` videos.
+  - **Controlled Serendipity Exploration**: blends fresh discovery videos from `FEwhat_to_watch` / `FEtrending` that pass AI, dislike, blocked-channel, and muted-topic filters.
+- **YouTube.com-Style Stage 2 Multi-Objective Satisfaction Ranker (`crates/yt-core/src/innertube/local_rank.rs`, `cache/db.rs`)**:
+  - Upgraded `LocalFeedSignals` and `compute_raw_score` to model **Expected Watch Time + User Satisfaction**:
+  - **Dual-Horizon Affinity**: blends fast-adapting **short-term session intent** (2-hour half-life from recent watches and `search_events`) with stable **long-term core taste** (21-day half-life across watch history, likes, saves, and subscriptions).
+  - **Watch-Time & Early-Bounce Weighting**: rewards real watched minutes and completion ratio, while penalizing early bounces (`<15%` and `<30s` on videos `>=4m`) and repeated unclicked impressions.
+  - **Bigram Phrases & Co-Visitation Topic Clusters**: extracts title bigrams (`extract_title_bigrams`) and builds 6–12 auto-labeled user interest clusters (`build_interest_clusters`), persisted in `interest_clusters`.
+  - **Age-Normalized View Velocity & Duration Affinity**: parses `view_count_text` (`parse_view_count`) and `published_text` into `views / hours_since_upload` breakout scoring and matches learned per-account duration bands (`<4m`, `4–15m`, `15–45m`, `45m+`).
+- **YouTube.com-Style Stage 3 Impression Fatigue, Diversity & Home Topic Chips (`local_rank.rs`, `HomeFeedView.tsx`, `VideoCard.tsx`, `VideoPlayerView.tsx`, `LibraryView.tsx`, `SettingsView.tsx`)**:
+  - **Impression Fatigue & Fresh-on-Refresh**: tracks `(account_id, video_id, shown_count, last_shown_at, clicked)` in `feed_impressions` and decays unclicked repeats so clicking **Refresh** deals fresh candidates.
+  - **Sliding-Window Diversity & Familiar/Discovery Quotas**: enforces max 1 video per channel in top 8 and max 2 per 20, cluster interleaving penalties, and ~60% familiar / ~40% `"New to you"` balance.
+  - **Stateful Personalized Infinite Scroll**: replaced unauthenticated `local:browse:` continuation with stateful `local:fyp:<pool_id>:<offset>` pagination backed by `MemoryCache` and on-demand `fetch_local_home_expansion`.
+  - **Dynamic Home Topic Chips & Negative Feedback Controls**: renders scrollable topic chips on `HomeFeedView.tsx` (`All`, `New to you`, plus auto-generated `cluster:*` chips), adds **Save to Watch Later**, **Not interested**, and **Don't recommend channel** actions on `VideoCard.tsx` and `VideoPlayerView.tsx`, adds a **Don't Recommend Channels** unblock list in `SettingsView.tsx`, adds custom/imported playlist chips in `LibraryView.tsx`, and shows optional **"Why this video?"** reasons when `Stats for nerds` is enabled.
+
+### Changed
+- **Local-Account-Only Runtime & Onboarding Default (`OnboardingView.tsx`, `CreateLocalAccountModal.tsx`, `TopBar.tsx`, `src-tauri/src/commands/auth.rs`, `crates/yt-server/src/lib.rs`, `mobile/`)**:
+  - Made **Create Local Account** (with optional 1-click **Import from Google / YouTube…**) the primary onboarding flow and sole runtime account type across desktop, `yt-server`, PWA, and `mobile/`.
+  - Automatically converts any legacy `is_local = 0` Google account profiles in SQLite into `is_local = 1, is_premium = 0` Local Accounts on Schema v10 migration, migrating legacy subscribed channels and preserving user data locally.
+  - Executed all runtime InnerTube requests (`browse`, `search`, `next`, `player`, `channel`, `playlist`, AI checks, and Smart Downloads) strictly without Google cookies (`session = None`).
+- **Local-First Verification Suite (`crates/yt-core/src/innertube/local_rank.rs`, `cache/db.rs`, `auth/session.rs`)**:
+  - Added unit tests covering `GoogleSession::wipe`, `purge_legacy_session_files`, Schema v9 → v10 migration & per-account isolation, cold-start local accounts, 1,000-item taste profiles & topic chips, binge-session cluster preservation, impression-fatigue rotation, and negative-feedback suppression.
+
+### Removed
+- **Persistent Google Sessions & Two-Way Google Telemetry (`Cargo.toml`, `crates/yt-core/Cargo.toml`, `crates/yt-core/src/auth/session.rs`, `crates/yt-core/src/sync/`, `src/components/modals/ImportCookiesModal.tsx`, `src-tauri/src/commands/*`, `crates/yt-server/src/lib.rs`)**:
+  - Removed `keyring` dependency and persistent Google cookie vault storage (`MultiAccountSessionStore`, `FileSessionStore`, `KeyringSessionStore`), purging legacy `sessions.json` / `session.json` files on startup (`purge_legacy_session_files`).
+  - Removed two-way outbound Google mutations and playback telemetry (`WatchtimeSyncClient` `/api/stats/watchtime` heartbeats, remote `subscription/subscribe|unsubscribe`, and remote `like/like|dislike`), keeping all user activity 100% local.
+  - Replaced legacy `ImportCookiesModal.tsx` and persistent sign-in commands (`start_google_sign_in`, `add_google_account`, `import_cookie_session`, `refresh_account`) with `GoogleImportModal.tsx`.
+
 ## [0.9.2] - 2027-01-02 — Local Ranking, MUI/PWA, Packaging & Server Refactor
 
 ### Added

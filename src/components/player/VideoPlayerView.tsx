@@ -3,6 +3,9 @@ import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import BlockIcon from "@mui/icons-material/Block";
 import BookmarkIcon from "@mui/icons-material/Bookmark";
+import PersonOffOutlinedIcon from "@mui/icons-material/PersonOffOutlined";
+import ThumbDownOffAltOutlinedIcon from "@mui/icons-material/ThumbDownOffAltOutlined";
+import WatchLaterOutlinedIcon from "@mui/icons-material/WatchLaterOutlined";
 import BookmarkBorderOutlinedIcon from "@mui/icons-material/BookmarkBorderOutlined";
 import CheckIcon from "@mui/icons-material/Check";
 import CloseIcon from "@mui/icons-material/Close";
@@ -69,6 +72,9 @@ interface VideoPlayerViewProps {
   onReportAi?: (video: VideoSummary, report: -1 | 0 | 1) => void;
   onFlagChannelAi?: (channelId: string, title: string, flagged: boolean) => void;
   onMuteTopic?: (video: VideoSummary) => void;
+  onNotInterested?: (video: VideoSummary) => void;
+  onBlockChannel?: (channelId: string, channelTitle: string) => void;
+  onAddWatchLater?: (video: VideoSummary) => void;
   isWantToWatch?: boolean;
   onToggleWantToWatch?: (video: VideoSummary, want: boolean) => void;
   onRate?: (rating: "LIKE" | "DISLIKE" | "INDIFFERENT") => void;
@@ -135,6 +141,9 @@ export function VideoPlayerView({
   onReportAi,
   onFlagChannelAi,
   onMuteTopic,
+  onNotInterested,
+  onBlockChannel,
+  onAddWatchLater,
   isWantToWatch = false,
   onToggleWantToWatch,
   onRate,
@@ -739,8 +748,11 @@ export function VideoPlayerView({
       cachedEntry?.status === "queued" ||
       (onCacheVideo && !video.isLive) ||
       onToggleWantToWatch ||
+      onAddWatchLater ||
       onReportAi ||
       onMuteTopic ||
+      onNotInterested ||
+      (onBlockChannel && channelId) ||
       (onFlagChannelAi && channelId),
   );
   const hasActiveCollectionBadge = Boolean(
@@ -1465,6 +1477,39 @@ export function VideoPlayerView({
                               ? `Flagged AI${video.aiReasons ? ` (${video.aiReasons})` : ""} — click to mark Not AI`
                               : "Self-report this video as AI-generated"
                           }
+                          sx={{ flexShrink: 0, bgcolor: "background.paper" }}
+                        />
+                      )}
+
+                      {onAddWatchLater && (
+                        <Chip
+                          variant="outlined"
+                          icon={<WatchLaterOutlinedIcon sx={{ fontSize: 16 }} />}
+                          label="Watch Later"
+                          onClick={() => onAddWatchLater(video)}
+                          title="Save this video to your local Watch Later playlist"
+                          sx={{ flexShrink: 0, bgcolor: "background.paper" }}
+                        />
+                      )}
+
+                      {onNotInterested && (
+                        <Chip
+                          variant="outlined"
+                          icon={<ThumbDownOffAltOutlinedIcon sx={{ fontSize: 16 }} />}
+                          label="Not Interested"
+                          onClick={() => onNotInterested(video)}
+                          title="Hide this video from your local For You recommendations"
+                          sx={{ flexShrink: 0, bgcolor: "background.paper" }}
+                        />
+                      )}
+
+                      {onBlockChannel && channelId && (
+                        <Chip
+                          variant="outlined"
+                          icon={<PersonOffOutlinedIcon sx={{ fontSize: 16 }} />}
+                          label="Don't Rec Channel"
+                          onClick={() => onBlockChannel(channelId, author)}
+                          title="Don't recommend videos from this channel on Home"
                           sx={{ flexShrink: 0, bgcolor: "background.paper" }}
                         />
                       )}
