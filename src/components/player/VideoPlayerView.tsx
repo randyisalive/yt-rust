@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import BlockIcon from "@mui/icons-material/Block";
@@ -192,6 +192,95 @@ export function VideoPlayerView({
   const fsHintTimerRef = useRef<number | null>(null);
   const isDesktopApp = isTauriRuntime();
   const isUsingCached = Boolean(cachedStreamUrl) && !preferOnline;
+  const isCompact = isMini || desktopScrolledPast;
+
+  // Keep the YouTube iframe's own layout box constant across Full <-> Floating <-> Mini
+  // transitions by scaling it with CSS transform. WKWebView shrinks nested cross-origin
+  // iframes by (newW / oldW) when their layout dimensions change dynamically.
+  const [fullStageSize, setFullStageSize] = useState<{ width: number; height: number }>(() => {
+    if (typeof window !== "undefined") {
+      const w = Math.round(Math.min(1180, Math.max(640, window.innerWidth - 280)));
+      return { width: w, height: Math.round((w * 9) / 16) };
+    }
+    return { width: 960, height: 540 };
+  });
+  const [compactStageSize, setCompactStageSize] = useState<{ width: number; height: number }>({
+    width: isMini ? 336 : 352,
+    height: isMini ? 189 : 198,
+  });
+
+  useLayoutEffect(() => {
+    if (!isCompact) {
+      const el = stageWrapRef.current;
+      if (!el) return;
+      const updateFull = () => {
+        const rect = el.getBoundingClientRect();
+        const width = Math.round(rect.width);
+        const height = Math.round(rect.height);
+        if (width >= 100 && height >= 56) {
+          setFullStageSize((prev) =>
+            prev.width === width && prev.height === height ? prev : { width, height },
+          );
+        }
+      };
+      updateFull();
+      if (typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver(updateFull);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+
+    const fallback = { width: isMini ? 336 : 352, height: isMini ? 189 : 198 };
+    const el = containerRef.current;
+    if (!el) {
+      setCompactStageSize(fallback);
+      return;
+    }
+    const updateCompact = () => {
+      const rect = el.getBoundingClientRect();
+      const width = Math.round(rect.width);
+      const height = Math.round(rect.height);
+      if (width >= 100 && height >= 56) {
+        setCompactStageSize((prev) =>
+          prev.width === width && prev.height === height ? prev : { width, height },
+        );
+      } else {
+        setCompactStageSize((prev) =>
+          prev.width === fallback.width && prev.height === fallback.height ? prev : fallback,
+        );
+      }
+    };
+    updateCompact();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateCompact);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isCompact, isMini, video.id]);
+
+  const iframeStyle = useMemo<React.CSSProperties>(() => {
+    if (!isCompact || fullStageSize.width <= 0 || fullStageSize.height <= 0) {
+      return {
+        position: "absolute",
+        top: 0,
+        left: 0,
+        width: "100%",
+        height: "100%",
+        transform: "none",
+        transformOrigin: "top left",
+      };
+    }
+    const sx = compactStageSize.width / fullStageSize.width;
+    const sy = compactStageSize.height / fullStageSize.height;
+    return {
+      position: "absolute",
+      top: 0,
+      left: 0,
+      width: `${fullStageSize.width}px`,
+      height: `${fullStageSize.height}px`,
+      transform: `scale(${sx}, ${sy})`,
+      transformOrigin: "top left",
+    };
+  }, [isCompact, fullStageSize, compactStageSize]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -939,6 +1028,7 @@ export function VideoPlayerView({
               className="player-iframe"
               src={embedUrl}
               title={title}
+              style={iframeStyle}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               allowFullScreen
               referrerPolicy="strict-origin-when-cross-origin"
