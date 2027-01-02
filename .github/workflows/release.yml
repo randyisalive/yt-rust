@@ -109,15 +109,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify updater signing key secret is configured
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "::error::Missing repository secret TAURI_SIGNING_PRIVATE_KEY. Add the contents of ~/.tauri/yt-rust.key under Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -147,13 +138,11 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build, sign updater artifacts & publish GitHub Release
+      - name: Build macOS app & publish GitHub Release
         if: steps.guard.outputs.skip != 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Optional Apple Developer signing & notarization secrets:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -166,10 +155,9 @@ jobs:
           releaseName: "yt-rust ${{ needs.check-release.outputs.tag }}"
           releaseBody: |
             See CHANGELOG.md for full release notes.
-            Download the `.dmg` below for fresh macOS installs, or update existing apps automatically via **yt-rust → Check for Updates…** or the in-app update banner.
+            Download the `.dmg` below for macOS installs.
           releaseDraft: false
           prerelease: false
-          includeUpdaterJson: true
           args: --target universal-apple-darwin --bundles app,dmg
 
       - name: Ensure .dmg installer is attached to GitHub Release

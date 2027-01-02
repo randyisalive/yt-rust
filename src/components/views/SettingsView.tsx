@@ -6,7 +6,6 @@ import CheckIcon from "@mui/icons-material/Check";
 import CodeIcon from "@mui/icons-material/Code";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
 import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
-import DownloadForOfflineOutlinedIcon from "@mui/icons-material/DownloadForOfflineOutlined";
 import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
 import InstallDesktopOutlinedIcon from "@mui/icons-material/InstallDesktopOutlined";
 import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
@@ -72,15 +71,13 @@ import type {
   UserPreferences,
 } from "../../types/app";
 import { DEV_NAV_ITEMS, USER_NAV_ITEMS } from "../layout/Sidebar";
-import { UpdaterStatusPanel } from "../ui/UpdaterStatusPanel";
 
 type SettingsTab =
   | "feeds"
   | "playback"
   | "interface"
   | "smart_cache"
-  | "security"
-  | "updates";
+  | "security";
 
 const STORAGE_SETTINGS_TAB = "yt-rust:settings-tab";
 
@@ -90,7 +87,6 @@ const VALID_SETTINGS_TABS: SettingsTab[] = [
   "interface",
   "smart_cache",
   "security",
-  "updates",
 ];
 
 function readInitialSettingsTab(): SettingsTab {
@@ -550,7 +546,6 @@ export function SettingsView({
       badge: lockStatus.enabled ? "ON" : null,
       badgeOn: lockStatus.enabled,
     },
-    { id: "updates", label: "Updates", icon: DownloadForOfflineOutlinedIcon },
   ];
 
   const storagePct =
@@ -1668,19 +1663,6 @@ export function SettingsView({
               )}
             </Box>
           )}
-        </SectionCard>
-      )}
-
-      {/* Updates */}
-      {activeTab === "updates" && (
-        <SectionCard icon={DownloadForOfflineOutlinedIcon} title="Auto-Updater & GitHub Status">
-          <Box sx={{ py: 1.5, display: "flex", flexDirection: "column", gap: 1.5 }}>
-            <Typography variant="body2" color="text.secondary">
-              Verify whether GitHub Releases, the signed <code>latest.json</code> manifest, and
-              Tauri&apos;s updater plugin are reachable and configured properly for this build.
-            </Typography>
-            <UpdaterStatusPanel />
-          </Box>
         </SectionCard>
       )}
     </Stack>

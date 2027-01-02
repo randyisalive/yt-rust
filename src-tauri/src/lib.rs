@@ -69,7 +69,6 @@ fn resolve_log_dir(data_dir: &std::path::Path) -> PathBuf {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -134,6 +133,41 @@ pub fn run() {
                 video_cache_dir,
             );
             let access_lock = AccessLockManager::new(db.clone());
+
+            #[cfg(debug_assertions)]
+            {
+                let dev_port: u16 = std::env::var("YT_DEV_API_PORT")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(3010);
+                let dev_addr: std::net::SocketAddr = ([127, 0, 0, 1], dev_port).into();
+                let dev_api_state = yt_server::ServerState {
+                    db: db.clone(),
+                    cache: cache.clone(),
+                    thumbnail_cache: thumbnail_cache.clone(),
+                    auth_client: auth_client.clone(),
+                    innertube: innertube.clone(),
+                    player_resolver: player_resolver.clone(),
+                    watchtime_sync: watchtime_sync.clone(),
+                    stream_proxy: stream_proxy.clone(),
+                    smart_cache: smart_cache.clone(),
+                    access_lock: access_lock.clone(),
+                    bandwidth: bandwidth.clone(),
+                    account_sessions: account_sessions.clone(),
+                    session_store: session_store.clone(),
+                    data_dir: data_dir.clone(),
+                    log_dir: log_dir.clone(),
+                };
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = yt_server::serve_api(dev_api_state, dev_addr).await {
+                        warn!(
+                            %dev_addr,
+                            error = %err,
+                            "Dev HTTP API could not bind (another yt-server may already be running)"
+                        );
+                    }
+                });
+            }
 
             app.manage(AppState {
                 db,
@@ -211,16 +245,6 @@ pub fn run() {
                     }
                 }
             });
-
-            // Quiet background update check ~8s after launch (desktop only; never blocks startup).
-            #[cfg(not(debug_assertions))]
-            {
-                let upd_handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-                    commands::system::check_updates_in_background(upd_handle).await;
-                });
-            }
 
             // Native macOS window vibrancy, AppKit menu bar & status bar tray.
             macos_native::apply_window_vibrancy(app);
@@ -315,9 +339,6 @@ pub fn run() {
             commands::system::report_video_ai,
             commands::system::flag_channel_ai,
             commands::system::list_flagged_ai_channels,
-            commands::system::check_for_updates,
-            commands::system::check_updater_status,
-            commands::system::install_app_update,
             commands::smart_cache::get_smart_cache_status,
             commands::smart_cache::save_smart_cache_config,
             commands::smart_cache::test_9router_connection,

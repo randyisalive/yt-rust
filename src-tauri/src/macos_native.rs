@@ -56,11 +56,9 @@ pub fn apply_window_vibrancy(_app: &App) {}
 /// Builds the standard native AppKit Menu Bar with Edit (Copy/Paste/Undo), View, Playback, Go, and Window menus.
 pub fn setup_app_menu(app: &App) -> tauri::Result<()> {
     let about = MenuItemBuilder::with_id("open_about", "About yt-rust").build(app)?;
-    let updates = MenuItemBuilder::with_id("check_updates", "Check for Updates…").build(app)?;
 
     let app_submenu = SubmenuBuilder::new(app, "yt-rust")
         .item(&about)
-        .item(&updates)
         .separator()
         .item(&PredefinedMenuItem::services(app, None)?)
         .separator()

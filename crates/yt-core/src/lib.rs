@@ -27,7 +27,7 @@ pub use cache::{
     FlaggedAiChannel, MemoryCache, MutedTopic, ThumbnailCache, ThumbnailCacheStats, TopChannelStat,
     UserStats,
 };
-pub use config::{is_newer_semver, ClientConfig, UpdateCheckResult};
+pub use config::ClientConfig;
 pub use data_transfer::{
     export_subscriptions_csv, export_youtube_data, import_youtube_data_content,
     reset_local_account_data, DataImportSummary, DataResetSummary, ExportedAiOverride,

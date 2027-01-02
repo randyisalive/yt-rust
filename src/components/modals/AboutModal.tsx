@@ -1,35 +1,21 @@
-import { useEffect, useState } from "react";
 import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
 import CloseIcon from "@mui/icons-material/Close";
-import DownloadForOfflineIcon from "@mui/icons-material/DownloadForOffline";
 import FolderOpenIcon from "@mui/icons-material/FolderOpen";
 import MemoryIcon from "@mui/icons-material/Memory";
-import RefreshIcon from "@mui/icons-material/Refresh";
 import StorageIcon from "@mui/icons-material/Storage";
-import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
-import CircularProgress from "@mui/material/CircularProgress";
 import Dialog from "@mui/material/Dialog";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
 import Divider from "@mui/material/Divider";
 import IconButton from "@mui/material/IconButton";
-import LinearProgress from "@mui/material/LinearProgress";
-import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import { checkForUpdates, isTauriRuntime, ROADMAP_MILESTONES } from "../../lib/ipc";
+import { isTauriRuntime, ROADMAP_MILESTONES } from "../../lib/ipc";
 import { FONT_MONO } from "../../theme";
-import { UpdaterStatusPanel } from "../ui/UpdaterStatusPanel";
-import type {
-  AppInfo,
-  CacheStats,
-  DbHealth,
-  UpdateCheckResult,
-  UpdateProgress,
-} from "../../types/app";
+import type { AppInfo, CacheStats, DbHealth } from "../../types/app";
 
 interface AboutModalProps {
   open: boolean;
@@ -38,13 +24,6 @@ interface AboutModalProps {
   dbHealth: DbHealth | null;
   cacheStats: CacheStats | null;
   onOpenChangelog?: () => void;
-  autoCheckToken?: number;
-  availableUpdate?: UpdateCheckResult | null;
-  installingUpdate?: boolean;
-  updateProgress?: UpdateProgress | null;
-  updateError?: string | null;
-  onUpdateFound?: (info: UpdateCheckResult) => void;
-  onInstallUpdate?: () => void;
 }
 
 function KeyValueGrid({ rows }: { rows: Array<{ label: string; value: React.ReactNode }> }) {
@@ -81,45 +60,8 @@ export function AboutModal({
   dbHealth,
   cacheStats,
   onOpenChangelog,
-  autoCheckToken = 0,
-  availableUpdate = null,
-  installingUpdate = false,
-  updateProgress = null,
-  updateError = null,
-  onUpdateFound,
-  onInstallUpdate,
 }: AboutModalProps) {
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(availableUpdate);
-  const [checkError, setCheckError] = useState<string | null>(null);
-  const [statusTriggerToken, setStatusTriggerToken] = useState(0);
-
-  useEffect(() => {
-    if (availableUpdate) setUpdateInfo(availableUpdate);
-  }, [availableUpdate]);
-
-  const handleCheckUpdate = async () => {
-    setCheckingUpdate(true);
-    setCheckError(null);
-    setStatusTriggerToken((n) => n + 1);
-    try {
-      const result = await checkForUpdates();
-      setUpdateInfo(result);
-      if (result.hasUpdate) onUpdateFound?.(result);
-    } catch (err) {
-      setCheckError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!open || autoCheckToken === 0) return;
-    void handleCheckUpdate();
-  }, [open, autoCheckToken]);
-
   const runtimeLabel = isTauriRuntime() ? "Tauri v2 Native Desktop" : "Web Preview Mode";
-  const canSelfUpdate = isTauriRuntime() && Boolean(onInstallUpdate);
 
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm" scroll="paper">
@@ -141,43 +83,12 @@ export function AboutModal({
       </DialogTitle>
 
       <DialogContent dividers sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}>
-        <Stack spacing={1.5}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 1 }}>
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={() => void handleCheckUpdate()}
-              disabled={checkingUpdate || installingUpdate}
-              startIcon={
-                checkingUpdate ? (
-                  <CircularProgress size={13} color="inherit" />
-                ) : (
-                  <RefreshIcon fontSize="small" />
-                )
-              }
-            >
-              {checkingUpdate ? "Checking..." : "Check for Updates"}
-            </Button>
-            {canSelfUpdate && updateInfo?.hasUpdate && (
+        {onOpenChangelog && (
+          <>
+            <Box>
               <Button
                 size="small"
-                variant="contained"
-                color="primary"
-                onClick={() => onInstallUpdate?.()}
-                disabled={installingUpdate}
-                startIcon={<DownloadForOfflineIcon fontSize="small" />}
-              >
-                {installingUpdate
-                  ? updateProgress?.phase === "installing"
-                    ? "Restarting..."
-                    : `Downloading${updateProgress?.percent != null ? ` ${updateProgress.percent}%` : "..."}`
-                  : `Install v${updateInfo.latestVersion} & Restart`}
-              </Button>
-            )}
-            {onOpenChangelog && (
-              <Button
-                size="small"
-                color="inherit"
+                variant="outlined"
                 onClick={() => {
                   onClose();
                   onOpenChangelog();
@@ -185,53 +96,10 @@ export function AboutModal({
               >
                 View Changelog
               </Button>
-            )}
-            {updateInfo && !installingUpdate && (
-              <Typography variant="caption" color="text.secondary">
-                {updateInfo.hasUpdate
-                  ? `v${updateInfo.latestVersion} available!`
-                  : `Up to date (v${updateInfo.currentVersion})`}
-              </Typography>
-            )}
-          </Stack>
-
-          {installingUpdate && (
-            <LinearProgress
-              variant={updateProgress?.percent != null ? "determinate" : "indeterminate"}
-              value={updateProgress?.percent ?? undefined}
-              sx={{ borderRadius: 99, height: 6 }}
-            />
-          )}
-
-          {(updateError || checkError) && (
-            <Alert severity="error" sx={{ py: 0.25 }}>
-              {updateError ?? checkError}
-            </Alert>
-          )}
-
-          {updateInfo?.hasUpdate && updateInfo.releaseNotes && (
-            <Paper
-              variant="outlined"
-              component="pre"
-              sx={{
-                p: 1.5,
-                m: 0,
-                bgcolor: "background.default",
-                fontFamily: FONT_MONO,
-                fontSize: 12,
-                whiteSpace: "pre-wrap",
-                maxHeight: 160,
-                overflowY: "auto",
-              }}
-            >
-              {updateInfo.releaseNotes}
-            </Paper>
-          )}
-
-          <UpdaterStatusPanel compact triggerToken={statusTriggerToken} />
-        </Stack>
-
-        <Divider />
+            </Box>
+            <Divider />
+          </>
+        )}
 
         <Stack spacing={1.25}>
           <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>

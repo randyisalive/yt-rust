@@ -29,7 +29,6 @@ import { OnboardingView } from "./components/onboarding/OnboardingView";
 import { VideoPlayerView } from "./components/player/VideoPlayerView";
 import { InfiniteScrollSentinel } from "./components/ui/InfiniteScrollSentinel";
 import { LockScreen } from "./components/ui/LockScreen";
-import { UpdateBanner } from "./components/ui/UpdateBanner";
 import { ChangelogView } from "./components/views/ChangelogView";
 import { ChannelView } from "./components/views/ChannelView";
 import { CodeStatsView } from "./components/views/CodeStatsView";
@@ -69,7 +68,6 @@ import {
   getWantToWatchIds,
   getWatchHistory,
   importCookieSession,
-  installAppUpdate,
   isMacDesktop,
   isTauriRuntime,
   listMutedTopics,
@@ -81,8 +79,6 @@ import {
   onDeepLinkOpenVideo,
   onHomeFeedUpdated,
   onMenuAction,
-  onUpdateAvailable,
-  onUpdateProgress,
   rateVideo,
   recordVideoOpen,
   refreshAccount,
@@ -120,8 +116,6 @@ import {
   type NavSection,
   type PlaybackStreamSet,
   type SmartCacheStatus,
-  type UpdateCheckResult,
-  type UpdateProgress,
   type UserPreferences,
   type VideoSummary,
 } from "./types/app";
@@ -152,12 +146,6 @@ export function App() {
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [autoCheckToken, setAutoCheckToken] = useState(0);
-  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
-  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
-  const [updateError, setUpdateError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pendingSwitchVideo, setPendingSwitchVideo] = useState<VideoSummary | null>(null);
   const [pendingFlagAi, setPendingFlagAi] = useState<FlagAiRequest | null>(null);
@@ -167,8 +155,10 @@ export function App() {
   const [recsContinuation, setRecsContinuation] = useState<string | null>(null);
   const [recsLoading, setRecsLoading] = useState(false);
   const [loadingMoreRecs, setLoadingMoreRecs] = useState(false);
+  const loadingMoreRecsRef = useRef(false);
   const activeVideoIdRef = useRef<string | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
   const [playerFloating, setPlayerFloating] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -884,6 +874,7 @@ export function App() {
       setRecsContinuation(null);
       setRecsLoading(true);
       setLoadingMoreRecs(false);
+      loadingMoreRecsRef.current = false;
       setPlayerLoading(true);
       void recordVideoOpen();
 
@@ -897,13 +888,37 @@ export function App() {
       // Load real YouTube recommendations in parallel so Up Next appears quickly below the player.
       const requestedId = video.id;
       void getVideoRecommendations(requestedId)
-        .then((res) => {
+        .then(async (res) => {
           if (activeVideoIdRef.current !== requestedId) return;
           setRecommendations(res.videos);
           setRecsContinuation(res.continuation);
           scanVideosForAi(res.videos);
+          setRecsLoading(false);
+
+          // Automatically prefetch page 2 so the watch page immediately shows ~35-40 recommendations.
+          if (res.continuation && !loadingMoreRecsRef.current) {
+            loadingMoreRecsRef.current = true;
+            setLoadingMoreRecs(true);
+            try {
+              const page2 = await getVideoRecommendations(requestedId, res.continuation);
+              if (activeVideoIdRef.current !== requestedId) return;
+              scanVideosForAi(page2.videos);
+              setRecommendations((prev) => {
+                const seen = new Set(prev.map((v) => v.id));
+                return [...prev, ...page2.videos.filter((v) => !seen.has(v.id))];
+              });
+              setRecsContinuation(page2.continuation);
+            } catch {
+              // Preserve page 1 and its continuation token on prefetch failure.
+            } finally {
+              if (activeVideoIdRef.current === requestedId) {
+                loadingMoreRecsRef.current = false;
+                setLoadingMoreRecs(false);
+              }
+            }
+          }
         })
-        .finally(() => {
+        .catch(() => {
           if (activeVideoIdRef.current === requestedId) setRecsLoading(false);
         });
 
@@ -945,6 +960,7 @@ export function App() {
     setRecommendations([]);
     setRecsContinuation(null);
     setLoadingMoreRecs(false);
+    loadingMoreRecsRef.current = false;
     if (activeSection === "player") {
       setActiveSection(prevSection === "player" ? "home" : prevSection);
     }
@@ -952,7 +968,8 @@ export function App() {
 
   const handleLoadMoreRecommendations = useCallback(async () => {
     const currentId = activeVideo?.id;
-    if (!currentId || !recsContinuation || loadingMoreRecs) return;
+    if (!currentId || !recsContinuation || loadingMoreRecs || loadingMoreRecsRef.current) return;
+    loadingMoreRecsRef.current = true;
     setLoadingMoreRecs(true);
     try {
       const next = await getVideoRecommendations(currentId, recsContinuation);
@@ -964,6 +981,7 @@ export function App() {
       });
       setRecsContinuation(next.continuation);
     } finally {
+      loadingMoreRecsRef.current = false;
       if (activeVideoIdRef.current === currentId) setLoadingMoreRecs(false);
     }
   }, [activeVideo?.id, recsContinuation, loadingMoreRecs, scanVideosForAi]);
@@ -1266,44 +1284,6 @@ export function App() {
     ],
   );
 
-  const handleInstallUpdate = useCallback(async () => {
-    setUpdateError(null);
-    setInstallingUpdate(true);
-    setUpdateProgress({ phase: "downloading", downloaded: 0, total: null, percent: 0 });
-    try {
-      await installAppUpdate();
-    } catch (err) {
-      setInstallingUpdate(false);
-      setUpdateError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  // Listen for background signed update notifications and live download progress.
-  useEffect(() => {
-    let unlistenAvail: (() => void) | undefined;
-    let unlistenProg: (() => void) | undefined;
-
-    void onUpdateAvailable((info) => {
-      if (info.hasUpdate) {
-        setAvailableUpdate(info);
-        setUpdateBannerDismissed(false);
-      }
-    }).then((fn) => {
-      unlistenAvail = fn;
-    });
-
-    void onUpdateProgress((prog) => {
-      setUpdateProgress(prog);
-    }).then((fn) => {
-      unlistenProg = fn;
-    });
-
-    return () => {
-      unlistenAvail?.();
-      unlistenProg?.();
-    };
-  }, []);
-
   // Native macOS AppKit Menu Bar & ytrust:// deep link events.
   useEffect(() => {
     let unlistenMenu: (() => void) | undefined;
@@ -1313,10 +1293,6 @@ export function App() {
       switch (action) {
         case "open_about":
           setAboutOpen(true);
-          break;
-        case "check_updates":
-          setAboutOpen(true);
-          setAutoCheckToken((n) => n + 1);
           break;
         case "open_palette":
           setPaletteOpen((v) => !v);
@@ -1560,21 +1536,30 @@ export function App() {
   }, []);
 
   const filteredRecommendations = useMemo(() => {
-    const base = recommendations.length > 0
-      ? recommendations
-      : [...(homeFeed?.videos ?? []), ...(subsFeed?.videos ?? [])].filter(
-          (v) => v.id !== activeVideo?.id,
-        );
     const seen = new Set<string>();
-    const unique = base.filter((v) => {
-      if (!v.id || v.id === activeVideo?.id || seen.has(v.id)) return false;
-      seen.add(v.id);
-      return true;
-    });
-    const afterAi = filterOutAiVideos(unique, prefs.hideAiVideos, prefs.strictAiKeywords).visible;
-    return filterOutMutedTopics(afterAi, mutedTopicStrings).visible.slice(0, 16);
+    const dedupeAndFilter = (items: VideoSummary[]) => {
+      const unique = items.filter((v) => {
+        if (!v.id || v.id === activeVideo?.id || seen.has(v.id)) return false;
+        seen.add(v.id);
+        return true;
+      });
+      const afterAi = filterOutAiVideos(unique, prefs.hideAiVideos, prefs.strictAiKeywords).visible;
+      return filterOutMutedTopics(afterAi, mutedTopicStrings).visible;
+    };
+
+    const visiblePrimary = dedupeAndFilter(recommendations);
+    if (visiblePrimary.length === 0 || (!recsLoading && !recsContinuation && visiblePrimary.length < 24)) {
+      const fallback = dedupeAndFilter([
+        ...(homeFeed?.videos ?? []),
+        ...(subsFeed?.videos ?? []),
+      ]);
+      return [...visiblePrimary, ...fallback];
+    }
+    return visiblePrimary;
   }, [
     recommendations,
+    recsLoading,
+    recsContinuation,
     homeFeed?.videos,
     subsFeed?.videos,
     activeVideo?.id,
@@ -1638,6 +1623,10 @@ export function App() {
       setActiveSection("home");
     }
   }, [prefs.developerMode, activeSection]);
+
+  useEffect(() => {
+    setIsScrolled((mainScrollRef.current?.scrollTop ?? 0) > 4);
+  }, [activeSection, activeVideo?.id]);
 
   useEffect(() => {
     if (activeSection !== "player") {
@@ -1719,58 +1708,51 @@ export function App() {
       />
 
       <div className="main-column">
-        <TopBar
-          appInfo={appInfo}
-          account={authState.account}
-          accounts={authState.accounts ?? []}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onGoHome={() => handleSelectSection("home")}
-          onOpenAbout={() => setAboutOpen(true)}
-          onOpenSignIn={() => {
-            setSkipOnboarding(false);
-            void handleSignIn();
-          }}
-          onCreateLocalAccount={() => {
-            setLocalAccountError(null);
-            setLocalAccountModalOpen(true);
-          }}
-          onAddAccount={() => void handleAddAccount()}
-          onSwitchAccount={(id) => void handleSwitchAccount(id)}
-          onRemoveAccount={(id) => void handleRemoveAccount(id)}
-          onSignOut={() => void handleSignOut()}
-          onRefreshAccount={() => void handleRefreshAccount()}
-          onSearch={(q) => void runSearch(q)}
-          onOpenPalette={() => setPaletteOpen(true)}
-          lockEnabled={lockStatus.enabled}
-          onLockNow={() => void handleLockNow()}
-        />
-
         {!isOnline && (
-          <Alert severity="warning" sx={{ borderRadius: 0, py: 0.25 }}>
+          <Alert className="app-banner" severity="warning" sx={{ borderRadius: 0, py: 0.25 }}>
             Offline mode — browsing cached Home, Subscriptions &amp; Watch History from SQLite WAL.
           </Alert>
-        )}
-
-        {availableUpdate?.hasUpdate && !updateBannerDismissed && (
-          <UpdateBanner
-            update={availableUpdate}
-            installing={installingUpdate}
-            progress={updateProgress}
-            error={updateError}
-            onInstall={() => void handleInstallUpdate()}
-            onOpenDetails={() => setAboutOpen(true)}
-            onDismiss={() => setUpdateBannerDismissed(true)}
-          />
         )}
 
         <main
           ref={mainScrollRef}
           className={`main-scroll ${hasMiniPlayer ? "main-with-mini-player" : ""} ${activeSection === "player" ? "main-player-active" : ""}`}
           onScroll={(e) => {
-            const shouldShow = e.currentTarget.scrollTop > 520;
+            const top = e.currentTarget.scrollTop;
+            const nextScrolled = top > 4;
+            setIsScrolled((prev) => (prev === nextScrolled ? prev : nextScrolled));
+            const shouldShow = top > 520;
             setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
           }}
         >
+          <TopBar
+            appInfo={appInfo}
+            account={authState.account}
+            accounts={authState.accounts ?? []}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onGoHome={() => handleSelectSection("home")}
+            onOpenAbout={() => setAboutOpen(true)}
+            onOpenSignIn={() => {
+              setSkipOnboarding(false);
+              void handleSignIn();
+            }}
+            onCreateLocalAccount={() => {
+              setLocalAccountError(null);
+              setLocalAccountModalOpen(true);
+            }}
+            onAddAccount={() => void handleAddAccount()}
+            onSwitchAccount={(id) => void handleSwitchAccount(id)}
+            onRemoveAccount={(id) => void handleRemoveAccount(id)}
+            onSignOut={() => void handleSignOut()}
+            onRefreshAccount={() => void handleRefreshAccount()}
+            onSearch={(q) => void runSearch(q)}
+            onOpenPalette={() => setPaletteOpen(true)}
+            lockEnabled={lockStatus.enabled}
+            onLockNow={() => void handleLockNow()}
+            elevated={isScrolled}
+          />
+
+          <div className="main-content">
           {/* Persistent Player Host: stays mounted at slot 0 across Full Player <-> Mini-Player transitions! */}
           {activeVideo && (
             <VideoPlayerView
@@ -2000,16 +1982,20 @@ export function App() {
                 ) : null
               }
               recommendationsSlot={
-                <Box component="section" sx={{ mt: 3 }}>
+                <Box component="section" id="player-recommendations" sx={{ mt: 3 }}>
                   <Stack direction="row" spacing={1.5} sx={{ alignItems: "baseline", mb: 1.5 }}>
                     <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
                       Recommended Videos
                     </Typography>
-                    {recsLoading && (
+                    {recsLoading ? (
                       <Typography variant="caption" color="text.secondary">
                         Loading up next…
                       </Typography>
-                    )}
+                    ) : filteredRecommendations.length > 0 ? (
+                      <Typography variant="caption" color="text.secondary">
+                        {filteredRecommendations.length} videos
+                      </Typography>
+                    ) : null}
                   </Stack>
                   {filteredRecommendations.length === 0 ? (
                     <Typography variant="body2" color="text.secondary">
@@ -2400,6 +2386,7 @@ export function App() {
               onRefresh={() => void refreshDiagnostics()}
             />
           )}
+          </div>
         </main>
 
         <MobileBottomNav
@@ -2417,16 +2404,6 @@ export function App() {
         dbHealth={dbHealth}
         cacheStats={cacheStats}
         onOpenChangelog={() => handleSelectSection("changelog")}
-        autoCheckToken={autoCheckToken}
-        availableUpdate={availableUpdate}
-        installingUpdate={installingUpdate}
-        updateProgress={updateProgress}
-        updateError={updateError}
-        onUpdateFound={(info) => {
-          setAvailableUpdate(info);
-          setUpdateBannerDismissed(false);
-        }}
-        onInstallUpdate={() => void handleInstallUpdate()}
       />
 
       <CommandPalette

@@ -169,9 +169,164 @@ export const theme = createTheme({
       },
       styleOverrides: {
         root: {
-          borderRadius: 10,
+          borderRadius: "10px",
+          transition:
+            "background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 90ms ease",
+          "&:active:not(.Mui-disabled)": {
+            transform: "scale(0.97)",
+          },
         },
+        outlined: ({ theme: t }) => ({
+          backgroundColor: t.vars.palette.background.card,
+          border: `1px solid ${t.vars.palette.divider}`,
+          color: t.vars.palette.text.primary,
+          "&:hover": {
+            backgroundColor: t.vars.palette.action.hover,
+            borderColor: "rgba(255, 255, 255, 0.20)",
+          },
+          "&:active": {
+            backgroundColor: t.vars.palette.action.selected,
+          },
+          "&.Mui-disabled": {
+            backgroundColor: t.vars.palette.action.disabledBackground,
+            borderColor: t.vars.palette.divider,
+            color: t.vars.palette.text.disabled,
+          },
+          ...t.applyStyles("light", {
+            backgroundColor: t.vars.palette.background.elevated,
+            borderColor: t.vars.palette.divider,
+            color: t.vars.palette.text.primary,
+            "&:hover": {
+              backgroundColor: t.vars.palette.action.hover,
+              borderColor: "rgba(0, 0, 0, 0.20)",
+            },
+            "&:active": {
+              backgroundColor: t.vars.palette.action.selected,
+            },
+          }),
+        }),
+        contained: ({ theme: t }) => ({
+          "&.Mui-disabled": {
+            backgroundColor: t.vars.palette.action.disabledBackground,
+            border: `1px solid ${t.vars.palette.divider}`,
+            color: t.vars.palette.text.disabled,
+          },
+        }),
       },
+      variants: [
+        {
+          props: { variant: "outlined", color: "inherit" },
+          style: ({ theme: t }) => ({
+            backgroundColor: t.vars.palette.background.card,
+            border: `1px solid ${t.vars.palette.divider}`,
+            color: t.vars.palette.text.primary,
+            "&:hover": {
+              backgroundColor: t.vars.palette.action.hover,
+              borderColor: "rgba(255, 255, 255, 0.20)",
+            },
+            "&:active": {
+              backgroundColor: t.vars.palette.action.selected,
+            },
+            "&.Mui-disabled": {
+              backgroundColor: t.vars.palette.action.disabledBackground,
+              borderColor: t.vars.palette.divider,
+              color: t.vars.palette.text.disabled,
+            },
+            ...t.applyStyles("light", {
+              backgroundColor: t.vars.palette.background.elevated,
+              borderColor: t.vars.palette.divider,
+              color: t.vars.palette.text.primary,
+              "&:hover": {
+                backgroundColor: t.vars.palette.action.hover,
+                borderColor: "rgba(0, 0, 0, 0.20)",
+              },
+              "&:active": {
+                backgroundColor: t.vars.palette.action.selected,
+              },
+            }),
+          }),
+        },
+        {
+          props: { variant: "outlined", color: "primary" },
+          style: ({ theme: t }) => ({
+            backgroundColor: t.vars.palette.background.card,
+            border: `1px solid ${t.vars.palette.divider}`,
+            color: t.vars.palette.text.primary,
+            "&:hover": {
+              backgroundColor: t.vars.palette.action.hover,
+              borderColor: "rgba(255, 255, 255, 0.20)",
+            },
+            "&:active": {
+              backgroundColor: t.vars.palette.action.selected,
+            },
+            "&.Mui-disabled": {
+              backgroundColor: t.vars.palette.action.disabledBackground,
+              borderColor: t.vars.palette.divider,
+              color: t.vars.palette.text.disabled,
+            },
+            ...t.applyStyles("light", {
+              backgroundColor: t.vars.palette.background.elevated,
+              borderColor: t.vars.palette.divider,
+              color: t.vars.palette.text.primary,
+              "&:hover": {
+                backgroundColor: t.vars.palette.action.hover,
+                borderColor: "rgba(0, 0, 0, 0.20)",
+              },
+              "&:active": {
+                backgroundColor: t.vars.palette.action.selected,
+              },
+            }),
+          }),
+        },
+        {
+          props: { variant: "outlined", color: "error" },
+          style: ({ theme: t }) => ({
+            backgroundColor: "rgba(239, 68, 68, 0.10)",
+            border: "1px solid rgba(239, 68, 68, 0.28)",
+            color: t.vars.palette.error.main,
+            "&:hover": {
+              backgroundColor: "rgba(239, 68, 68, 0.16)",
+              borderColor: "rgba(239, 68, 68, 0.45)",
+            },
+          }),
+        },
+        {
+          props: { variant: "outlined", color: "warning" },
+          style: ({ theme: t }) => ({
+            backgroundColor: "rgba(245, 158, 11, 0.10)",
+            border: "1px solid rgba(245, 158, 11, 0.28)",
+            color: t.vars.palette.warning.main,
+            "&:hover": {
+              backgroundColor: "rgba(245, 158, 11, 0.16)",
+              borderColor: "rgba(245, 158, 11, 0.45)",
+            },
+          }),
+        },
+        {
+          props: { variant: "outlined", color: "success" },
+          style: ({ theme: t }) => ({
+            backgroundColor: "rgba(34, 197, 94, 0.10)",
+            border: "1px solid rgba(34, 197, 94, 0.28)",
+            color: t.vars.palette.success.main,
+            "&:hover": {
+              backgroundColor: "rgba(34, 197, 94, 0.16)",
+              borderColor: "rgba(34, 197, 94, 0.45)",
+            },
+          }),
+        },
+        {
+          props: { variant: "outlined", color: "info" },
+          style: ({ theme: t }) => ({
+            backgroundColor: "rgba(56, 189, 248, 0.10)",
+            border: "1px solid rgba(56, 189, 248, 0.28)",
+            color: t.vars.palette.info.main,
+            "&:hover": {
+              backgroundColor: "rgba(56, 189, 248, 0.16)",
+              borderColor: "rgba(56, 189, 248, 0.45)",
+            },
+          }),
+        },
+      ],
     },
     MuiIconButton: {
       styleOverrides: {
@@ -222,6 +377,69 @@ export const theme = createTheme({
     MuiTooltip: {
       defaultProps: {
         enterDelay: 350,
+      },
+    },
+    MuiOutlinedInput: {
+      styleOverrides: {
+        root: ({ theme: t }) => ({
+          borderRadius: "10px",
+          backgroundColor: "rgba(255, 255, 255, 0.04)",
+          transition: "background-color 140ms ease, box-shadow 140ms ease",
+          "& .MuiOutlinedInput-notchedOutline": {
+            borderColor: t.vars.palette.divider,
+            borderWidth: "1px",
+            transition: "border-color 140ms ease",
+          },
+          "&:hover:not(.Mui-disabled):not(.Mui-error) .MuiOutlinedInput-notchedOutline": {
+            borderColor: "rgba(255, 255, 255, 0.24)",
+          },
+          "&.Mui-focused:not(.Mui-error)": {
+            backgroundColor: "rgba(255, 255, 255, 0.06)",
+            boxShadow: "0 0 0 3px rgba(255, 255, 255, 0.08)",
+            "& .MuiOutlinedInput-notchedOutline": {
+              borderColor: "rgba(255, 255, 255, 0.42)",
+              borderWidth: "1px",
+            },
+          },
+          "&.Mui-error": {
+            "& .MuiOutlinedInput-notchedOutline": {
+              borderColor: t.vars.palette.error.main,
+              borderWidth: "1px",
+            },
+            "&.Mui-focused": {
+              boxShadow: "0 0 0 3px rgba(239, 68, 68, 0.14)",
+            },
+          },
+          "& input::placeholder, & textarea::placeholder": {
+            color: t.vars.palette.text.secondary,
+            opacity: 0.72,
+          },
+          ...t.applyStyles("light", {
+            backgroundColor: "rgba(0, 0, 0, 0.025)",
+            "&:hover:not(.Mui-disabled):not(.Mui-error) .MuiOutlinedInput-notchedOutline": {
+              borderColor: "rgba(0, 0, 0, 0.26)",
+            },
+            "&.Mui-focused:not(.Mui-error)": {
+              backgroundColor: "#ffffff",
+              boxShadow: "0 0 0 3px rgba(15, 15, 15, 0.07)",
+              "& .MuiOutlinedInput-notchedOutline": {
+                borderColor: "rgba(15, 15, 15, 0.45)",
+                borderWidth: "1px",
+              },
+            },
+          }),
+        }),
+      },
+    },
+    MuiInputLabel: {
+      styleOverrides: {
+        root: ({ theme: t }) => ({
+          color: t.vars.palette.text.secondary,
+          fontSize: "0.875rem",
+          "&.Mui-focused:not(.Mui-error)": {
+            color: t.vars.palette.text.primary,
+          },
+        }),
       },
     },
     MuiChip: {

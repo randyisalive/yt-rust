@@ -42,13 +42,17 @@
   overflow-y: auto;
   overflow-x: hidden;
   overflow-x: clip;
-  padding: 20px 24px 40px;
+  padding: 0;
   scroll-behavior: smooth;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: rgba(128, 128, 128, 0.35) transparent;
+}
+
+.main-content {
+  padding: 12px 24px 40px;
 }
 
 .main-scroll::-webkit-scrollbar {
@@ -102,14 +106,14 @@
   background: var(--bg);
 }
 
-.platform-macos .topbar {
-  background: rgba(22, 22, 22, 0.88);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+.platform-macos .topbar.topbar-scrolled {
+  background: rgba(22, 22, 22, 0.84);
+  backdrop-filter: saturate(160%) blur(18px);
+  -webkit-backdrop-filter: saturate(160%) blur(18px);
 }
 
-:root[data-mui-color-scheme="light"] .platform-macos .topbar {
-  background: rgba(255, 255, 255, 0.88);
+:root[data-mui-color-scheme="light"] .platform-macos .topbar.topbar-scrolled {
+  background: rgba(255, 255, 255, 0.86);
 }
 
 /* Ensure native window dragging works cleanly on empty header regions */
@@ -149,8 +153,6 @@
   position: relative;
   width: 100%;
   height: 100%;
-  aspect-ratio: 16 / 9;
-  max-height: 74vh;
   background: #000;
   border-radius: 14px;
   overflow: hidden;
@@ -174,7 +176,7 @@
   color: rgba(255, 255, 255, 0.72);
 }
 
-.main-with-mini-player {
+.main-with-mini-player .main-content {
   padding-bottom: 120px;
 }
 
@@ -183,7 +185,8 @@
   right: 20px;
   bottom: 20px;
   width: 356px;
-  height: auto;
+  height: 200px;
+  aspect-ratio: 16 / 9;
   max-height: 200px;
   z-index: 1150;
   border-radius: 12px;
@@ -260,21 +263,24 @@
   }
 
   .main-scroll {
-    padding: 12px 12px calc(84px + env(safe-area-inset-bottom, 0px));
     scrollbar-gutter: auto;
   }
 
-  .main-with-mini-player {
+  .main-content {
+    padding: 10px 12px calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .main-with-mini-player .main-content {
     padding-bottom: calc(154px + env(safe-area-inset-bottom, 0px));
   }
 
-  .main-scroll.main-player-active {
+  .main-scroll.main-player-active .main-content {
     padding: 0 0 calc(84px + env(safe-area-inset-bottom, 0px));
   }
 
   .full-player-stage-wrap {
     position: sticky;
-    top: 0;
+    top: 56px;
     z-index: 1090;
     aspect-ratio: 16 / 9;
     max-height: 46dvh;
@@ -293,6 +299,86 @@
     right: 10px;
     bottom: calc(68px + env(safe-area-inset-bottom, 0px));
     width: auto;
+  }
+}
+
+/* Scrollable Video Fullscreen Overlay Controls */
+.player-fs-overlay {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.player-stage:hover .player-fs-overlay,
+.player-fs-overlay:focus-within,
+.player-fs-overlay.player-fs-overlay-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Scrollable Video Fullscreen Mode (documentElement fullscreen / CSS fallback) */
+.video-fullscreen-active .sidebar,
+.video-fullscreen-active .topbar,
+.video-fullscreen-active .mobile-bottom-nav,
+.video-fullscreen-active .app-banner,
+.video-fullscreen-active .player-top-bar {
+  display: none !important;
+}
+
+.video-fullscreen-active .main-scroll.main-player-active {
+  padding: 0 !important;
+  scrollbar-gutter: auto;
+}
+
+.video-fullscreen-active .main-scroll.main-player-active .main-content {
+  padding: 0 !important;
+}
+
+.video-fullscreen-active .player-page {
+  max-width: none !important;
+  width: 100%;
+  margin: 0;
+}
+
+.video-fullscreen-active .full-player-stage-wrap {
+  position: relative !important;
+  top: auto !important;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.video-fullscreen-active .full-player-stage-wrap:not(.full-player-stage-floating) .player-stage {
+  width: 100%;
+  height: 100%;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  border-radius: 0 !important;
+}
+
+.video-fullscreen-active .player-below-fold {
+  max-width: 1280px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 20px 24px 72px;
+  box-sizing: border-box;
+}
+
+@media (max-width: 767px) {
+  .video-fullscreen-active .player-below-fold {
+    padding: 14px 14px 64px;
   }
 }
 

@@ -81,6 +81,7 @@ interface TopBarProps {
   onOpenPalette: () => void;
   lockEnabled?: boolean;
   onLockNow?: () => void;
+  elevated?: boolean;
 }
 
 export function TopBar({
@@ -101,6 +102,7 @@ export function TopBar({
   onOpenPalette,
   lockEnabled = false,
   onLockNow,
+  elevated = false,
 }: TopBarProps) {
   const { mode, systemMode, setMode } = useColorScheme();
   const effectiveMode = mode === "system" ? systemMode : mode;
@@ -216,25 +218,35 @@ export function TopBar({
   return (
     <AppBar
       position="sticky"
+      elevation={0}
       color="transparent"
-      className="topbar"
+      className={`topbar ${elevated ? "topbar-scrolled" : ""}`}
       data-tauri-drag-region
       onMouseDown={handleWindowDragMouseDown}
       onDoubleClick={handleWindowDragDoubleClick}
-      sx={{
-        bgcolor: "background.paper",
+      sx={(t) => ({
+        top: 0,
+        bgcolor: elevated ? "rgba(22, 22, 22, 0.84)" : "background.default",
         borderBottom: 1,
-        borderColor: "divider",
+        borderColor: elevated ? "divider" : "transparent",
         color: "text.primary",
-        zIndex: (t) => t.zIndex.appBar,
+        zIndex: t.zIndex.appBar,
         flexShrink: 0,
-      }}
+        boxShadow: elevated ? "0 6px 20px rgba(0, 0, 0, 0.34)" : "none",
+        backdropFilter: elevated ? "saturate(160%) blur(16px)" : "none",
+        WebkitBackdropFilter: elevated ? "saturate(160%) blur(16px)" : "none",
+        transition: "background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease",
+        ...t.applyStyles("light", {
+          bgcolor: elevated ? "rgba(255, 255, 255, 0.86)" : "background.default",
+          boxShadow: elevated ? "0 4px 16px rgba(15, 15, 15, 0.08)" : "none",
+        }),
+      })}
     >
       <Toolbar
         variant="dense"
         sx={{
           minHeight: 56,
-          px: { xs: 1, md: 2 },
+          px: { xs: 1.5, md: 3 },
           gap: { xs: 0.75, md: 2 },
           justifyContent: "space-between",
         }}
@@ -294,17 +306,37 @@ export function TopBar({
               const picked = activeIndex >= 0 ? combinedItems[activeIndex]?.text : null;
               submitSearch(picked ?? query);
             }}
-            sx={{
+            sx={(t) => ({
               display: "flex",
               alignItems: "center",
               height: 38,
               px: 1.25,
               gap: 0.75,
               borderRadius: 99,
-              bgcolor: "background.default",
-              borderColor: focused ? "primary.main" : "divider",
-              transition: "border-color 140ms ease",
-            }}
+              bgcolor: elevated ? "background.default" : "background.paper",
+              borderColor: focused ? "rgba(255, 255, 255, 0.42)" : "divider",
+              boxShadow: focused ? "0 0 0 3px rgba(255, 255, 255, 0.07)" : "none",
+              transition: "border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease",
+              "&:hover": {
+                borderColor: focused
+                  ? "rgba(255, 255, 255, 0.42)"
+                  : "rgba(255, 255, 255, 0.24)",
+              },
+              ...t.applyStyles("light", {
+                bgcolor: elevated
+                  ? focused
+                    ? "#ffffff"
+                    : "background.default"
+                  : "background.paper",
+                borderColor: focused ? "rgba(15, 15, 15, 0.42)" : "divider",
+                boxShadow: focused ? "0 0 0 3px rgba(15, 15, 15, 0.06)" : "none",
+                "&:hover": {
+                  borderColor: focused
+                    ? "rgba(15, 15, 15, 0.42)"
+                    : "rgba(0, 0, 0, 0.24)",
+                },
+              }),
+            })}
           >
             <SearchIcon sx={{ fontSize: 18, color: "text.secondary", flexShrink: 0 }} />
             <InputBase

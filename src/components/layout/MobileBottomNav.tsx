@@ -55,6 +55,7 @@ export function MobileBottomNav({
   return (
     <Paper
       component="nav"
+      className="mobile-bottom-nav"
       aria-label="Mobile navigation"
       sx={{
         display: { xs: "block", md: "none" },

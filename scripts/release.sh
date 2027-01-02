@@ -4,8 +4,8 @@ set -euo pipefail
 # One-command macOS release helper for yt-rust.
 # Usage: npm run release -- 0.8.13
 # Bumps version across package.json, Cargo.toml, and src-tauri/tauri.conf.json,
-# commits, tags v0.8.13, and pushes so GitHub Actions builds, signs, and publishes
-# the macOS auto-update bundle + latest.json automatically.
+# commits, tags v0.8.13, and pushes so GitHub Actions builds and publishes
+# the macOS release automatically.
 
 VERSION="${1:-}"
 if [ -z "$VERSION" ]; then

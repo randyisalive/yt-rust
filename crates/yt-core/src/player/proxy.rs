@@ -346,7 +346,7 @@ pub fn build_embed_html_for_origin(
         )
     } else {
         format!(
-            "https://www.youtube.com/embed/{video_id}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin={origin}{start_param}"
+            "https://www.youtube.com/embed/{video_id}?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&fs=0&enablejsapi=1&origin={origin}{start_param}"
         )
     };
 
@@ -1283,5 +1283,9 @@ mod tests {
         assert!(html.contains("playlist=dQw4w9WgXcQ"));
         assert!(html.contains("origin=http://localhost:12345"));
         assert!(!html.contains("127.0.0.1"));
+
+        let player_html = build_embed_html("dQw4w9WgXcQ", 0, false, 12345);
+        assert!(player_html.contains("fs=0"));
+        assert!(player_html.contains("iv_load_policy=3"));
     }
 }

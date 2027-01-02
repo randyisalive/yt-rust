@@ -229,50 +229,6 @@ export type WatchedFilter = "all" | "unwatched" | "continue_watching" | "watched
 
 export type HomeFeedMode = "for_you" | "subscriptions" | "selected_channels";
 
-export interface UpdateCheckResult {
-  currentVersion: string;
-  latestVersion: string;
-  hasUpdate: boolean;
-  releaseUrl: string | null;
-  releaseNotes: string | null;
-}
-
-export interface UpdateProgress {
-  phase: "downloading" | "installing" | string;
-  downloaded: number;
-  total: number | null;
-  percent: number | null;
-}
-
-export type UpdaterCheckHealth = "ok" | "warn" | "error";
-
-export interface UpdaterCheckStep {
-  id: string;
-  label: string;
-  status: UpdaterCheckHealth;
-  latencyMs: number;
-  httpStatus: number | null;
-  summary: string;
-  detail: string | null;
-}
-
-export interface UpdaterStatusReport {
-  overallStatus: UpdaterCheckHealth;
-  summary: string;
-  checkedAt: string;
-  currentVersion: string;
-  endpointUrl: string;
-  githubRepoUrl: string;
-  latestManifestVersion: string | null;
-  latestGithubTag: string | null;
-  updateAvailable: boolean;
-  currentPlatformKey: string;
-  hasPlatformArtifact: boolean;
-  hasSignature: boolean;
-  isTauriUpdaterWorking: boolean;
-  steps: UpdaterCheckStep[];
-}
-
 export interface PipPayload {
   videoId: string;
   title: string;

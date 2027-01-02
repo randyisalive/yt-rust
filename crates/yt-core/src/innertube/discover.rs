@@ -622,4 +622,42 @@ mod tests {
         assert_eq!(videos[0].id, "recVid22222");
         assert_eq!(cont.as_deref(), Some("RECS_CONT_PAGE3"));
     }
+
+    #[test]
+    fn parses_recommendations_continuation_from_show_more_button() {
+        let payload = json!({
+            "contents": {
+                "twoColumnWatchNextResults": {
+                    "secondaryResults": {
+                        "secondaryResults": {
+                            "results": [
+                                {
+                                    "compactVideoRenderer": {
+                                        "videoId": "recVid33333",
+                                        "title": { "simpleText": "Recommended Three" }
+                                    }
+                                },
+                                {
+                                    "continuationItemRenderer": {
+                                        "button": {
+                                            "buttonRenderer": {
+                                                "command": {
+                                                    "continuationCommand": { "token": "RECS_BTN_CONT" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+
+        let (videos, cont) = parse_recommendations_payload(&payload, "currentVid0", false);
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].id, "recVid33333");
+        assert_eq!(cont.as_deref(), Some("RECS_BTN_CONT"));
+    }
 }

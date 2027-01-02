@@ -12,6 +12,7 @@ import MenuOpenIcon from "@mui/icons-material/MenuOpen";
 import MonitorHeartIcon from "@mui/icons-material/MonitorHeart";
 import PieChartIcon from "@mui/icons-material/PieChart";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
+import SearchIcon from "@mui/icons-material/Search";
 import SettingsIcon from "@mui/icons-material/Settings";
 import SubscriptionsIcon from "@mui/icons-material/Subscriptions";
 import VideoLibraryIcon from "@mui/icons-material/VideoLibrary";
@@ -23,6 +24,7 @@ import Chip from "@mui/material/Chip";
 import Divider from "@mui/material/Divider";
 import Drawer from "@mui/material/Drawer";
 import IconButton from "@mui/material/IconButton";
+import InputAdornment from "@mui/material/InputAdornment";
 import List from "@mui/material/List";
 import ListItemButton from "@mui/material/ListItemButton";
 import ListItemIcon from "@mui/material/ListItemIcon";
@@ -397,21 +399,44 @@ export function Sidebar({
               >
                 Subscriptions ({channels.length})
               </Typography>
-              <TextField
-                size="small"
-                fullWidth
-                placeholder="Filter channels..."
-                value={channelFilter}
-                onChange={(e) => setChannelFilter(e.target.value)}
-                sx={{
-                  mb: 0.75,
-                  "& .MuiInputBase-root": {
-                    borderRadius: 2,
-                    fontSize: 12.5,
-                    height: 32,
-                  },
-                }}
-              />
+              <Box sx={{ px: 0.5, mb: 0.75 }}>
+                <TextField
+                  size="small"
+                  fullWidth
+                  placeholder="Filter channels..."
+                  value={channelFilter}
+                  onChange={(e) => setChannelFilter(e.target.value)}
+                  slotProps={{
+                    input: {
+                      startAdornment: (
+                        <InputAdornment position="start" sx={{ mr: 0.5 }}>
+                          <SearchIcon sx={{ fontSize: 15, color: "text.secondary" }} />
+                        </InputAdornment>
+                      ),
+                      endAdornment: channelFilter ? (
+                        <InputAdornment position="end" sx={{ ml: 0.25 }}>
+                          <IconButton
+                            size="small"
+                            aria-label="Clear channel filter"
+                            onClick={() => setChannelFilter("")}
+                            sx={{ p: 0.25 }}
+                          >
+                            <CloseIcon sx={{ fontSize: 14 }} />
+                          </IconButton>
+                        </InputAdornment>
+                      ) : null,
+                    },
+                  }}
+                  sx={{
+                    "& .MuiInputBase-root": {
+                      borderRadius: "10px",
+                      fontSize: 12.5,
+                      height: 34,
+                      px: 1,
+                    },
+                  }}
+                />
+              </Box>
               <List dense disablePadding>
                 {visibleChannels.map((ch) => {
                   const isCurrentChannel =

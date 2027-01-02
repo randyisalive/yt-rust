@@ -7,6 +7,9 @@ import BookmarkBorderOutlinedIcon from "@mui/icons-material/BookmarkBorderOutlin
 import CheckIcon from "@mui/icons-material/Check";
 import CloseIcon from "@mui/icons-material/Close";
 import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
+import FullscreenIcon from "@mui/icons-material/Fullscreen";
+import FullscreenExitIcon from "@mui/icons-material/FullscreenExit";
+import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardOutlinedIcon from "@mui/icons-material/KeyboardOutlined";
 import LayersOutlinedIcon from "@mui/icons-material/LayersOutlined";
 import OpenInFullIcon from "@mui/icons-material/OpenInFull";
@@ -81,6 +84,19 @@ interface VideoPlayerViewProps {
   playlistSlot?: React.ReactNode;
   recommendationsSlot?: React.ReactNode;
   onFloatingChange?: (floating: boolean) => void;
+}
+
+type WebkitDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+
+type WebkitElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+function getFullscreenElement(): Element | null {
+  return document.fullscreenElement ?? (document as WebkitDocument).webkitFullscreenElement ?? null;
 }
 
 function formatViewCountText(raw?: string | null): string | null {
@@ -171,6 +187,9 @@ export function VideoPlayerView({
   const [nativePipActive, setNativePipActive] = useState(false);
   const [pipResumeVersion, setPipResumeVersion] = useState(0);
   const [preferOnline, setPreferOnline] = useState(false);
+  const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
+  const [fsHintVisible, setFsHintVisible] = useState(false);
+  const fsHintTimerRef = useRef<number | null>(null);
   const isDesktopApp = isTauriRuntime();
   const isUsingCached = Boolean(cachedStreamUrl) && !preferOnline;
 
@@ -189,7 +208,7 @@ export function VideoPlayerView({
       return `${proxyBaseUrl}/embed/${encodeURIComponent(video.id)}${startParam}`;
     }
     const startParam = startSec > 5 ? `&start=${Math.floor(startSec)}` : "";
-    return `https://www.youtube.com/embed/${encodeURIComponent(video.id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1${startParam}`;
+    return `https://www.youtube.com/embed/${encodeURIComponent(video.id)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&fs=0&enablejsapi=1${startParam}`;
   }, [video.id, proxyBaseUrl, pipResumeVersion]);
 
   useEffect(() => {
@@ -386,6 +405,114 @@ export function VideoPlayerView({
     };
   }, [hasReportProgress, isUsingCached, video.id, video.durationSeconds]);
 
+  const enterVideoFullscreen = useCallback(() => {
+    setIsVideoFullscreen(true);
+    setFsHintVisible(true);
+    if (fsHintTimerRef.current !== null) {
+      window.clearTimeout(fsHintTimerRef.current);
+    }
+    fsHintTimerRef.current = window.setTimeout(() => {
+      setFsHintVisible(false);
+      fsHintTimerRef.current = null;
+    }, 2800);
+    stageWrapRef.current?.closest(".main-scroll")?.scrollTo({ top: 0, behavior: "auto" });
+    const root = document.documentElement as WebkitElement;
+    if (!getFullscreenElement()) {
+      const req = root.requestFullscreen?.bind(root) ?? root.webkitRequestFullscreen?.bind(root);
+      if (req) {
+        void Promise.resolve(req()).catch(() => {
+          // Keep CSS viewport fullscreen active if OS fullscreen is denied/unsupported.
+        });
+      }
+    }
+  }, []);
+
+  const exitVideoFullscreen = useCallback(() => {
+    setIsVideoFullscreen(false);
+    setFsHintVisible(false);
+    if (fsHintTimerRef.current !== null) {
+      window.clearTimeout(fsHintTimerRef.current);
+      fsHintTimerRef.current = null;
+    }
+    if (getFullscreenElement()) {
+      const doc = document as WebkitDocument;
+      const exit = doc.exitFullscreen?.bind(doc) ?? doc.webkitExitFullscreen?.bind(doc);
+      if (exit) {
+        void Promise.resolve(exit()).catch(() => {});
+      }
+    }
+  }, []);
+
+  const toggleVideoFullscreen = useCallback(() => {
+    if (isVideoFullscreen) exitVideoFullscreen();
+    else enterVideoFullscreen();
+  }, [isVideoFullscreen, enterVideoFullscreen, exitVideoFullscreen]);
+
+  const scrollToRecommendations = useCallback(() => {
+    const el = document.getElementById("player-recommendations");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    stageWrapRef.current
+      ?.closest(".main-scroll")
+      ?.scrollTo({ top: window.innerHeight * 0.9, behavior: "smooth" });
+  }, []);
+
+  useEffect(() => {
+    const active = isVideoFullscreen && !isMini;
+    document.documentElement.classList.toggle("video-fullscreen-active", active);
+  }, [isVideoFullscreen, isMini]);
+
+  useEffect(() => {
+    if (isMini && isVideoFullscreen) {
+      exitVideoFullscreen();
+    }
+  }, [isMini, isVideoFullscreen, exitVideoFullscreen]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const fsEl = getFullscreenElement();
+      if (!fsEl) {
+        setIsVideoFullscreen(false);
+        setFsHintVisible(false);
+        return;
+      }
+      // Fallback: if the iframe or local <video> somehow entered native fullscreen directly,
+      // promote to documentElement so the user can still scroll down to recommendations.
+      if (fsEl === iframeRef.current || fsEl === localVideoRef.current) {
+        setIsVideoFullscreen(true);
+        const root = document.documentElement as WebkitElement;
+        const req = root.requestFullscreen?.bind(root) ?? root.webkitRequestFullscreen?.bind(root);
+        if (req) {
+          void Promise.resolve(req()).catch(() => {});
+        }
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (fsHintTimerRef.current !== null) {
+        window.clearTimeout(fsHintTimerRef.current);
+      }
+      document.documentElement.classList.remove("video-fullscreen-active");
+      if (getFullscreenElement() === document.documentElement) {
+        const doc = document as WebkitDocument;
+        const exit = doc.exitFullscreen?.bind(doc) ?? doc.webkitExitFullscreen?.bind(doc);
+        if (exit) {
+          void Promise.resolve(exit()).catch(() => {});
+        }
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -415,13 +542,27 @@ export function VideoPlayerView({
         e.preventDefault();
         setShowShortcuts((v) => !v);
       } else if (key === "f") {
-        if (document.fullscreenElement) void document.exitFullscreen();
-        else void containerRef.current?.requestFullscreen();
+        e.preventDefault();
+        toggleVideoFullscreen();
+      } else if (key === "escape" && isVideoFullscreen && !getFullscreenElement()) {
+        e.preventDefault();
+        exitVideoFullscreen();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMini, onExpand, onMinimize, canPlayNext, canPlayPrev, onPlayNext, onPlayPrev]);
+  }, [
+    isMini,
+    onExpand,
+    onMinimize,
+    canPlayNext,
+    canPlayPrev,
+    onPlayNext,
+    onPlayPrev,
+    isVideoFullscreen,
+    toggleVideoFullscreen,
+    exitVideoFullscreen,
+  ]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -610,6 +751,7 @@ export function VideoPlayerView({
     <Box className={isMini ? "player-host-mini" : "player-page"}>
       {!isMini && (
         <Stack
+          className="player-top-bar"
           direction="row"
           sx={{
             alignItems: "center",
@@ -677,6 +819,16 @@ export function VideoPlayerView({
                 {error}
               </Typography>
             )}
+            <Button
+              size="small"
+              variant="outlined"
+              color="inherit"
+              startIcon={<FullscreenIcon sx={{ fontSize: 15 }} />}
+              onClick={toggleVideoFullscreen}
+              title="Fullscreen — scroll down for recommended videos (F)"
+            >
+              Fullscreen
+            </Button>
           </Stack>
         </Stack>
       )}
@@ -737,6 +889,7 @@ export function VideoPlayerView({
               className="player-local-video"
               src={cachedStreamUrl}
               controls
+              controlsList="nofullscreen"
               autoPlay
               playsInline
               onLoadedMetadata={(e) => {
@@ -793,30 +946,99 @@ export function VideoPlayerView({
           ) : (
             <div className="player-loading">Starting player…</div>
           )}
+          {!isMini && !desktopScrolledPast && isVideoFullscreen && (
+            <div className={`player-fs-overlay ${fsHintVisible ? "player-fs-overlay-visible" : ""}`}>
+              <Button
+                size="small"
+                variant="contained"
+                endIcon={<KeyboardArrowDownIcon sx={{ fontSize: 16 }} />}
+                onClick={scrollToRecommendations}
+                title="Scroll down to recommended videos"
+                sx={{
+                  borderRadius: 99,
+                  bgcolor: "rgba(0,0,0,0.72)",
+                  color: "#fff",
+                  fontSize: 12,
+                  py: 0.4,
+                  px: 1.5,
+                  textTransform: "none",
+                  backdropFilter: "blur(6px)",
+                  "&:hover": { bgcolor: "rgba(0,0,0,0.9)" },
+                }}
+              >
+                Recommended
+              </Button>
+              <Button
+                size="small"
+                variant="contained"
+                startIcon={<FullscreenExitIcon sx={{ fontSize: 16 }} />}
+                onClick={toggleVideoFullscreen}
+                title="Exit fullscreen (F / Esc)"
+                sx={{
+                  borderRadius: 99,
+                  bgcolor: "rgba(0,0,0,0.72)",
+                  color: "#fff",
+                  fontSize: 12,
+                  py: 0.4,
+                  px: 1.5,
+                  textTransform: "none",
+                  backdropFilter: "blur(6px)",
+                  "&:hover": { bgcolor: "rgba(0,0,0,0.9)" },
+                }}
+              >
+                Exit Fullscreen
+              </Button>
+            </div>
+          )}
           {!isMini && desktopScrolledPast && (
-            <Button
-              size="small"
-              variant="contained"
-              startIcon={<ArrowUpwardIcon sx={{ fontSize: 14 }} />}
-              onClick={() =>
-                stageWrapRef.current?.closest(".main-scroll")?.scrollTo({ top: 0, behavior: "smooth" })
-              }
-              title="Back to video"
-              sx={{
-                position: "absolute",
-                top: 8,
-                left: 8,
-                zIndex: 5,
-                borderRadius: 99,
-                bgcolor: "rgba(0,0,0,0.72)",
-                color: "#fff",
-                fontSize: 11.5,
-                py: 0.25,
-                "&:hover": { bgcolor: "rgba(0,0,0,0.9)" },
-              }}
-            >
-              Back to video
-            </Button>
+            <>
+              <Button
+                size="small"
+                variant="contained"
+                startIcon={<ArrowUpwardIcon sx={{ fontSize: 14 }} />}
+                onClick={() =>
+                  stageWrapRef.current?.closest(".main-scroll")?.scrollTo({ top: 0, behavior: "smooth" })
+                }
+                title="Back to video"
+                sx={{
+                  position: "absolute",
+                  top: 8,
+                  left: 8,
+                  zIndex: 5,
+                  borderRadius: 99,
+                  bgcolor: "rgba(0,0,0,0.72)",
+                  color: "#fff",
+                  fontSize: 11.5,
+                  py: 0.25,
+                  "&:hover": { bgcolor: "rgba(0,0,0,0.9)" },
+                }}
+              >
+                Back to video
+              </Button>
+              {isVideoFullscreen && (
+                <Button
+                  size="small"
+                  variant="contained"
+                  startIcon={<FullscreenExitIcon sx={{ fontSize: 14 }} />}
+                  onClick={toggleVideoFullscreen}
+                  title="Exit fullscreen (F / Esc)"
+                  sx={{
+                    position: "absolute",
+                    top: 8,
+                    right: 8,
+                    zIndex: 5,
+                    borderRadius: 99,
+                    bgcolor: "rgba(0,0,0,0.72)",
+                    color: "#fff",
+                    fontSize: 11.5,
+                    py: 0.25,
+                    "&:hover": { bgcolor: "rgba(0,0,0,0.9)" },
+                  }}
+                >
+                  Exit Fullscreen
+                </Button>
+              )}
+            </>
           )}
         </div>
 
@@ -915,7 +1137,7 @@ export function VideoPlayerView({
       </div>
 
       {!isMini && (
-        <>
+        <div className="player-below-fold">
           <Paper
             variant="outlined"
             sx={{ p: { xs: 1.75, sm: 2.25 }, mt: 1.75, bgcolor: "background.card", display: "flex", flexDirection: "column", gap: 1.5 }}
@@ -1183,6 +1405,26 @@ export function VideoPlayerView({
                 </Stack>
               )}
 
+              <Chip
+                icon={
+                  isVideoFullscreen ? (
+                    <FullscreenExitIcon sx={{ fontSize: 16 }} />
+                  ) : (
+                    <FullscreenIcon sx={{ fontSize: 16 }} />
+                  )
+                }
+                label={isVideoFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+                color={isVideoFullscreen ? "primary" : "default"}
+                variant={isVideoFullscreen ? "filled" : "outlined"}
+                onClick={toggleVideoFullscreen}
+                title={
+                  isVideoFullscreen
+                    ? "Exit fullscreen (F / Esc)"
+                    : "Fullscreen — scroll down for recommended videos (F)"
+                }
+                sx={{ flexShrink: 0 }}
+              />
+
               {isDesktopApp && (
                 <Chip
                   icon={<PictureInPictureAltOutlinedIcon sx={{ fontSize: 16 }} />}
@@ -1266,7 +1508,7 @@ export function VideoPlayerView({
 
           {playlistSlot}
           {recommendationsSlot}
-        </>
+        </div>
       )}
     </Box>
   );

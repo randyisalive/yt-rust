@@ -32,9 +32,6 @@ import type {
   SmartCacheStatus,
   SmartDownloadRunResult,
   ThumbnailCacheStats,
-  UpdateCheckResult,
-  UpdateProgress,
-  UpdaterStatusReport,
   UserStats,
   VideoSummary,
   WatchProgress,
@@ -52,45 +49,50 @@ function handleLockedResponse(status: number, errBody: { locked?: boolean; error
 }
 
 // REST helpers for self-hosted Docker / `yt-server` web deployment mode.
-async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(path, {
-    headers: { Accept: "application/json" },
-    credentials: "same-origin",
-  });
+async function apiFetch(path: string, init: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch {
+    throw new Error(
+      "Cannot reach yt-rust API server. Make sure `npm run tauri dev` or `yt-server` is running.",
+    );
+  }
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     handleLockedResponse(res.status, errBody);
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && !errBody?.error) {
+      throw new Error("yt-rust API server is starting or unreachable on localhost:3010.");
+    }
     throw new Error(errBody?.error || `HTTP ${res.status}`);
   }
+  return res;
+}
+
+async function apiGet<T>(path: string): Promise<T> {
+  const res = await apiFetch(path, {
+    headers: { Accept: "application/json" },
+    credentials: "same-origin",
+  });
   return res.json() as Promise<T>;
 }
 
 async function apiPost<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     credentials: "same-origin",
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
-    handleLockedResponse(res.status, errBody);
-    throw new Error(errBody?.error || `HTTP ${res.status}`);
-  }
   return res.json() as Promise<T>;
 }
 
 async function apiDelete<T>(path: string): Promise<T> {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: "DELETE",
     headers: { Accept: "application/json" },
     credentials: "same-origin",
   });
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
-    handleLockedResponse(res.status, errBody);
-    throw new Error(errBody?.error || `HTTP ${res.status}`);
-  }
   return res.json() as Promise<T>;
 }
 
@@ -323,110 +325,6 @@ export async function onPipClosed(
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<PipClosedPayload>("pip:closed", (event) => handler(event.payload));
-}
-export async function checkForUpdates(): Promise<UpdateCheckResult> {
-  if (!isTauriRuntime()) {
-    return {
-      currentVersion: "0.8.14",
-      latestVersion: "0.8.14",
-      hasUpdate: false,
-      releaseUrl: null,
-      releaseNotes: null,
-    };
-  }
-  return invoke<UpdateCheckResult>("check_for_updates");
-}
-export async function checkUpdaterStatus(): Promise<UpdaterStatusReport> {
-  if (!isTauriRuntime()) {
-    const start = performance.now();
-    let apiStatus: "ok" | "warn" | "error" = "error";
-    let apiHttp: number | null = null;
-    let apiSummary = "Unable to reach GitHub Releases API from web preview";
-    let apiDetail: string | null = null;
-    let latestTag: string | null = null;
-    try {
-      const res = await fetch(
-        "https://api.github.com/repos/randyisalive/yt-rust/releases/latest",
-        { headers: { Accept: "application/vnd.github+json" } },
-      );
-      apiHttp = res.status;
-      if (res.ok) {
-        const data = (await res.json()) as {
-          tag_name?: string;
-          assets?: Array<{ name?: string }>;
-        };
-        latestTag = data.tag_name ?? null;
-        const hasManifest = Boolean(
-          data.assets?.some((a) => a.name?.toLowerCase() === "latest.json"),
-        );
-        apiStatus = hasManifest ? "ok" : "warn";
-        apiSummary = hasManifest
-          ? `Latest release ${latestTag ?? "(unknown)"} includes latest.json`
-          : `Release ${latestTag ?? "(unknown)"} is missing latest.json`;
-        apiDetail = `${data.assets?.length ?? 0} asset(s)`;
-      } else {
-        apiStatus = res.status === 403 || res.status === 429 ? "warn" : "error";
-        apiSummary = `GitHub API returned HTTP ${res.status}`;
-      }
-    } catch (err) {
-      apiDetail = err instanceof Error ? err.message : String(err);
-    }
-    const latencyMs = Math.round(performance.now() - start);
-    return {
-      overallStatus: "warn",
-      summary: "Web preview cannot run the native Tauri signed updater plugin.",
-      checkedAt: new Date().toISOString(),
-      currentVersion: "0.8.14",
-      endpointUrl: "https://github.com/randyisalive/yt-rust/releases/latest/download/latest.json",
-      githubRepoUrl: "https://github.com/randyisalive/yt-rust/releases",
-      latestManifestVersion: null,
-      latestGithubTag: latestTag,
-      updateAvailable: false,
-      currentPlatformKey: "web-preview",
-      hasPlatformArtifact: false,
-      hasSignature: false,
-      isTauriUpdaterWorking: false,
-      steps: [
-        {
-          id: "tauri_updater",
-          label: "Tauri Signed Updater Plugin",
-          status: "warn",
-          latencyMs: 0,
-          httpStatus: null,
-          summary: "Unavailable in browser preview mode",
-          detail: "Open the desktop macOS app to test signed updater verification end-to-end.",
-        },
-        {
-          id: "github_api",
-          label: "GitHub Releases API",
-          status: apiStatus,
-          latencyMs,
-          httpStatus: apiHttp,
-          summary: apiSummary,
-          detail: apiDetail,
-        },
-      ],
-    };
-  }
-  return invoke<UpdaterStatusReport>("check_updater_status");
-}
-export async function installAppUpdate(): Promise<void> {
-  if (!isTauriRuntime()) {
-    throw new Error("In-app updates are available in the desktop app only.");
-  }
-  return invoke<void>("install_app_update");
-}
-export async function onUpdateAvailable(
-  handler: (info: UpdateCheckResult) => void,
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) return () => {};
-  return listen<UpdateCheckResult>("updater:available", (event) => handler(event.payload));
-}
-export async function onUpdateProgress(
-  handler: (progress: UpdateProgress) => void,
-): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) return () => {};
-  return listen<UpdateProgress>("updater:progress", (event) => handler(event.payload));
 }
 
 // Auth & Multi-Account

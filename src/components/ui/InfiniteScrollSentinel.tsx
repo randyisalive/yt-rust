@@ -30,7 +30,7 @@ export function InfiniteScrollSentinel({
           onLoadMore();
         }
       },
-      { rootMargin: "460px 0px" },
+      { root: node.closest(".main-scroll") ?? null, rootMargin: "460px 0px" },
     );
 
     observer.observe(node);

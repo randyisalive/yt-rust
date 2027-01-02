@@ -735,6 +735,7 @@ fn collect_playlists_and_continuation(
             if continuation.is_none() {
                 if let Some(token) = map.get("continuationItemRenderer").and_then(|ci| {
                     ci.pointer("/continuationEndpoint/continuationCommand/token")
+                        .or_else(|| ci.pointer("/button/buttonRenderer/command/continuationCommand/token"))
                         .and_then(|v| v.as_str())
                 }) {
                     *continuation = Some(token.to_string());
@@ -800,6 +801,7 @@ fn collect_videos_and_continuation(
             if continuation.is_none() {
                 if let Some(token) = map.get("continuationItemRenderer").and_then(|ci| {
                     ci.pointer("/continuationEndpoint/continuationCommand/token")
+                        .or_else(|| ci.pointer("/button/buttonRenderer/command/continuationCommand/token"))
                         .and_then(|v| v.as_str())
                 }) {
                     *continuation = Some(token.to_string());
